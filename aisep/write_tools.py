@@ -799,6 +799,80 @@ def _iri_list(v, field):
     return v
 
 
+def _check_view_file(mslug, f):
+    """The only subdirectory a write tool creates or writes: models/<slug>/views/ (ADR-032 point 3); internal."""
+    if not re.fullmatch(rf"models/{re.escape(mslug)}/views/[A-Za-z][A-Za-z0-9]*\.ttl", f):
+        raise _bad("slug", f"视图文件 {f} 不在 models/{mslug}/views/ 下")
+    return f
+
+
+def add_view_build(model, slug, viewpoint, prefLabel, altLabel=None, definition=None, members=None):
+    """The plan function of model_add_view (§5.18)."""
+    if not isinstance(slug, str) or not SLUG_RE.fullmatch(slug):
+        raise _bad("slug", f"slug {slug!r} 须匹配 ^[A-Za-z][A-Za-z0-9]*$")
+    if not isinstance(prefLabel, str) or not prefLabel.strip():
+        raise _bad("prefLabel", "prefLabel 不能为空")
+    _check_text("prefLabel", prefLabel, LABEL_MAX)
+    for name, v in (("altLabel", altLabel), ("definition", definition)):
+        if v is not None and not isinstance(v, str):
+            raise _bad(name, f"{name} 须为字符串")
+    if altLabel:
+        _check_text("altLabel", altLabel, LABEL_MAX)
+    if definition:
+        _check_text("definition", definition, DEFINITION_MAX, allow_newline=True)
+    members = _iri_list(members, "members")
+    if len(members) > VIEW_MEMBERS_MAX:
+        raise _bad("members", f"members 最多 {VIEW_MEMBERS_MAX} 个（现为 {len(members)}）")
+
+    def build(ws, ctx):
+        mslug, model_iri = _model(ws, model)
+        vp = _check_viewpoint(ctx, _expand_viewpoint(ctx, viewpoint), "viewpoint")
+        iri = f"{model_iri}view-{slug}"
+        st = _subject_triples(ctx)
+        f = _check_view_file(mslug, f"models/{mslug}/views/{slug}.ttl")
+        if iri in st:
+            raise AisepError("IRI_EXISTS", f"{core.short(iri)} 已存在（视图的 slug 就是身份，重放也报这个）",
+                             hint="看 details.existing 判断是不是自己上次建的；不是就换一个 slug",
+                             details={"existing": {"type": [core.short(t) for t in _objects(st, iri, core.A)],
+                                                   "viewpoint": _objects(st, iri, VIEWPOINT), "prefLabel": ctx.label(iri),
+                                                   "file": _type_file(st, iri)}})
+        if f in ws.data and parse_nonempty(ws.text(f)):
+            raise AisepError("EDIT_UNSAFE", f"{f} 已存在且有三元组，但不是视图 {core.short(iri)} 的文件",
+                             hint="先处理这个残留文件", details={"file": f})
+        xs = sorted({_view_member(ctx, st, x, "members") for x in members})
+        s = ox.NamedNode(iri)
+        pairs = [(ox.NamedNode(core.A), ox.NamedNode(DIAGRAM)), (ox.NamedNode(IN_MODEL), ox.NamedNode(model_iri)),
+                 (ox.NamedNode(VIEWPOINT), ox.NamedNode(vp)), (ox.NamedNode(PREF), _lit(prefLabel, "zh"))]
+        if altLabel:
+            pairs.append((ox.NamedNode(ALT), _lit(altLabel, "en")))
+        if definition:
+            pairs.append((ox.NamedNode(DEF), _lit(definition, "zh")))
+        triples = [ox.Triple(s, p, o) for p, o in pairs] + [ox.Triple(ox.NamedNode(x), ox.NamedNode(IN_VIEW), s) for x in xs]
+        pfx = {"arch": core.ARCH, "skos": SKOS, "am4vp": AM4VP, "c4vp": C4VP, "": model_iri}
+        text = writer.append_block("", _escape_cr(writer.render_block(s, pairs, pfx), triples), pfx)
+        for x in xs:
+            text = writer.append_block(text, writer.render_block(ox.NamedNode(x), [(ox.NamedNode(IN_VIEW), s)], pfx), pfx)
+        return {"result": {"iri": iri, "file": f, "turtle": text, "added": xs}, "edits": {f: text},
+                "removed": {f: {(t.subject.value, t.predicate.value, t.object) for t in writer.parse(ws.text(f))}}
+                if f in ws.data else {}, "added": {f: triples}, "viewCheck": {"views": [iri]}}
+
+    return build
+
+
+def parse_nonempty(text):
+    try:
+        return bool(writer.parse(text))
+    except SyntaxError:
+        return True
+
+
+def model_add_view(cfg, model, slug, viewpoint, prefLabel, altLabel=None, definition=None, members=None, dryRun=False,
+                   repo=None, **extra):
+    _no_extra(extra)
+    return writer.transaction(cfg, repo, add_view_build(model, slug, viewpoint, prefLabel, altLabel, definition, members),
+                              dryRun)
+
+
 def update_view_members_build(view, add=None, remove=None):
     """The plan function of model_update_view_members (§5.19): set semantics, remove first, then add; removing an
     element also removes the relationship members of this view that end on it (cascaded)."""
