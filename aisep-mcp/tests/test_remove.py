@@ -58,7 +58,7 @@ def test_T17_cascade_required_then_done(repo):
     assert [d["reason"] for d in plan["delete"]] == ["target", "endpoint", "endpoint", "endpoint"]
     assert snap(repo) == s
     r = rm(repo, "procurement:quotation", cascade=True, planDigest=e.details["planDigest"])
-    assert r["written"] and {f["path"] for f in r["filesChanged"]} == {P + "am4.ttl", P + "ddd.ttl"}
+    assert r["written"] and {f["path"] for f in r["filesChanged"]} == {P + "am4.ttl", P + "ddd.ttl", P + "views/quote-approval-app-usage.ttl"}
     assert tools.model_gate(CFG, repo=str(repo))["result"] == "PASS"
 
 

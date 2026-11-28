@@ -1,6 +1,6 @@
 """S1: Git access and workspace reading (docs/mcp-interface.md §3.3). Acceptance: T10, T14 (main-branch resolution),
 T19 (MODULES_NOT_IN_REF), T20 (ref errors), and the §3.3 file-set / safe-open rules (R2-10, R2-12, R2-16)."""
-import os, shutil, signal, time
+import glob, os, shutil, signal, time
 
 import pyoxigraph as ox
 import pytest
@@ -69,7 +69,8 @@ def test_T10_snapshot_sees_committed_violation(repo):
 def test_snapshot_is_removed(repo):
     c = git(repo, "rev-parse", "HEAD")
     with gitio.snapshot(str(repo), c) as (snap, files):
-        assert files == sorted(f"models/procurement/{n}" for n in os.listdir(repo / "models/procurement"))
+        # recursive: declared views live in the models/<slug>/views/ subdirectory (ADR-032); .ttl only, like model_files
+        assert files == sorted(os.path.relpath(p, repo) for p in glob.glob(str(repo / "models/procurement/**/*.ttl"), recursive=True))
     assert not os.path.exists(snap)
     with pytest.raises(RuntimeError):
         with gitio.snapshot(str(repo), c) as (snap2, _):
@@ -92,6 +93,7 @@ def test_T19_commit_without_models(repo):
     git(repo, "rm", "-r", "-q", "models")
     c = commit_all(repo, "drop models")
     with gitio.snapshot(str(repo), c) as (snap, files):
+        # recursive: declared views live in the models/<slug>/views/ subdirectory (ADR-032); .ttl only, like model_files
         assert files == [] and os.path.isdir(os.path.join(snap, "modules"))
 
 
@@ -178,14 +180,14 @@ def test_deleted_tracked_file_is_not_in_the_set(repo):
     os.remove(repo / "models/procurement/uml.ttl")
     assert "models/procurement/uml.ttl" not in gitio.model_files(str(repo))
     rc, out, _ = run_cli(repo, "check")
-    assert "files=6 " in out and "cannot parse" not in out
+    assert "files=9 " in out and "cannot parse" not in out
 
 
 def test_cli_default_uses_file_set(repo):
     (repo / ".gitignore").write_text("models/procurement/ignored.ttl\n")
     (repo / "models/procurement/ignored.ttl").write_text("this is not turtle")
     rc, out, _ = run_cli(repo, "check")
-    assert rc == 0 and "files=7" in out, out
+    assert rc == 0 and "files=10" in out, out
     rc, out, _ = run_cli(repo, "check", "models/procurement/ignored.ttl")  # an explicit argument is still read
     assert rc == 1 and "cannot parse models/procurement/ignored.ttl" in out
 
@@ -228,7 +230,8 @@ def test_file_symlink_and_fifo(repo, tmp_path):
 
 
 def test_safe_read_parses_like_path_read(tmp_path):
-    files = sorted(os.path.join("models/procurement", f) for f in os.listdir(os.path.join(ROOT, "models/procurement")))
+    # recursive .ttl glob: views/ is a subdirectory (ADR-032); a non-.ttl file added here would not be listed
+    files = sorted(os.path.relpath(p, ROOT) for p in glob.glob(os.path.join(ROOT, "models/procurement/**/*.ttl"), recursive=True))
     for f in files:
         by_path = list(ox.parse(path=os.path.join(ROOT, f), format=ox.RdfFormat.TURTLE))
         by_fd = list(ox.parse(gitio.read_file(ROOT, f), format=ox.RdfFormat.TURTLE))
