@@ -269,6 +269,9 @@ def add_element_build(model, type, prefLabel, altLabel=None, slug=None, definiti
                              hint="批准只能由批准人经 governance_record_approval 记录", details={"rejectedFields": ["type"]})
         if core.ARCH + "QualifiedRelationship" in ctx.ancestors(cls):
             raise _bad("type", f"{core.short(cls)} 是关系类，请用 model_add_relationship")
+        if VIEW in ctx.ancestors(cls):  # ADR-032 P2, decision 32 Q2: views only through model_add_view
+            raise AisepError("INVALID_ARGUMENT", f"{core.short(cls)} 是视图类，不能经 model_add_element 新建",
+                             hint="新建视图用 model_add_view", details={"rejectedFields": ["type"]})
         iri = model_iri + slug
         s = ox.NamedNode(iri)
         triples = [ox.Triple(s, ox.NamedNode(core.A), ox.NamedNode(cls)),
@@ -631,6 +634,7 @@ def _set_attributes_build(iri, new, drop):  # not set/unset: the body uses the b
                 raise AisepError("INVALID_ARGUMENT", f"{core.short(p)} 同时出现在 set 和 unset 里",
                                  details={"rejectedFields": ["set", "unset"]})
             want[p] = []
+        vp_field = None if VIEWPOINT not in want else "set" if want[VIEWPOINT] else "unset"
         st = _subject_triples(ctx)
         try:
             x = core.expand(ctx, iri)
@@ -648,6 +652,14 @@ def _set_attributes_build(iri, new, drop):  # not set/unset: the body uses the b
         if outside:
             raise AisepError("PROTECTED_RESOURCE", f"{core.short(x)} 的三元组有一部分在别的模型目录里，不改别人的模型",
                              details={"files": outside})
+        view_check = None
+        if vp_field:  # ADR-032 point 4 (P2): the viewpoint is a view's, from the whitelist, and its members must fit it
+            if not any(VIEW in ctx.ancestors(c) for c in types):
+                raise _bad(vp_field, f"{core.short(x)} 不是视图，不能写 arch:viewConformsToViewpoint")
+            for o in want[VIEWPOINT]:
+                _check_viewpoint(ctx, o.value if isinstance(o, ox.NamedNode) else None, "set")
+            _view_in_model(st, x)
+            view_check = {"views": [x]}
         type_file = _type_file(st, x)
         before, after, removed, added, adds = {}, {}, {}, {}, {}
         for p, objs in want.items():
@@ -669,7 +681,10 @@ def _set_attributes_build(iri, new, drop):  # not set/unset: the body uses the b
         edits = {f: writer.rewrite_blocks(ws.text(f), removed.get(f, set()), adds.get(f, {})) for f in files}
         for f, ts in added.items():
             edits[f] = _escape_cr(edits[f], ts)
-        return {"result": {"iri": x, "before": before, "after": after}, "edits": edits, "removed": removed, "added": added}
+        plan = {"result": {"iri": x, "before": before, "after": after}, "edits": edits, "removed": removed, "added": added}
+        if view_check:
+            plan["viewCheck"] = view_check
+        return plan
 
     return build
 
