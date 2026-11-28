@@ -302,7 +302,7 @@
 | `altLabel` | — | 写成 `skos:altLabel "…"@en` |
 | `slug` | 条件 | `^[A-Za-z][A-Za-z0-9]*$`（允许大写开头，例子里已有 UML 类 `QuotationEntity`）。不给时由 `altLabel` 转 camelCase；两者都没有 → `INVALID_ARGUMENT`（不自动拼音） |
 | `definition` | — | `skos:definition "…"@zh` |
-| `attributes` | — | `[{predicate, value: {iri} \| {value, datatype?, lang?}}]`，用于 `aisep:priority`、`aisep:path` 这类属性。合法与否由候选图上的 L1 闭世界规则（G7）判定，不另写白名单。不能含 `rdf:type`（类型只由 `type` 给出）、`arch:inModel`（所属模型由 `model` 给出）、`arch:source`、`arch:target`（关系端点只由 `model_add_relationship` 写入）、`arch:inView`（视图成员关系归视图，用 `model_update_view_members`，§5.19），违反 → `INVALID_ARGUMENT`，不留给 L1 兜底；与 §5.12 的不接受谓词同口径、给同一条拒绝理由（服务器里只有一份清单），只有标签三谓词例外：写 skos:prefLabel / altLabel / definition 时受同样的标签约束；不合法的 IRI、语言标签或值 → `INVALID_ARGUMENT`。值的形状另有五条，违反也是 `INVALID_ARGUMENT`：字面量不含 C0/C1 控制字符（制表、换行、回车除外）与 U+2028/2029；`lang` 与 `datatype` 不能同时给；`lang` 不能为空（给了 `lang` 键就不能是空串或 null）；`datatype` 不能为空（给了 `datatype` 键就不能是空串或 null，不会退成普通字面量）；`predicate`、`iri`、`datatype` 不能用 `_:` 开头的空白节点名（否则会被展开成 IRI） |
+| `attributes` | — | `[{predicate, value: {iri} \| {value, datatype?, lang?}}]`，用于 `aisep:priority`、`aisep:path` 这类属性。合法与否由候选图上的 L1 闭世界规则（G7）判定，不另写白名单。不能含 `rdf:type`（类型只由 `type` 给出）、`arch:inModel`（所属模型由 `model` 给出）、`arch:source`、`arch:target`（关系端点只由 `model_add_relationship` 写入）、`arch:inView`（视图成员关系归视图，用 `model_update_view_members`，§5.19），违反 → `INVALID_ARGUMENT`，不留给 L1 兜底；`arch:viewConformsToViewpoint` 也拒绝（`INVALID_ARGUMENT`，`rejectedFields: ["attributes"]`）：本工具不建视图，主语一定不是视图，与 §5.12 对非视图主语的拒绝同口径；与 §5.12 的不接受谓词同口径、给同一条拒绝理由（服务器里只有一份清单），只有标签三谓词例外：写 skos:prefLabel / altLabel / definition 时受同样的标签约束；不合法的 IRI、语言标签或值 → `INVALID_ARGUMENT`。值的形状另有五条，违反也是 `INVALID_ARGUMENT`：字面量不含 C0/C1 控制字符（制表、换行、回车除外）与 U+2028/2029；`lang` 与 `datatype` 不能同时给；`lang` 不能为空（给了 `lang` 键就不能是空串或 null）；`datatype` 不能为空（给了 `datatype` 键就不能是空串或 null，不会退成普通字面量）；`predicate`、`iri`、`datatype` 不能用 `_:` 开头的空白节点名（否则会被展开成 IRI） |
 | `file`、`dryRun` | — | §5.1 |
 
 **IRI**：`{model}{slug}`。
@@ -848,7 +848,7 @@ Albert 2026-11-25 放行动作机制阶段 A，本工具随之加入：新增为
 
 - `set`、`unset` 至少给一个且不能都为空，否则 `INVALID_ARGUMENT`。同一个谓词同时出现在 `set` 和 `unset` 里 → `INVALID_ARGUMENT`。没有出现的谓词保持不变。
 - **不接受的谓词**（出现在 `set` 或 `unset` 里 → `INVALID_ARGUMENT`，`details.rejectedFields` 为所在字段）：`rdf:type`、`arch:inModel`、`arch:source`、`arch:target`，以及 `skos:prefLabel`、`skos:altLabel`、`skos:definition`（这三个走 `model_set_labels`，那里有语言与长度约束）；还有 `arch:inView`：视图成员关系的增删归视图（§5.8 第 6 步"成员谓词归宾语"），用 `model_update_view_members`（§5.19）。
-- **视点 `arch:viewConformsToViewpoint`**（ADR-032 第 4 款，P2）：主语不是视图（`arch:View` 的实例）而 `set`、`unset` 涉及它 → `INVALID_ARGUMENT`（`rejectedFields` 为所在字段）。主语是视图时：`set` 的值须是可写视点（同 §5.18 的白名单，否则 `INVALID_ARGUMENT`，`details.allowed` 给出全部候选；`c4vp:` 不是内置前缀，文件里没声明时用完整 IRI）；视图须恰好一个 `arch:inModel`（否则 `WRITE_REJECTED`，`details.viewProblems` 的 `rule` 为 `view-in-model`，每次硬判）；然后按改后的视点对全部现有成员做 §5.1 第 5 步的视图成员级判定，记法问题的实例键含视点，所以改视点后不符的成员都算新增 → `WRITE_REJECTED`。`unset` 视点或 `set` 两个视点由现有 L1「view must declare exactly one arch:viewConformsToViewpoint」报 `WRITE_REJECTED`，不另加规则。只改视图的其他谓词（如 `skos:note`）不跑视图判定。动作的 `BasicSetAttributes` 步骤走同一计划函数，`model_apply_action` 合并各步计划时把视图检查一并带上。
+- **视点 `arch:viewConformsToViewpoint`**（ADR-032 第 4 款，P2）：主语不是视图（`arch:View` 的实例）而 `set`、`unset` 涉及它 → `INVALID_ARGUMENT`（`rejectedFields` 为所在字段）。主语是视图时：`set` 的值须是可写视点（同 §5.18 的白名单，否则 `INVALID_ARGUMENT`，`details.allowed` 给出全部候选；`c4vp:` 不是内置前缀，文件里没声明时用完整 IRI）；视图须恰好一个 `arch:inModel`（否则 `WRITE_REJECTED`，`details.viewProblems` 的 `rule` 为 `view-in-model`，每次硬判；这一判在下面「前置检查」的模型成员校验之前，所以 0 个 `arch:inModel` 也报 `WRITE_REJECTED`，不报 `ELEMENT_NOT_FOUND`）；然后按改后的视点对全部现有成员做 §5.1 第 5 步的视图成员级判定，记法问题的实例键含视点，所以改视点后不符的成员都算新增 → `WRITE_REJECTED`。`unset` 视点或 `set` 两个视点由现有 L1「view must declare exactly one arch:viewConformsToViewpoint」报 `WRITE_REJECTED`，不另加规则。只改视图的其他谓词（如 `skos:note`）不跑视图判定。动作的 `BasicSetAttributes` 步骤走同一计划函数，`model_apply_action` 合并各步计划时把视图检查一并带上。
 - **其余谓词合不合法不另写白名单**，由候选图上的 L1 规则判定，与 `model_add_element` 的 `attributes` 同一口径：闭世界不允许的谓词（G7）、手写的 `arch:approvalState`（§6.6）都表现为新增违规 → `WRITE_REJECTED`。
 - 不合法的 IRI、语言标签或值，以及违反 §5.2 `attributes` 那五条值形状规则（控制字符、`lang` 与 `datatype` 同给、空 `lang`、空 `datatype`、`_:` 空白节点名）→ `INVALID_ARGUMENT`。没有声明过的前缀不在此列：`x:y` 按 `slug:local` 展开（§5.0），得到的谓词没有声明，结果是 `WRITE_REJECTED`。
 - `value.value` 给 JSON 数或布尔值时与 §5.2 的 `attributes` 一样，写成 `xsd:integer`、`xsd:double`、`xsd:boolean` 字面量。字符串里的换行与回车（U+000D）转义后写入，读回来逐字相同。
@@ -1074,7 +1074,7 @@ ADR-032 P2 加入，只在 `agent` 画像。新建一张声明视图（`arch:Dia
 
 **参数错误**（`INVALID_ARGUMENT`，`details.rejectedFields`）：`slug`、标签、`viewpoint` 见上表；`members` 超过 200，或其中有视图、模型。`model` 不存在 → `MODEL_NOT_FOUND`。初始成员不是任何模型的成员 → `ELEMENT_NOT_FOUND`（带 `candidates`）。初始成员的跨模型、记法、端点问题 → `WRITE_REJECTED`（§5.19 的成员级判定；新视图的基线里没有问题，等于全量判）。
 
-**输出**：`{ iri, file, changed, dryRun, turtle, added, filesChanged, findings, preexistingViolations, preexistingViewProblems }`。`turtle` 是新文件的全文，`added` 是初始成员（按 IRI 排序）。
+**输出**：`{ iri, file, changed, dryRun, turtle, added, adopted, filesChanged, findings, preexistingViolations, preexistingViewProblems }`。`turtle` 是新文件的全文，`added` 是初始成员（按 IRI 排序）。`adopted` 是仓库里已有 `<x> arch:inView <新视图 IRI>`、本次没有写它却随新视图成为成员的主语（按 IRI 排序；例如合并留下、指向尚未存在的视图的悬空三元组）。视图 IRI 只作宾语出现不算「已存在」，不报 `IRI_EXISTS`；这些成员与初始成员一起做成员级判定，有问题照样 `WRITE_REJECTED`，没有问题就在 `adopted` 里报出，由调用方决定要不要用 §5.19 的 `remove` 摘掉。
 
 **错误**：`MODEL_NOT_FOUND`、`INVALID_ARGUMENT`、`IRI_EXISTS`、`ELEMENT_NOT_FOUND`、`WRITE_REJECTED`、`PARSE_FAILED`、`EDIT_UNSAFE`、`NOT_A_WORKTREE`、`LOCKED`、`CONFLICT`。
 
@@ -1111,7 +1111,7 @@ ADR-032 P2 加入，只在 `agent` 画像。按集合语义增删一张视图的
 **落点**（ADR-032 第 3 款）：
 
 - 新增：追加到视图 `rdf:type` 三元组所在的文件末尾，每个新成员一个主语块（按 IRI 排序）。这个文件须在 `models/<视图模型 slug>/views/` 下，否则 `EDIT_UNSAFE`（`details.file`，`hint`：先迁移视图）。
-- 移除：在三元组实际所在的文件里摘，块删空后整条语句连同换行一起删掉。所在文件在别的模型目录下 → `PROTECTED_RESOURCE`（`details.file`，同 §5.10、§5.12 的口径）；在 `governance/` 下 → §5.1 的路径检查照旧拒绝；语句写法不安全（多主语、空白节点、同一行多条语句）→ `EDIT_UNSAFE`。
+- 移除：在三元组实际所在的文件里摘，块删空后整条语句连同换行一起删掉；语句前面是空行、后面是空行或文件末尾时，前面那个空行也一起删掉，所以先加后删同一个成员得到逐字节相同的文件。所在文件在别的模型目录下 → `PROTECTED_RESOURCE`（`details.file`，同 §5.10、§5.12 的口径）；在 `governance/` 下 → §5.1 的路径检查照旧拒绝；语句写法不安全（多主语、空白节点、同一行多条语句）→ `EDIT_UNSAFE`。
 
 **成员级判定**（ADR-032 第 4 款情形二、三，加关系端点规则；在 §5.1 第 5 步，只拒本次新增，拍板第 32 条 Q5）：对候选图上本视图的每个成员 x（元素与关系都算）：
 
@@ -1471,6 +1471,18 @@ export const APPROVAL_STATE_IRI: Record<string, ApprovalState> = {
 ## 11. 验收：每项主张怎么用可执行测试证明
 
 已移至 [`docs/history/mcp-interface-mirrors.md`](history/mcp-interface-mirrors.md) 的「§11（验收表 T1–T43）」，原文未改。
+
+**ADR-032 P2 出口对应的测试**（出口原文见 ADR-032「推进顺序」P2；测试在 `aisep-mcp/tests/`，出口的期望值以独立评审的探针为准，下列测试是契约回归）：
+
+| 出口 | 测试 |
+|---|---|
+| ① 通用写工具写 `arch:inView` 仍被拒 | `test_view_write.py::test_inview_through_generic_tools_stays_refused` |
+| ② 成员增删只改视图文件，元素文件 sha256 不变 | `test_view_write.py::test_update_touches_only_the_view_file_and_replay_is_a_no_op`、`::test_add_view_writes_exactly_one_new_view_file`、`::test_add_then_remove_gives_back_the_same_bytes` |
+| ③ 第 4 款三种情形被拒，含经 `model_set_attributes` 改视点 | `test_view_write.py::test_update_view_without_exactly_one_inmodel_is_write_rejected`、`::test_update_cross_model_member_is_write_rejected`、`::test_update_am4_member_into_c4_view_is_write_rejected`、`::test_add_view_with_wrong_notation_member_is_write_rejected`、`::test_set_attributes_viewpoint_change_rechecks_members`、`::test_set_attributes_viewpoint_change_via_action_is_rechecked_too`、`::test_set_attributes_viewpoint_on_view_without_exactly_one_inmodel_is_write_rejected` |
+| ④ 删视图后没有残留以它为宾语的 `arch:inView` | `test_view_write.py::test_remove_view_leaves_no_inview` |
+| ⑤ 通用写工具与动作写 `models/<slug>/views/x.ttl` 仍被拒 | `test_view_write.py::test_inview_through_generic_tools_stays_refused`、`::test_only_the_views_dir_may_be_created`；`test_actions_invariants.py::test_action_file_parameter_cannot_reach_frozen_paths`（子目录负例） |
+| ⑥ 被拒调用在调用日志里有对应行 | `test_view_write.py::test_call_log_has_view_and_member_iris_for_refused_and_cascaded_calls` |
+| ⑦ `test_merge_check_inview.py` 照常通过 | `test_merge_check_inview.py`（整个文件） |
 
 ---
 

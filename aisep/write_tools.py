@@ -295,6 +295,8 @@ def add_element_build(model, type, prefLabel, altLabel=None, slug=None, definiti
                     raise
                 raise _bad("attributes", f"attributes 里有不合法的 IRI 或前缀名：{e.message}") from None
             _refuse(RESERVED, p.value, "attributes")  # same stand as model_set_attributes (issue #164)
+            if p.value == VIEWPOINT:  # the subject is never a view here (views only through model_add_view)
+                raise _bad("attributes", f"{core.short(cls)} 不是视图，不能写 arch:viewConformsToViewpoint")
             if p.value in LABEL_LIMITS and isinstance(o, ox.Literal):  # same rules as the named arguments (SEC-7)
                 _check_text("attributes", o.value, LABEL_LIMITS[p.value], allow_newline=p.value == DEF)
             triples.append(ox.Triple(s, p, o))
@@ -643,6 +645,8 @@ def _set_attributes_build(iri, new, drop):  # not set/unset: the body uses the b
         types = {t.object.value for _, t in st.get(x, ()) if t.predicate.value == core.A}
         if any(NOT_REMOVABLE & set(ctx.ancestors(c)) for c in types):  # the model resource is not a member of itself
             raise AisepError("PROTECTED_RESOURCE", f"{core.short(x)} 是模型本身，不经写工具修改")
+        if vp_field and any(VIEW in ctx.ancestors(c) for c in types):
+            _view_in_model(st, x)  # ADR-032 point 4, case one: 0 arch:inModel is WRITE_REJECTED, not ELEMENT_NOT_FOUND
         x = _member(ctx, st, iri, "iri")
         if any(PROTECTED_TYPES & set(ctx.ancestors(c)) for c in types):
             raise AisepError("PROTECTED_RESOURCE", f"{core.short(x)} 是批准记录、AI 活动或动作定义，只追加不修改",
@@ -855,6 +859,10 @@ def add_view_build(model, slug, viewpoint, prefLabel, altLabel=None, definition=
             raise AisepError("EDIT_UNSAFE", f"{f} 已存在且有三元组，但不是视图 {core.short(iri)} 的文件",
                              hint="先处理这个残留文件", details={"file": f})
         xs = sorted({_view_member(ctx, st, x, "members") for x in members})
+        # subjects that already say `<x> arch:inView <iri>` (e.g. left dangling by a merge) become members of the new
+        # view without a byte written for them: reported, and judged with the rest by viewCheck
+        adopted = sorted(sx for sx, ts in st.items() if sx not in xs
+                         and any(t.predicate.value == IN_VIEW and t.object.value == iri for _, t in ts))
         s = ox.NamedNode(iri)
         pairs = [(ox.NamedNode(core.A), ox.NamedNode(DIAGRAM)), (ox.NamedNode(IN_MODEL), ox.NamedNode(model_iri)),
                  (ox.NamedNode(VIEWPOINT), ox.NamedNode(vp)), (ox.NamedNode(PREF), _lit(prefLabel, "zh"))]
@@ -867,7 +875,7 @@ def add_view_build(model, slug, viewpoint, prefLabel, altLabel=None, definition=
         text = writer.append_block("", _escape_cr(writer.render_block(s, pairs, pfx), triples), pfx)
         for x in xs:
             text = writer.append_block(text, writer.render_block(ox.NamedNode(x), [(ox.NamedNode(IN_VIEW), s)], pfx), pfx)
-        return {"result": {"iri": iri, "file": f, "turtle": text, "added": xs}, "edits": {f: text},
+        return {"result": {"iri": iri, "file": f, "turtle": text, "added": xs, "adopted": adopted}, "edits": {f: text},
                 "removed": {f: {(t.subject.value, t.predicate.value, t.object) for t in writer.parse(ws.text(f))}}
                 if f in ws.data else {}, "added": {f: triples}, "viewCheck": {"views": [iri]}}
 
@@ -899,11 +907,17 @@ def update_view_members_build(view, add=None, remove=None):
                          details={"rejectedFields": ["add", "remove"]})
 
     def build(ws, ctx):
+        def expand(x):
+            try:
+                return core.expand(ctx, x)
+            except AisepError:
+                return x
+        both = sorted({expand(x) for x in add} & {expand(x) for x in remove})
+        if both:  # §5.19 step 1: before the view is located
+            raise AisepError("INVALID_ARGUMENT", f"{core.short(both[0])} 同时出现在 add 和 remove 里",
+                             details={"rejectedFields": ["add", "remove"], "iris": both})
         st = _subject_triples(ctx)
-        try:
-            v = core.expand(ctx, view)
-        except AisepError:
-            v = view
+        v = expand(view)
         types = _objects(st, v, core.A)
         if not any(DIAGRAM in ctx.ancestors(t) for t in types):
             if any(VIEW in ctx.ancestors(t) for t in types):
@@ -920,16 +934,7 @@ def update_view_members_build(view, add=None, remove=None):
                              details={"rejectedFields": ["view"], "reason": "view-not-editable", "viewpoints": vps})
         mslug = m[len(core.MODEL_BASE):].strip("/")
         adds = [_view_member(ctx, st, x, "add") for x in add]
-        drops = []
-        for x in remove:  # need not be a member of any model, nor exist: dangling members are cleaned up too
-            try:
-                drops.append(core.expand(ctx, x))
-            except AisepError:
-                drops.append(x)
-        both = sorted(set(adds) & set(drops))
-        if both:
-            raise AisepError("INVALID_ARGUMENT", f"{core.short(both[0])} 同时出现在 add 和 remove 里",
-                             details={"rejectedFields": ["add", "remove"], "iris": both})
+        drops = [expand(x) for x in remove]  # need not be a member of any model, nor exist: dangling members go too
         where = {}  # current member -> files holding its `<x> arch:inView <v>`
         for s, ts in st.items():
             for f, t in ts:

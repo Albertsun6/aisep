@@ -399,8 +399,10 @@ def test_set_attributes_viewpoint_rules(repo):
                                   repo=str(repo))["changed"] is True
 
 
-def test_set_attributes_viewpoint_on_view_with_two_models_is_write_rejected(repo):
-    v = hand_view(repo, "v1", "", model=[f"<{M}>", f"<{OTHER}>"])
+@pytest.mark.parametrize("model", [[], [f"<{M}>", f"<{OTHER}>"]], ids=["no-inModel", "two-inModel"])
+def test_set_attributes_viewpoint_on_view_without_exactly_one_inmodel_is_write_rejected(repo, model):
+    """ADR-032 point 4 case one: 0 arch:inModel is WRITE_REJECTED too, not ELEMENT_NOT_FOUND."""
+    v = hand_view(repo, "v1", "", model=model)
     e = refused(repo, "WRITE_REJECTED", W.model_set_attributes, v, set=VP_SET(AM4VP + "ApplicationCooperationViewpoint"))
     assert e.details["viewProblems"][0]["rule"] == "view-in-model"
 
@@ -471,3 +473,46 @@ def test_agent_profile_lists_the_two_view_tools_and_workbench_does_not():
     agent, wb = set(server.listed("agent")), set(server.listed("workbench"))
     assert {"model_add_view", "model_update_view_members"} <= agent
     assert not {"model_add_view", "model_update_view_members"} & wb
+
+
+def test_add_element_cannot_write_a_viewpoint(repo):
+    """Same stand as model_set_attributes (E3-g): the subject of model_add_element is never a view."""
+    e = refused(repo, "INVALID_ARGUMENT", W.model_add_element, "procurement", "am4:Role", "角色", slug="r1",
+                attributes=VP_SET(AM4VP + "ApplicationUsageViewpoint"))
+    assert e.details["rejectedFields"] == ["attributes"]
+
+
+def test_update_add_remove_overlap_is_judged_before_the_view(repo):
+    """§5.19 step 1 comes before locating the view."""
+    refused(repo, "INVALID_ARGUMENT", W.model_update_view_members, M + "noView", add=["procurement:supplier"],
+            remove=[M + "supplier"])
+
+
+def test_add_then_remove_gives_back_the_same_bytes(repo):
+    v = hand_view(repo, "v1", "\n:quotation arch:inView :v1 .\n")
+    before = read(repo, "models/procurement/views/v1.ttl")
+    upd(repo, v, add=[M + "supplier"])
+    assert read(repo, "models/procurement/views/v1.ttl") != before
+    upd(repo, v, remove=[M + "supplier"])
+    assert read(repo, "models/procurement/views/v1.ttl") == before and status(repo) == []
+
+
+def test_add_view_reports_dangling_members_it_adopts(repo):
+    """A `<x> arch:inView <new view>` already in the repo (e.g. left by a merge) is reported in `adopted`."""
+    write(repo, "models/procurement/dangling.ttl", f"@prefix arch: <{ARCH}> .\n@prefix : <{M}> .\n\n"
+          ":supplier arch:inView :view-ghost .\n")
+    commit_all(repo, "dangling")
+    r = add_view(repo, slug="ghost", members=[M + "quotation"], dryRun=True)
+    assert r["added"] == [M + "quotation"] and r["adopted"] == [M + "supplier"]
+
+
+def test_only_the_views_dir_may_be_created(repo):
+    """writer.VIEWS_DIR: models/<slug>/views is the one directory a write creates; nothing else (M11)."""
+    from aisep import writer
+    for d in ("models/procurement/other", "models/procurement/views/deeper", "models/nope/views"):
+        with pytest.raises(AisepError) as e:
+            writer._open_dir(str(repo), d)
+        assert e.value.code == "MODEL_NOT_FOUND", d
+        assert not os.path.exists(os.path.join(str(repo), d))
+    os.close(writer._open_dir(str(repo), "models/procurement/views"))
+    assert os.path.isdir(os.path.join(str(repo), "models/procurement/views"))
