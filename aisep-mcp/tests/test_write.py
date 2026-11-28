@@ -340,7 +340,7 @@ def test_T42_default_files(repo):
     ctx = ws.ctx()
     st = W._subject_triples(ctx)
     rels = [r for r, ts in st.items() if any(t.predicate.value == W.SOURCE for _, t in ts)]
-    assert len(rels) == 30
+    assert len(rels) == 31
     wrong = [(r, W._type_file(st, r), W.default_relationship_file(st, "procurement", *[
         next(t.object.value for _, t in st[r] if t.predicate.value == p) for p in (W.SOURCE, W.TARGET)]))
         for r in rels]

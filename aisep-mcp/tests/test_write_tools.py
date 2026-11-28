@@ -446,9 +446,9 @@ def _cut_block(repo, rel, iri):
         f.write(txt[:i] + txt[j:])
 
 
-def test_T42_relationship_default_file_matches_all_30(repo):
+def test_T42_relationship_default_file_matches_all_31(repo):
     rels = _relationships(repo)
-    assert len(rels) == 30, len(rels)
+    assert len(rels) == 31, len(rels)
     got = []
     for iri, typ, s, t, rel in rels:
         saved = open(repo / rel, encoding="utf-8").read()
