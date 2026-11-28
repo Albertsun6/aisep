@@ -87,7 +87,11 @@ def test_list_views_declared_and_projections(vrepo):
     assert set(by) == {"procurement", "t"}
     pv = by["procurement"]["views"]
     assert [(v["iri"], v["label"], v["notation"], v["memberCount"], v["render"]) for v in pv] == \
-           [(P + "view-probe", "探针视图", "archimate", len(VIEW_MEMBERS), {"view": P + "view-probe"})]
+           [(P + "view-probe", "探针视图", "archimate", len(VIEW_MEMBERS), {"view": P + "view-probe"}),
+            (P + "view-procurement-platform-containers", "采购平台容器图", "c4", 3,
+             {"view": P + "view-procurement-platform-containers"}),
+            (P + "view-quote-approval-app-usage", "报价审批的应用使用", "archimate", 6,
+             {"view": P + "view-quote-approval-app-usage"})]
     assert pv[0]["viewpoint"] == "https://meta.linked.archi/archimate4/viewpoints#LayeredViewpoint"
     tv = by["t"]["views"]
     assert [(v["iri"], v["notation"], v["memberCount"], v["viewpointLabel"]) for v in tv] == \
