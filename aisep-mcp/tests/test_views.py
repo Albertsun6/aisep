@@ -615,3 +615,31 @@ def test_bpmn_uml_ddd_renderer_unavailable(vrepo, monkeypatch, tmp_path, args):
     monkeypatch.setattr(diagram, "ELK_DIR", str(tmp_path / "none"))
     e = err(vrepo, "model_render_view", **args)
     assert (e["code"], e["details"]["reason"]) == ("RENDERER_UNAVAILABLE", "elkjs-missing"), e
+
+
+def _inside(a, b):
+    """Box b lies inside box a."""
+    return a["x"] <= b["x"] and a["y"] <= b["y"] and b["x"] + b["width"] <= a["x"] + a["width"] and \
+        b["y"] + b["height"] <= a["y"] + a["height"]
+
+
+@pytest.mark.parametrize("args, container", [
+    ({"umldiagram": "ClassDiagram", "model": "procurement"}, "package"),
+    ({"dddviewpoint": "AggregateDiagram", "of": "procurement:quotationBC"}, "aggregate"),
+])
+def test_hits_put_a_container_before_what_it_holds(nrepo, args, container):
+    """§5.16 drawing order for UML packages and DDD aggregates (C4 boundaries: test_render_returns_hit_boxes_*): a
+    client takes the last hit under the pointer, so a shape drawn inside a container must come after it."""
+    if container == "package":  # the procurement example has no package: put its class in one
+        with open(nrepo / "models" / "procurement" / "uml.ttl", "a", encoding="utf-8") as fh:
+            fh.write(f"""
+:pkgQuotation a uml:Package ; arch:inModel <{P}> ; skos:prefLabel "报价"@zh .
+:rel-pkgQuotation-has-QuotationEntity a arch:HasPart ; arch:inModel <{P}> ;
+    arch:source :pkgQuotation ; arch:target :QuotationEntity .
+""")
+        commit_all(nrepo, "uml package")
+    hits = ok(nrepo, "model_render_view", **args)["hits"]
+    held = [(i, j) for i, a in enumerate(hits) if a["kind"] == container
+            for j, b in enumerate(hits) if j != i and _inside(a, b)]
+    assert any(hits[j]["kind"] == "element" for _, j in held), [(h["kind"], h["iri"]) for h in hits]
+    assert all(i < j for i, j in held), [(hits[i]["iri"], hits[j]["iri"]) for i, j in held if i > j]
