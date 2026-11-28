@@ -199,6 +199,33 @@ def test_empty_view_tool_draws_title_and_legend_cli_refuses(vrepo, tmp_path):
     assert p.returncode == 1 and "[Violation]" in p.stdout and svg is None
 
 
+def test_render_returns_hit_boxes_for_an_img_client(vrepo):
+    """§5.16 `hits`: a client that shows the SVG as an <img> finds what was clicked. Expected sets come from the test's
+    own view members and from the SVG text, not from views.py."""
+    r = ok(vrepo, "model_render_view", view="procurement:view-probe")
+    w, h = (float(v) for v in re.search(r'<svg [^>]*width="([\d.]+)" height="([\d.]+)"', r["svg"]).groups())
+    els = [x for x in r["hits"] if x["kind"] == "element"]
+    assert {x["iri"] for x in els} == {P + x for x in VIEW_MEMBERS} == drawn(r["svg"])
+    for x in r["hits"]:  # inside the picture, not empty
+        assert 0 <= x["x"] and 0 <= x["y"] and x["width"] > 0 and x["height"] > 0
+        assert x["x"] + x["width"] <= w and x["y"] + x["height"] <= h, x
+    # C4: the boundary comes first (drawn under) and contains its container (orderDb is in orderSys; buyer is outside)
+    c4 = ok(vrepo, "model_render_view", view=TM + "view-c4Probe")
+    kinds = [(x["iri"], x["kind"]) for x in c4["hits"]]
+    assert kinds[0] == (TM + "orderSys", "boundary") and {i for i, k in kinds if k == "element"} == drawn(c4["svg"])
+    b = c4["hits"][0]
+    for x in (x for x in c4["hits"] if x["iri"] == TM + "orderDb"):
+        assert b["x"] <= x["x"] and x["x"] + x["width"] <= b["x"] + b["width"], x
+        assert b["y"] <= x["y"] and x["y"] + x["height"] <= b["y"] + b["height"], x
+    # hostile text cannot reach a hit: the IRIs are the model's, unescaped once by the XML parser
+    for x in r["hits"] + c4["hits"]:
+        assert re.fullmatch(r"https://aisep\.example/model/[^\s<>\"']+", x["iri"]), x
+    # BPMN is XML for bpmn-js, which finds its own shapes: no hits
+    proc = next(p_["render"] for m in ok(vrepo, "model_list_views")["models"] for p_ in m["projections"]
+                if p_["notation"] == "bpmn")
+    assert "hits" not in ok(vrepo, "model_render_view", **proc)
+
+
 def test_render_c4_viewpoints(vrepo):
     r = ok(vrepo, "model_render_view", c4viewpoint="SystemContext", of="t:orderSys")
     down = "(c4:hasContainer|c4:hasComponent)*"
