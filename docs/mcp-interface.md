@@ -28,7 +28,7 @@
 
 **一条隐含前提，写明**：MCP 写工具**不是唯一写入途径**。人和代理照样可以直接编辑 `.ttl`，最后都由 pre-commit 和 CI 的 `gate` 兜底。写工具的价值只有三点：生成 IRI、拒绝不合法的写入、级联删除。所以服务器不能假设文件只被自己改过。
 
-**不在本版**：视图与布局的写工具（看视图的两个只读工具 `model_list_views`、`model_render_view` 已加入，§5.15、§5.16；写视图仍不在本版）；改元素类型；diff 比较任意目录或 index（暂存区）内容（worktree 模式只按分支名定位工作区，见 §5.8）；跨仓库的模型差异；多仓库 AO 项目（`kind=workspace`）。
+**不在本版**：视图语义写工具只在 `agent` 画像（§5.18、§5.19，ADR-032 P2）；布局写工具不在本版（看视图的两个只读工具 `model_list_views`、`model_render_view` 见 §5.15、§5.16）；改元素类型；diff 比较任意目录或 index（暂存区）内容（worktree 模式只按分支名定位工作区，见 §5.8）；跨仓库的模型差异；多仓库 AO 项目（`kind=workspace`）。
 
 ---
 
@@ -46,7 +46,9 @@
 | 新增元素、关系 | 一期不做 | ✔ | `model_add_element`、`model_add_relationship` | 同名 |
 | 删除 | 一期不做 | ✔（先 `dryRun`） | `model_remove` | `model.remove` |
 | 改名称、英文名、定义（IRI 不变） | 一期不做 | ✔ | `model_set_labels`（§5.10） | **新增**（§3"改名只改标签"的写入口） |
-| 改其他属性（IRI、类型、端点不变） | 一期不做 | ✔ | `model_set_attributes`（§5.12） | **新增** |
+| 改其他属性（IRI、类型、端点不变；含改视图的视点） | 一期不做 | ✔ | `model_set_attributes`（§5.12） | **新增** |
+| 新建视图 | ✘ | ✔ | `model_add_view`（§5.18） | 无（规范外，ADR-032 P2） |
+| 增删视图成员 | ✘ | ✔ | `model_update_view_members`（§5.19） | 无（规范外，ADR-032 P2） |
 | 写完快速自查 | — | ✔ | `model_check`（L0–L2） | `model.check` |
 | L3、L4 单层诊断 | — | ✔ | `model_validate`、`model_findings` | `model.validate`、`model.findings` |
 | 遗留违规清单（写前判定放过的旧违规） | ✔ "架构全景"违规计数徽标 | ✔ | `model_findings` 的 `openViolations`（§5.4） | `model.findings` |
@@ -160,13 +162,13 @@
 
 服务器对**被审计的调用**各追加一行 JSON 到本机文件，供事后排查诚实代理的误调用与被拒情况。它是 P1 的唯一例外（ADR-031），只是本机运维记录。
 
-- **挂钩点**：`aisep/server.py` 的 `on_call_tool`。被审计的工具：五个 `model_*` 写工具、`model_apply_action`（`dryRun` 也记）、`governance_record_approval`。成功与被拒都记：参数校验（`INVALID_ARGUMENT`）、guard（`PRECONDITION_FAILED`）、删除两段式（`PLAN_REQUIRED`、`PLAN_STALE`）、`PATH_OUTSIDE_ROOT` 等，结果值即 §7.2 的错误码。调用名属于审计集合、但当前画像没有列出的（如 `agent` 画像调用 `governance_record_approval`），`on_call_tool` 仍以 JSON-RPC「Unknown tool」拒绝，日志结果记 `UNKNOWN_TOOL`：这是日志专用值，不是错误码，不进 §7.2。只读工具不记，既不在审计集合、也不在画像里的未知工具名也不记，所以 T4 照样成立。
+- **挂钩点**：`aisep/server.py` 的 `on_call_tool`。被审计的工具：五个 `model_*` 写工具、两个视图写工具 `model_add_view`、`model_update_view_members`（§5.18、§5.19）、`model_apply_action`（`dryRun` 也记）、`governance_record_approval`。成功与被拒都记：参数校验（`INVALID_ARGUMENT`）、guard（`PRECONDITION_FAILED`）、删除两段式（`PLAN_REQUIRED`、`PLAN_STALE`）、`PATH_OUTSIDE_ROOT` 等，结果值即 §7.2 的错误码。调用名属于审计集合、但当前画像没有列出的（如 `agent` 画像调用 `governance_record_approval`），`on_call_tool` 仍以 JSON-RPC「Unknown tool」拒绝，日志结果记 `UNKNOWN_TOOL`：这是日志专用值，不是错误码，不进 §7.2。只读工具不记，既不在审计集合、也不在画像里的未知工具名也不记，所以 T4 照样成立。
 - **位置**：`<git-common-dir>/aisep/calls.jsonl`，按 §3.3 所述只由启动参数决定（第一个 `--allow-root` 所在仓库 → `--repo` → 都没有则不写、启动时与每次被审计调用时在 stderr 警告）；不用 cwd 兜底。不进工作区、不进模型图（`model_query` 查不到）、不推远端，不做轮转。
 - **并发**：追加前拿仓库级 `flock`（`<git-common-dir>/aisep/calls.lock`），再用 `O_APPEND` 一次写入一整行。
 - **字段**：每行 `{"v": 1, "measured": {…}, "declared": {…}}`。行格式是对外契约（`model_call_log` 原样返回日志行）：改格式就升 `v`，读工具同时认新旧版本。
   - `measured`（服务端测得或收到）：
     - `time`（UTC，RFC 3339，毫秒，带 `Z`）、`durationMs`、`server`（`pid`、`profile`、`transport`、`allowRoots`、`repo`，即启动参数）、`tool`、`outcome`（`ok`、§7.2 的错误码或 `UNKNOWN_TOOL`）。
-    - `request`：服务端**收到**的结构性参数（Albert 2026-11-27 第 14 条：结构性参数放这里，不算调用方声明）。`argsSha256`（参数按键排序的紧凑 UTF-8 JSON 的 sha256，`sha256:` 前缀）；`model`（参数 `model`：slug 或 IRI，没有为 `null`）；`iris`（参数 `iri`、`source`、`target`、`approvedBy`、`approves` 的值，`model_apply_action` 再加动作 `iriParams` 列出的参数值，新增元素、关系成功时再加生成的 IRI；**只记前 50 项**，另有 `irisCount`（总项数）与 `irisSha256`（整个列表按键排序的紧凑 UTF-8 JSON 的 sha256，同 `argsSha256` 的算法），所以 `approves` 等列表再长，一行的长度也有上限）；`actionId`、`actionVersion`、`definitionDigest`（该动作的 `owl:versionInfo` 与单个动作的 `definitionDigest`，§5.13；找到定义后才有，不记整份 `catalog.ttl` 的哈希）；`dryRun`、`planDigestGiven`（只记有没有带 `planDigest`）——工具没有这个参数时为 `null`；`repoArg`（调用方传的 `repo`，供排查 `PATH_OUTSIDE_ROOT`）。这些都是调用方给的值，被拒的调用也照记，所以**只有通过形状校验且不超长的才记原值**，否则只记 `{"sha256": "sha256:<该字符串 UTF-8 的哈希>"}`（拍板第 14 条「只返回哈希与标识符」）：IRI（含 `iris` 每一项、`model` 的 IRI 形式）须是不含空白的 ASCII IRI 或 CURIE（`scheme:` 开头），不超过 512 字符；`model` 的 slug 形式按模型 slug 规则；`actionId` 按动作 id 规则（`[a-z][a-z0-9-]{0,63}`）；`repoArg` 须是只含 `A–Z a–z 0–9 . _ ~ @ + / -` 的绝对路径，不超过 1024 字符。值不是字符串时记 `null`。各字符串在算哈希前按 UTF-8 编码，孤立代理项按 `surrogatepass` 原样编码（`argsSha256`、`irisSha256` 与 `{"sha256": …}` 同一口径）。`slug` 参数不记。标签、定义、gherkin 这类正文一律不记。**注意**：`model_add_element` 不给 `slug` 时，服务端用 `altLabel` 的 camelCase 生成 IRI（§5.2），这个 IRI 通过 IRI 校验、会作为生成的 IRI 原样进 `iris`，于是英文名的字母数字部分会以 camelCase 形式出现在日志里；不希望如此时显式给 `slug`。结果为 `UNKNOWN_TOOL` 的行不解读参数：只有 `argsSha256`，其余为 `null`（含 `irisCount`、`irisSha256`），`iris` 为 `[]`。
+    - `request`：服务端**收到**的结构性参数（Albert 2026-11-27 第 14 条：结构性参数放这里，不算调用方声明）。`argsSha256`（参数按键排序的紧凑 UTF-8 JSON 的 sha256，`sha256:` 前缀）；`model`（参数 `model`：slug 或 IRI，没有为 `null`）；`iris`（参数 `iri`、`source`、`target`、`approvedBy`、`view` 的值与数组参数 `approves`、`members`、`add`、`remove` 的各项，`model_apply_action` 再加动作 `iriParams` 列出的参数值，`model_update_view_members` 再加级联摘掉的关系成员（`cascaded`），新增元素、关系、视图成功时再加生成的 IRI；数组参数从入参直接收，所以在参数校验阶段就被拒的调用也记得到视图与成员 IRI；**只记前 50 项**，另有 `irisCount`（总项数）与 `irisSha256`（整个列表按键排序的紧凑 UTF-8 JSON 的 sha256，同 `argsSha256` 的算法），所以 `approves` 等列表再长，一行的长度也有上限）；`actionId`、`actionVersion`、`definitionDigest`（该动作的 `owl:versionInfo` 与单个动作的 `definitionDigest`，§5.13；找到定义后才有，不记整份 `catalog.ttl` 的哈希）；`dryRun`、`planDigestGiven`（只记有没有带 `planDigest`）——工具没有这个参数时为 `null`；`repoArg`（调用方传的 `repo`，供排查 `PATH_OUTSIDE_ROOT`）。这些都是调用方给的值，被拒的调用也照记，所以**只有通过形状校验且不超长的才记原值**，否则只记 `{"sha256": "sha256:<该字符串 UTF-8 的哈希>"}`（拍板第 14 条「只返回哈希与标识符」）：IRI（含 `iris` 每一项、`model` 的 IRI 形式）须是不含空白的 ASCII IRI 或 CURIE（`scheme:` 开头），不超过 512 字符；`model` 的 slug 形式按模型 slug 规则；`actionId` 按动作 id 规则（`[a-z][a-z0-9-]{0,63}`）；`repoArg` 须是只含 `A–Z a–z 0–9 . _ ~ @ + / -` 的绝对路径，不超过 1024 字符。值不是字符串时记 `null`。各字符串在算哈希前按 UTF-8 编码，孤立代理项按 `surrogatepass` 原样编码（`argsSha256`、`irisSha256` 与 `{"sha256": …}` 同一口径）。`slug` 参数不记。标签、定义、gherkin 这类正文一律不记。**注意**：`model_add_element` 不给 `slug` 时，服务端用 `altLabel` 的 camelCase 生成 IRI（§5.2），这个 IRI 通过 IRI 校验、会作为生成的 IRI 原样进 `iris`，于是英文名的字母数字部分会以 camelCase 形式出现在日志里；不希望如此时显式给 `slug`。结果为 `UNKNOWN_TOOL` 的行不解读参数：只有 `argsSha256`，其余为 `null`（含 `irisCount`、`irisSha256`），`iris` 为 `[]`。
     - `outcome` 只记错误码，不记错误的 `message`、`details`、`hint`（拒绝原因写在 `details` 里，可能带调用方原值）。
     - `target`：目标工作区 `{worktree, branch, head}`，还没定位到工作区就被拒时为 `null`。`worktree` 按 `repoArg` 的规则校验，不合规只记 `{"sha256": …}`。
     - `files`：每个被写文件 `{path, before, after}`（相对工作区的路径，改前、改后的 `sha256:` 哈希；新建文件的 `before` 为 `null`）。`path` 可能来自调用方的 `file` 参数，所以按 `repoArg` 的字符规则校验（相对路径，只含 `A–Z a–z 0–9 . _ ~ @ + / -`，不超过 1024 字符），不合规（如中文文件名）只记 `{"sha256": …}`。**统一口径**：列出本次调用写下、调用结束时仍留在磁盘上的文件，`after` 一律是本次写下的内容的哈希（不是调用结束时的现状）。成功时是全部写入；回滚时，已恢复或删掉（或已被别人删掉）的不列，因别人改过而保留在磁盘上的照列——写工具是 `details.keptFiles` 里的文件，`governance_record_approval` 是 `details.fileKept` 的记录文件，或被别的提交带走的记录文件。没写文件时为空。
@@ -204,6 +206,8 @@
 | `model_list_views` | 无（规范外） | true | — | true | `diagram`（选视图部分） | **新实现**：列声明视图与可出图的投影（ArchiMate、C4、BPMN、UML、DDD），每项带出图参数（§5.15） |
 | `model_render_view` | 无（规范外） | true | — | true（同一模型字节相同） | `diagram` | 复用 `aisep/diagram.py`、`diagram_c4.py`、`diagram_uml.py`、`diagram_ddd.py` 出 SVG，`diagram_bpmn.py` 出 BPMN 2.0 XML（§5.16） |
 | `model_call_log` | 无（规范外，ADR-031） | true | — | true（结果随日志文件增长而变；调用本身不改任何东西，也不记日志） | 无 | **新实现**：分页读调用日志（§5.17） |
+| `model_add_view` | 无（规范外，ADR-032 P2） | false | false | **false**（重放得 `IRI_EXISTS`，不是同一结果） | 无 | **新实现**：新建声明视图（§5.18） |
+| `model_update_view_members` | 无（规范外，ADR-032 P2） | false | **true**（会删 `arch:inView` 三元组） | true（集合语义，同参数重放 = 无变化） | 无 | **新实现**：增删视图成员（§5.19） |
 | `governance_record_approval` | `governance.record_approval` | false | false | true（完全重复的请求不写；去重键含调用方给的 `headCommit`，重放稳定） | 无 | **新实现**（gate 复用） |
 
 **画像**：启动参数 `--profile agent|workbench|all`，决定 `tools/list` 列出哪些工具。按进程定，不按连接变（满足 2026-07-28"`tools/list` 不得随连接变化"）。
@@ -216,7 +220,7 @@
 
 画像**不是安全边界**：代理可以直接手写 Turtle 伪造批准记录，真正的约束是代码评审和分支保护。画像只防"顺手调用"。
 
-**加了八个规范外的工具**：`model_gate`、`model_set_labels`、`model_set_attributes`、`model_list_actions`、`model_apply_action`、`model_list_views`、`model_render_view`、`model_call_log`。`model_gate` 的理由：G10 规定提交和 CI 只认 gate，关口页和代理提交前自检都要这个结论；§8.3 漏列了它。`model_set_labels`：规范 §3 规定"改名只改标签"，§8.3 却没有对应的写工具；用户在另一会话拍板加入（2026-11-20，合并时并入，§5.10）。其他辅助工具（列元素、查词汇）一期不加，见 D4。`model_set_attributes`：补上非标签属性的修改入口（Albert 2026-11-25 放行阶段 A 时随之加入，§5.12）。`model_list_actions`、`model_apply_action`：动作目录的两个固定入口，把几次写工具调用合成一次写入（§5.13、§5.14）。`model_list_views`、`model_render_view`：工作台「能看视图」的第一阶段（2026-11-27），只读；视图写工具仍不在本版（§1）（§5.15、§5.16）。`model_call_log`：只读，给工作台读服务端调用日志（ADR-031，Albert 2026-11-27 拍板第 14 条，§3.6、§5.17）。
+**加了十个规范外的工具**：`model_gate`、`model_set_labels`、`model_set_attributes`、`model_list_actions`、`model_apply_action`、`model_list_views`、`model_render_view`、`model_call_log`、`model_add_view`、`model_update_view_members`。`model_gate` 的理由：G10 规定提交和 CI 只认 gate，关口页和代理提交前自检都要这个结论；§8.3 漏列了它。`model_set_labels`：规范 §3 规定"改名只改标签"，§8.3 却没有对应的写工具；用户在另一会话拍板加入（2026-11-20，合并时并入，§5.10）。其他辅助工具（列元素、查词汇）一期不加，见 D4。`model_set_attributes`：补上非标签属性的修改入口（Albert 2026-11-25 放行阶段 A 时随之加入，§5.12）。`model_list_actions`、`model_apply_action`：动作目录的两个固定入口，把几次写工具调用合成一次写入（§5.13、§5.14）。`model_list_views`、`model_render_view`：工作台「能看视图」的第一阶段（2026-11-27），只读（§5.15、§5.16）。`model_add_view`、`model_update_view_members`：ADR-032 P2 的视图语义写，只进 `agent` 画像；新建视图要铸 `{model}view-{slug}` 并写进 `models/<slug>/views/`，现有写工具的 `slug` 与落点都不允许，且视图要按 ADR-032 第 4 款做写入拒绝，所以单立两个工具（§5.18、§5.19）；改视点仍用 `model_set_attributes`，删视图仍用 `model_remove`。`model_call_log`：只读，给工作台读服务端调用日志（ADR-031，Albert 2026-11-27 拍板第 14 条，§3.6、§5.17）。
 
 ---
 
@@ -250,7 +254,7 @@
 
 `content[0].text` 放同一结果的简短中文摘要，加原型 CLI 格式的发现项行（代理直接读得懂）。文本内容里的控制字符与行分隔符按 `\n`、`\uXXXX` 转义（模型文本不能在摘要里伪造独立的一行），`structuredContent` 保持原文。**有意偏离**规范的 SHOULD（"同时把 structuredContent 序列化成 JSON 放进 TextContent"）：代理读摘要比读 JSON 省 token，客户端都能读 `structuredContent`。体量上限见 §3.5。
 
-### 5.1 写入流程（五个 `model_*` 写工具共用）
+### 5.1 写入流程（七个 `model_*` 写工具共用：五个通用写工具与两个视图写工具）
 
 1. 定位 `repo`；不是 worktree（裸仓库）→ `NOT_A_WORKTREE`。加锁（拿不到 → `LOCKED`）。
 2. 按 §3.3 的统一文件集合和安全打开读当前工作区内容，记下每个文件的 sha256。
@@ -259,6 +263,7 @@
 5. **判定**：`C \ B` 里有 Violation → 拒绝，`WRITE_REJECTED`，附新增的违规，**磁盘一个字节不改**。比较按**问题实例**，身份键 = `(severity, layer, rule, focus, message)`，且按多重集计数（同一键在 C 里比 B 多出的次数算新增）。**不能**用展示去重键 `(severity, layer, message)`：基线里对象 A 已有一条通用措辞的错误，这次写入让对象 B 出现同样文字的错误，展示键会把它当旧问题放过。`file` 字段不进键；但原型有几条 L1 消息正文带文件路径（`aisep.py` 第 523、586、632 行的 `rel(f)`），这些规则在文件改名后会被视为新违规，方向偏保守，接受（写工具不搬文件，影响很小）（R2-20）。**实例键要求 `focus` 非空**（R2-6）：`focus` 为 null 时，"一次写入消除对象 A 的旧违规、同时给对象 B 引入同文案的新违规"会让多重集计数不变，新违规被当成旧的放过。所以写工具上线前，原型里所有 L0–L2 Violation 调用点都必须经 `Ctx.add` 给出 `focus`（T7 普查断言）；在此之前，`focus` 为 null 的 Violation 键里补上 `file`。基线已有的违规不阻塞（否则一个历史违规就让所有写入卡死），在结果的 `preexistingViolations` 里报数量。
    **标记 `preexisting`**（Q6 条件二）：不论接受还是拒绝，结果里候选图 C 的每条发现项都带 `preexisting`（§7.3）：按同一实例键的多重集，B 里已有的那几次计为 `true`，多出的计为 `false`。接受时 `findings` 里的 Violation 必然全是 `true`；拒绝时 `details.findings` 列出 C 的全部 Violation，`preexisting:false` 的就是本次新增、导致拒绝的那些，`true` 的是遗留违规，代理能一眼分清"我造成的"和"本来就有的"。遗留违规的完整清单另由 `model_findings` 的 `openViolations` 给出（§5.4），工作台"架构全景"显示计数徽标。
    **遗留违规从哪来**：pre-commit 的 gate 遇任何违规（不分新旧）都拦提交，所以正常流程下主分支和已提交内容里没有违规；已提交内容里的遗留违规只在两种情形出现：有人 `git commit --no-verify` 绕过钩子，或规则升级（新版本模块让原来合法的内容变成违规）。另外，写工具的基线读的是工作区，同一工作区里人或代理直接编辑 Turtle 造成、尚未提交的违规也会算进 B、标 `preexisting:true`；它们到提交时照样被 gate 拦下。写前只拒新增违规，是为了这两种情形下写工具不被一条无关的旧违规卡死，不是放宽提交门槛。
+   **视图成员级判定**（ADR-032 第 4 款，P2）：计划带视图检查（两个视图写工具；`model_set_attributes` 改视图的视点；动作里这些步骤的并集）时，L0–L2 判定通过后、仍持锁时，对每张视图在 B 与 C 上分别算成员级问题（规则 `view-member-model`、`view-member-notation`、`view-relationship-endpoint`，§5.19），按实例键的多重集比较：C 比 B 多出的 → `WRITE_REJECTED`，`details.viewProblems` 列出；两边都有的在结果的 `preexistingViewProblems` 里报出，不阻塞（与上面「基线已有违规不阻塞」同口径）。视图级条件（`arch:inModel` 恰好一个、视点恰好一个且可写）不在这里比较，每次调用都硬判。这一判定只在写入路径上跑，不进 L0–L4，`gate` 不变。
 6. **图等价断言（写盘前）**：在内存里解析候选文本，得到的图必须等于"旧图 − 计划删除的三元组 + 计划新增的三元组"。不等 → `EDIT_UNSAFE`，不写（例如作者把两个主语写在一个块里）。磁盘上只会出现通过断言的内容。
 7. `dryRun: true` 到此返回，不写。
 8. 落盘（§3.4 的比较并交换 + 替换）。
@@ -279,6 +284,7 @@
 | 元素 | 按**声明该类型的模块目录**（不是按命名空间，F15）：`am4`→`am4.ttl`，`bpmn`→`bpmn.ttl`，`uml`→`uml.ttl`，`ddd`→`ddd.ttl`，`ext-code`→`code.ttl`，`ext-verification`→`verification.ttl`，其余（`ext-governance`、`aisep-core`、上游 core 的类，如 `arch:Stakeholder`）→`governance.ttl`；模型内的特化类跟随父类 |
 | 关系 | 两端在同一文件 → 该文件；否则写**不在 `am4.ttl` 的那一端**所在的文件；两端都不在 `am4.ttl` → 源端所在文件 |
 | 批准记录、AI 活动 | 每条记录新建一个文件 `models/<slug>/governance/<记录本地名>.ttl`，同次新建的活动写在同一文件（§5.9 第 5 步，U2）；已有 `governance.ttl` 里的记录不搬迁 |
+| 视图与新增成员 | `models/<slug>/views/<视图 slug>.ttl`（§5.18；新增成员追加到视图 `rdf:type` 所在的文件，它须在 `models/<slug>/views/` 下，§5.19）；成员移除在 `arch:inView` 三元组实际所在的文件里摘。`views/` 是写工具唯一能新建的子目录，只由 `model_add_view` 新建这一层；通用写工具的 `file` 仍只收 `models/<slug>/<名>.ttl` |
 
 - **"声明该类型的模块"怎么判定**：Language 类按命名空间即可（原型 `owner` 第 189–196 行、`Ctx.module_of` 第 266–272 行）。`aisep#` 由 aisep-core 声明 `ownsNamespace`，却被 `ext-code`、`ext-verification`、`ext-governance` 共用（F15），`owner()` 会把这些类都归到 aisep-core；所以对 `aisep#` 的类，按"哪个模块的 `aisep:loads` 文件里声明了这个类"判定（原型按文件分图载入本体，第 220–221 行，图名即文件）。原型没有现成函数，要新写一个小函数。
 - **关系规则的核对**（合并时用 `models/procurement/` 的 27 个关系逐一核对，全部符合）：`rel-quoteApproval-realizes-procurementSubdomain`、`rel-procurementSystem-composedOf-quotationBC` 在 `ddd.ttl`，`rel-reqTwoLevelApproval-aggregates-acOver100kSecondLevel` 在 `verification.ttl`，refines 在 `uml.ttl`/`bpmn.ttl`，Implementation 在 `code.ttl`。本稿原写"源端元素所在的文件"，对上面前 3 条不符（源端在 `am4.ttl`），改用另一会话草案的规则。
@@ -291,12 +297,12 @@
 | 字段 | 必填 | 说明 |
 |---|---|---|
 | `model` | ✔ | 模型 IRI 或 slug（`procurement`），口径见 §5.0 |
-| `type` | ✔ | 类 IRI 或前缀名；必须是已加载模块的具体类，或模型里的单父类特化（R1、G6）。批准记录、AI 活动（`aisep:ApprovalRecord`、`aisep:AgentActivity` 及其子类）→ `PROTECTED_RESOURCE`；动作定义 `aisep:ActionType` 只在工具区的 `modules/ext-actions/catalog.ttl` 里（ADR-026 补记 2026-11-27），不在写工具只读领域区的类表里，→ `UNKNOWN_TYPE`（ADR-030） |
+| `type` | ✔ | 类 IRI 或前缀名；必须是已加载模块的具体类，或模型里的单父类特化（R1、G6）。视图类（`arch:View` 的子类：`arch:Diagram`、`arch:Catalog`、`arch:Matrix`）→ `INVALID_ARGUMENT`（`rejectedFields: ["type"]`，`hint` 指向 `model_add_view`；动作的 `BasicAddElement` 同样拦住，拍板第 32 条 Q2）。批准记录、AI 活动（`aisep:ApprovalRecord`、`aisep:AgentActivity` 及其子类）→ `PROTECTED_RESOURCE`；动作定义 `aisep:ActionType` 只在工具区的 `modules/ext-actions/catalog.ttl` 里（ADR-026 补记 2026-11-27），不在写工具只读领域区的类表里，→ `UNKNOWN_TYPE`（ADR-030） |
 | `prefLabel` | ✔ | 写成 `skos:prefLabel "…"@zh`。prefLabel/altLabel 不含控制字符、换行与 U+2028/2029，≤200 字符；definition 只允许 `\n`（`\r\n`、`\t` 都拒绝），≤4000 字符；违反 → `INVALID_ARGUMENT` |
 | `altLabel` | — | 写成 `skos:altLabel "…"@en` |
 | `slug` | 条件 | `^[A-Za-z][A-Za-z0-9]*$`（允许大写开头，例子里已有 UML 类 `QuotationEntity`）。不给时由 `altLabel` 转 camelCase；两者都没有 → `INVALID_ARGUMENT`（不自动拼音） |
 | `definition` | — | `skos:definition "…"@zh` |
-| `attributes` | — | `[{predicate, value: {iri} \| {value, datatype?, lang?}}]`，用于 `aisep:priority`、`aisep:path` 这类属性。合法与否由候选图上的 L1 闭世界规则（G7）判定，不另写白名单。不能含 `rdf:type`（类型只由 `type` 给出）、`arch:inModel`（所属模型由 `model` 给出）、`arch:source`、`arch:target`（关系端点只由 `model_add_relationship` 写入）、`arch:inView`（视图成员关系归视图，视图写工具不在本版，§1），违反 → `INVALID_ARGUMENT`，不留给 L1 兜底；与 §5.12 的不接受谓词同口径、给同一条拒绝理由（服务器里只有一份清单），只有标签三谓词例外：写 skos:prefLabel / altLabel / definition 时受同样的标签约束；不合法的 IRI、语言标签或值 → `INVALID_ARGUMENT`。值的形状另有五条，违反也是 `INVALID_ARGUMENT`：字面量不含 C0/C1 控制字符（制表、换行、回车除外）与 U+2028/2029；`lang` 与 `datatype` 不能同时给；`lang` 不能为空（给了 `lang` 键就不能是空串或 null）；`datatype` 不能为空（给了 `datatype` 键就不能是空串或 null，不会退成普通字面量）；`predicate`、`iri`、`datatype` 不能用 `_:` 开头的空白节点名（否则会被展开成 IRI） |
+| `attributes` | — | `[{predicate, value: {iri} \| {value, datatype?, lang?}}]`，用于 `aisep:priority`、`aisep:path` 这类属性。合法与否由候选图上的 L1 闭世界规则（G7）判定，不另写白名单。不能含 `rdf:type`（类型只由 `type` 给出）、`arch:inModel`（所属模型由 `model` 给出）、`arch:source`、`arch:target`（关系端点只由 `model_add_relationship` 写入）、`arch:inView`（视图成员关系归视图，用 `model_update_view_members`，§5.19），违反 → `INVALID_ARGUMENT`，不留给 L1 兜底；与 §5.12 的不接受谓词同口径、给同一条拒绝理由（服务器里只有一份清单），只有标签三谓词例外：写 skos:prefLabel / altLabel / definition 时受同样的标签约束；不合法的 IRI、语言标签或值 → `INVALID_ARGUMENT`。值的形状另有五条，违反也是 `INVALID_ARGUMENT`：字面量不含 C0/C1 控制字符（制表、换行、回车除外）与 U+2028/2029；`lang` 与 `datatype` 不能同时给；`lang` 不能为空（给了 `lang` 键就不能是空串或 null）；`datatype` 不能为空（给了 `datatype` 键就不能是空串或 null，不会退成普通字面量）；`predicate`、`iri`、`datatype` 不能用 `_:` 开头的空白节点名（否则会被展开成 IRI） |
 | `file`、`dryRun` | — | §5.1 |
 
 **IRI**：`{model}{slug}`。
@@ -414,6 +420,8 @@
    - `cascade: false` 且计划不只 T 本身（`|D| > 1` 或有摘除）→ `CASCADE_REQUIRED`，返回完整计划，hint："确认后传 `cascade: true` 和 `planDigest`"。
    - 其余走 §5.1。候选图出现新违规 → 整体不写，`WRITE_REJECTED`；正常情况下级联不该引入悬空引用，出现说明实现有 bug。
 7. **确定性**：计划里所有列表按 IRI 字典序排序；同一输入结果逐字节相同。
+
+**视图**（ADR-032 P2）：「`models/<M_T 的 slug>/` 文件」含 `views/` 子目录。删一张视图：它的主语三元组与以它为宾语的 `arch:inView` 都在 D 与第 4 步的摘除里，所以第一次调用得 `CASCADE_REQUIRED`（计划的 `detach` 列出每条成员关系），带 `cascade: true` 与 `planDigest` 后不留任何以它为宾语的 `arch:inView`；视图文件只剩前缀头，`model_add_view` 可用同一 slug 再建（§5.18）。删一个元素：它在同模型视图文件里的 `<元素> arch:inView <视图>` 是它自己的三元组，按第 3 步一起删掉，视图本身不动。
 
 **推论**：被批准过的元素删不掉，只能退役（由上表"`aisep:approves` 拒绝"这条本文新规则得出，Q6=A 已拍板）。
 
@@ -777,7 +785,7 @@ CI 设为受保护分支的必需检查，PR 每次更新都跑；合并前由�
 
 | 字段 | 必填 | 说明 |
 |---|---|---|
-| `iri` | ✔ | 元素或关系的 IRI（完整 IRI 或 `slug:local`，§5.0） |
+| `iri` | ✔ | 元素、关系或视图的 IRI（完整 IRI 或 `slug:local`，§5.0） |
 | `prefLabel` | — | 新的 `skos:prefLabel "…"@zh`，替换现有的全部 `@zh` 名称；不接受空串（LabelShape 要求恰好一个 `@zh` 名称） |
 | `altLabel` | — | 新的 `skos:altLabel "…"@en`，替换现有的全部 `@en` 别名；传 `null` 表示删除 |
 | `definition` | — | 新的 `skos:definition "…"@zh`，替换现有的 `@zh` 定义；传 `null` 表示删除 |
@@ -827,7 +835,7 @@ CI 设为受保护分支的必需检查，PR 每次更新都跑；合并前由�
 
 ### 5.12 `model_set_attributes`（对 §8.3 的扩展）
 
-Albert 2026-11-25 放行动作机制阶段 A，本工具随之加入：新增为独立工具，不改 `model_set_labels` 的契约，多值谓词按整体替换（这几点是调研报告的推荐，Albert 尚未逐条复核）。改已存在元素或关系的非标签属性（如 `aisep:priority`、`aisep:gherkin`、`aisep:path`）的写入口，是 `model_set_labels` 模式的平移。不动 IRI、类型、所属模型和关系端点；改类型仍是"不在本版"（§1）。用法与组合见 `docs/actions.md`。
+Albert 2026-11-25 放行动作机制阶段 A，本工具随之加入：新增为独立工具，不改 `model_set_labels` 的契约，多值谓词按整体替换（这几点是调研报告的推荐，Albert 尚未逐条复核）。改已存在元素、关系或视图的非标签属性（如 `aisep:priority`、`aisep:gherkin`、`aisep:path`）的写入口，是 `model_set_labels` 模式的平移。不动 IRI、类型、所属模型和关系端点；改类型仍是"不在本版"（§1）。用法与组合见 `docs/actions.md`。
 
 **输入**
 
@@ -839,7 +847,8 @@ Albert 2026-11-25 放行动作机制阶段 A，本工具随之加入：新增为
 | `dryRun` | — | §5.1 |
 
 - `set`、`unset` 至少给一个且不能都为空，否则 `INVALID_ARGUMENT`。同一个谓词同时出现在 `set` 和 `unset` 里 → `INVALID_ARGUMENT`。没有出现的谓词保持不变。
-- **不接受的谓词**（出现在 `set` 或 `unset` 里 → `INVALID_ARGUMENT`，`details.rejectedFields` 为所在字段）：`rdf:type`、`arch:inModel`、`arch:source`、`arch:target`，以及 `skos:prefLabel`、`skos:altLabel`、`skos:definition`（这三个走 `model_set_labels`，那里有语言与长度约束）；还有 `arch:inView`：视图成员关系的增删归视图（§5.8 第 6 步"成员谓词归宾语"），视图写工具不在本版（§1）。
+- **不接受的谓词**（出现在 `set` 或 `unset` 里 → `INVALID_ARGUMENT`，`details.rejectedFields` 为所在字段）：`rdf:type`、`arch:inModel`、`arch:source`、`arch:target`，以及 `skos:prefLabel`、`skos:altLabel`、`skos:definition`（这三个走 `model_set_labels`，那里有语言与长度约束）；还有 `arch:inView`：视图成员关系的增删归视图（§5.8 第 6 步"成员谓词归宾语"），用 `model_update_view_members`（§5.19）。
+- **视点 `arch:viewConformsToViewpoint`**（ADR-032 第 4 款，P2）：主语不是视图（`arch:View` 的实例）而 `set`、`unset` 涉及它 → `INVALID_ARGUMENT`（`rejectedFields` 为所在字段）。主语是视图时：`set` 的值须是可写视点（同 §5.18 的白名单，否则 `INVALID_ARGUMENT`，`details.allowed` 给出全部候选；`c4vp:` 不是内置前缀，文件里没声明时用完整 IRI）；视图须恰好一个 `arch:inModel`（否则 `WRITE_REJECTED`，`details.viewProblems` 的 `rule` 为 `view-in-model`，每次硬判）；然后按改后的视点对全部现有成员做 §5.1 第 5 步的视图成员级判定，记法问题的实例键含视点，所以改视点后不符的成员都算新增 → `WRITE_REJECTED`。`unset` 视点或 `set` 两个视点由现有 L1「view must declare exactly one arch:viewConformsToViewpoint」报 `WRITE_REJECTED`，不另加规则。只改视图的其他谓词（如 `skos:note`）不跑视图判定。动作的 `BasicSetAttributes` 步骤走同一计划函数，`model_apply_action` 合并各步计划时把视图检查一并带上。
 - **其余谓词合不合法不另写白名单**，由候选图上的 L1 规则判定，与 `model_add_element` 的 `attributes` 同一口径：闭世界不允许的谓词（G7）、手写的 `arch:approvalState`（§6.6）都表现为新增违规 → `WRITE_REJECTED`。
 - 不合法的 IRI、语言标签或值，以及违反 §5.2 `attributes` 那五条值形状规则（控制字符、`lang` 与 `datatype` 同给、空 `lang`、空 `datatype`、`_:` 空白节点名）→ `INVALID_ARGUMENT`。没有声明过的前缀不在此列：`x:y` 按 `slug:local` 展开（§5.0），得到的谓词没有声明，结果是 `WRITE_REJECTED`。
 - `value.value` 给 JSON 数或布尔值时与 §5.2 的 `attributes` 一样，写成 `xsd:integer`、`xsd:double`、`xsd:boolean` 字面量。字符串里的换行与回车（U+000D）转义后写入，读回来逐字相同。
@@ -857,7 +866,7 @@ Albert 2026-11-25 放行动作机制阶段 A，本工具随之加入：新增为
 
 **幂等**：每个给出的谓词的现有值集合都与要求的相同（`unset` 的谓词本来就没有值）→ 成功，`changed: false`，文件不变。
 
-**输出**：`{ iri, changed, before, after, filesChanged: [{path, sha256Before, sha256After}], findings, preexistingViolations }`。`before`、`after` 以谓词的完整 IRI 为键，值是该谓词写入前、写入后的全部值，每个值的形状同输入的 `value`（IRI 展开为完整 IRI；`xsd:string` 的字面量不带 `datatype`），按固定顺序排列。只列 `set`、`unset` 里出现的谓词。`findings` 里每条带 `preexisting`（§5.1 第 5 步）。
+**输出**：`{ iri, changed, before, after, filesChanged: [{path, sha256Before, sha256After}], findings, preexistingViolations }`；改视图的视点时另有 `preexistingViewProblems`（§5.19）。`before`、`after` 以谓词的完整 IRI 为键，值是该谓词写入前、写入后的全部值，每个值的形状同输入的 `value`（IRI 展开为完整 IRI；`xsd:string` 的字面量不带 `datatype`），按固定顺序排列。只列 `set`、`unset` 里出现的谓词。`findings` 里每条带 `preexisting`（§5.1 第 5 步）。
 
 **错误**：`ELEMENT_NOT_FOUND`、`PROTECTED_RESOURCE`、`INVALID_ARGUMENT`、`WRITE_REJECTED`、`PARSE_FAILED`、`EDIT_UNSAFE`、`NOT_A_WORKTREE`、`LOCKED`、`CONFLICT`。
 
@@ -949,7 +958,7 @@ Albert 2026-11-25 放行动作机制阶段 A，本工具随之加入：新增为
 
 ### 5.15 `model_list_views`（列视图，规范外）
 
-2026-11-27 加入：工作台要先「能看视图」。**只读；视图写工具仍不在本版（§1）**。实现在 `aisep/views.py`，契约测试 `aisep-mcp/tests/test_views.py`。
+2026-11-27 加入：工作台要先「能看视图」。**只读**（视图语义写见 §5.18、§5.19）。实现在 `aisep/views.py`，契约测试 `aisep-mcp/tests/test_views.py`。
 
 视图有两种，出图规则都是 `tools/aisep.py diagram` 的（不存坐标，ELK 自动布局）：**声明视图**是模型里的 `arch:Diagram`（成员经 `arch:inView`）；**投影**由出图器从模型里选元素：ArchiMate 视点按 vendor `archimate4_viewpoints.ttl` 的 `arch:includesConcept`，C4 视点按 `aisep/diagram_c4.py` 的四个（系统上下文、容器、组件、部署），各有一个范围；BPMN 每个 `bpmn:Process` 一张（`aisep/diagram_bpmn.py`，`docs/specs/bpmn-view.md`）；UML 类图每个模型一张（`aisep/diagram_uml.py`，`docs/specs/uml-class-diagram.md`）；DDD 每个模型一张上下文映射图、每个拥有聚合的限界上下文一张聚合图（`aisep/diagram_ddd.py`，`docs/specs/ddd-views.md`）。2026-11-27 第二次扩充加入 BPMN、UML、DDD。
 
@@ -973,7 +982,7 @@ C4 范围：每个内部软件系统（`c4:SoftwareSystem`，不含外部系统�
 
 ### 5.16 `model_render_view`（画一个视图，规范外）
 
-出处同 §5.15。**只读；视图写工具仍不在本版（§1）**。
+出处同 §5.15。**只读**（视图语义写见 §5.18、§5.19）。
 
 **输入**：六选一（下表七种形式，`dddviewpoint` 有两种），外加可选的 `repo`、`ref`（§5.0）。不是这些组合之一 → `INVALID_ARGUMENT`（`details.rejectedFields` 点名多给或缺的字段）。不用 `oneOf` 写进 `inputSchema`：部分客户端不接受顶层组合关键字，组合由服务器校验。
 
@@ -1032,6 +1041,95 @@ C4 范围：每个内部软件系统（`c4:SoftwareSystem`，不含外部系统�
 **幂等**：调用本身不改任何东西；结果随日志文件增长而变化，不随 Git 内容变化。两次调用之间重启服务器、中间没有被审计调用，结果相同（T4）。
 
 **说明**：这是诊断视图，不防篡改（§3.6 威胁模型）；它返回的 `declared` 组是调用方自报，仅供关联。
+
+### 5.18 `model_add_view`（新建视图，规范外，ADR-032 P2）
+
+ADR-032 P2 加入，只在 `agent` 画像。新建一张声明视图（`arch:Diagram`）。改视点用 `model_set_attributes`（§5.12），删视图用 `model_remove`（§5.5），增删成员用 `model_update_view_members`（§5.19）。视图写不经动作：基本动作集合是封闭的（`docs/actions.md`）。实现在 `aisep/write_tools.py`，契约测试 `aisep-mcp/tests/test_view_write.py`。
+
+**输入**（多余的键 → `INVALID_ARGUMENT`；不接受 `file`、`type`、`attributes`）
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `model` | ✔ | 模型 IRI 或 slug，口径见 §5.0 |
+| `slug` | ✔ | `^[A-Za-z][A-Za-z0-9]*$` |
+| `viewpoint` | ✔ | 可写视点：带 `arch:includesConcept` 的 `am4vp:` 视点（与 `model_list_views` 的 ArchiMate 投影同一查询），加上 `c4vp:SystemContext`、`c4vp:ContainerDiagram`、`c4vp:ComponentDiagram`。`c4vp:C4Deployment`（出图不支持声明式部署视图）、`umlvp:` 与其他 IRI → `INVALID_ARGUMENT`，`details.allowed` 按名排序给出全部候选。`c4vp:` 前缀总能用 |
+| `prefLabel` | ✔ | 约束同 §5.2 |
+| `altLabel`、`definition` | — | 约束同 §5.2 |
+| `members` | — | 初始成员的 IRI 数组，最多 200 个；判法同 §5.19 的 `add` |
+| `dryRun` | — | §5.1 |
+
+**IRI 与落点**：`{model}view-{slug}`（规范 §3）；文件 `models/<slug>/views/<slug>.ttl`（拍板第 32 条 Q1；视图 IRI 的本地名带 `view-`，文件名不带）。`views/` 不存在时只新建这一层，回滚时不删空目录。
+
+**写入内容**：新文件，内容确定：前缀头，视图主语块（`a arch:Diagram`、恰好一个 `arch:inModel`、恰好一个视点、标签），然后每个初始成员一个主语块 `<x> arch:inView <视图> .`，按 IRI 字典序。
+
+**已存在时**（不做内容比对式幂等）：
+
+| 情形 | 结果 |
+|---|---|
+| 视图 IRI 已作为任何三元组的主语存在 | `IRI_EXISTS`，`details.existing = {type, viewpoint, prefLabel, file}` |
+| IRI 不存在，目标文件存在但没有任何三元组（例如 `model_remove` 删视图后留下的只有前缀头的文件） | 视为文件不存在，覆盖写入 |
+| IRI 不存在，目标文件存在且有三元组 | `EDIT_UNSAFE`，`details.file` |
+
+**参数错误**（`INVALID_ARGUMENT`，`details.rejectedFields`）：`slug`、标签、`viewpoint` 见上表；`members` 超过 200，或其中有视图、模型。`model` 不存在 → `MODEL_NOT_FOUND`。初始成员不是任何模型的成员 → `ELEMENT_NOT_FOUND`（带 `candidates`）。初始成员的跨模型、记法、端点问题 → `WRITE_REJECTED`（§5.19 的成员级判定；新视图的基线里没有问题，等于全量判）。
+
+**输出**：`{ iri, file, changed, dryRun, turtle, added, filesChanged, findings, preexistingViolations, preexistingViewProblems }`。`turtle` 是新文件的全文，`added` 是初始成员（按 IRI 排序）。
+
+**错误**：`MODEL_NOT_FOUND`、`INVALID_ARGUMENT`、`IRI_EXISTS`、`ELEMENT_NOT_FOUND`、`WRITE_REJECTED`、`PARSE_FAILED`、`EDIT_UNSAFE`、`NOT_A_WORKTREE`、`LOCKED`、`CONFLICT`。
+
+**校验层**：候选图 L0–L2，加 §5.1 第 5 步的视图成员级判定。
+
+### 5.19 `model_update_view_members`（增删视图成员，规范外，ADR-032 P2）
+
+ADR-032 P2 加入，只在 `agent` 画像。按集合语义增删一张视图的 `arch:inView` 成员：先删后加，最后对结果状态做成员级判定。
+
+**输入**
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `view` | ✔ | 视图 IRI（完整 IRI 或 `slug:local`） |
+| `add` | 条件 | 要加入的成员 IRI 数组 |
+| `remove` | 条件 | 要移除的成员 IRI 数组 |
+| `dryRun` | — | §5.1 |
+
+**参数与前置条件**（按顺序判，前面的失败就不往下走）：
+
+1. `add`、`remove` 至少一个非空，合计不超过 200；同一 IRI 同时出现在两边 → `INVALID_ARGUMENT`。
+2. 定位视图：按 `<view> rdf:type ?t` 且 `?t` 是 `arch:Diagram`（或其子类）查，不要求它是模型成员。查不到 → `ELEMENT_NOT_FOUND`（带 `candidates`）；是别的视图类（`arch:Catalog`、`arch:Matrix`）→ `INVALID_ARGUMENT`（`rejectedFields: ["view"]`，`reason: "view-not-editable"`）。
+3. 视图级硬判一（ADR-032 第 4 款情形一）：视图的 `arch:inModel` 不是恰好一个 → `WRITE_REJECTED`，`details.viewProblems: [{rule: "view-in-model", view, models}]`。0 个也报这个，不报 `ELEMENT_NOT_FOUND`。
+4. 视图级硬判二：视图的视点不是恰好一个、或不在 §5.18 的白名单里 → `INVALID_ARGUMENT`（`rejectedFields: ["view"]`，`reason: "view-not-editable"`，`details.viewpoints`）。手写的 `umlvp:`、垃圾视点、缺视点或多视点的视图都不能经写工具编辑。
+5. `add` 每项须是模型成员（带 `arch:inModel`）→ 否则 `ELEMENT_NOT_FOUND`（`rejectedFields: ["add"]`）；是视图或模型 → `INVALID_ARGUMENT`。
+6. `remove` 的项不要求是模型成员，也不要求 IRI 还存在：有 `<x> arch:inView <view>` 就摘，合并留下的悬空成员也能清理。
+
+**语义**：
+
+- `add` 里已是成员的、`remove` 里本来就不是成员的，计入 `unchanged`，不报错。结果与现状一致 → `changed: false`，一个字节都不写。
+- **级联**：移除元素 e 时，本视图里 `arch:source` 或 `arch:target` 为 e 的关系成员一并摘掉（指向关系的关系同样），计入 `cascaded`；同一次调用 `add` 里的关系不级联（端点规则会拒绝它）。
+- **关系不必逐条加**：两端都在视图里的本模型关系，出图时本来就会画出（ArchiMate 按「两端都在就画」，C4 由 `c4:Using` 推边）。关系成员是可选的显式标注。
+
+**落点**（ADR-032 第 3 款）：
+
+- 新增：追加到视图 `rdf:type` 三元组所在的文件末尾，每个新成员一个主语块（按 IRI 排序）。这个文件须在 `models/<视图模型 slug>/views/` 下，否则 `EDIT_UNSAFE`（`details.file`，`hint`：先迁移视图）。
+- 移除：在三元组实际所在的文件里摘，块删空后整条语句连同换行一起删掉。所在文件在别的模型目录下 → `PROTECTED_RESOURCE`（`details.file`，同 §5.10、§5.12 的口径）；在 `governance/` 下 → §5.1 的路径检查照旧拒绝；语句写法不安全（多主语、空白节点、同一行多条语句）→ `EDIT_UNSAFE`。
+
+**成员级判定**（ADR-032 第 4 款情形二、三，加关系端点规则；在 §5.1 第 5 步，只拒本次新增，拍板第 32 条 Q5）：对候选图上本视图的每个成员 x（元素与关系都算）：
+
+| `rule` | 判法 | 实例键 |
+|---|---|---|
+| `view-member-model` | x 的 `arch:inModel` 集合须恰好等于 {视图的模型}；为空（悬空成员）、含别的模型、多值都算 | `(rule, view, member)`：不含视点，改视点不会把手写的旧跨模型成员变成新问题 |
+| `view-member-notation` | 视点记法按命名空间：`am4vp:` → `am4`，`c4vp:` → `c4`。元素：它最具体类型的记法（与 L1「one notation per element」同一函数）去掉中立类后须恰好是视点记法；关系：其类型的记法须是视点记法或中立（`arch:Association` 等），跨记法的关系由端点与元素规则挡住 | `(rule, view, member, viewpoint)`：含视点，改视点后全部成员按新视点重判 |
+| `view-relationship-endpoint` | 关系成员的 `arch:source`、`arch:target`（多值取排序后第一个，与出图同口径）须都是本视图成员。`missing` 给出缺的端点：把它一起加进 `add` 后重调 | `(rule, view, member, missingEndpoint)` |
+
+候选比基线多出的实例 → `WRITE_REJECTED`（`details.viewProblems`，`details.findings` 照旧放 L0–L2 的 Violation）；两边都有的列进 `preexistingViewProblems`，不阻塞：手写视图里的历史问题不挡修复性写入（例如摘掉那个有问题的成员）。类型不在视点的 `arch:includesConcept` 里不拒绝，只由 gate 的 L3 给 Warning（ArchiMate 由 `core-shapes.ttl`，C4 由 c4 模块加载的 `c4_viewpoints.ttl`），写工具不跑 L3。这些判定只在写入路径上跑，gate 不变。
+
+**输出**：`{ view, file, changed, dryRun, added, removed, cascaded, unchanged, preexistingViewProblems, filesChanged, findings, preexistingViolations }`。所有列表按 IRI 字典序，同一输入得到逐字节相同的输出。
+
+**错误**：`ELEMENT_NOT_FOUND`、`INVALID_ARGUMENT`、`PROTECTED_RESOURCE`、`WRITE_REJECTED`、`PARSE_FAILED`、`EDIT_UNSAFE`、`NOT_A_WORKTREE`、`LOCKED`、`CONFLICT`。
+
+**并发**：不收 `ifMatch`：成员增删是集合操作，同一工作区内有写锁串行化，跨分支的冲突交给 Git 与 `mergecheck`。
+
+**对已批准模型**：视图属于已批准模型时，改它的成员算改该模型（ADR-032 第 5 款，R4-5），`mergecheck` 报 `unapproved-change-to-approved`，要重批该模型；`arch:inView` 计入视图、不计入元素（ADR-017 R3）。
+
+**审计**：两个视图写工具都在 §3.6 的审计集合里，`view` 与 `members`、`add`、`remove` 的各项、`cascaded` 都进 `measured.request.iris`。
 
 ---
 
@@ -1110,7 +1208,7 @@ C 的附带决定（同在 Q4，已拍板收紧）：`aisep:approvedBy` **只接
 | 出图 | `RENDERER_UNAVAILABLE`（§5.16） | 否 |
 | 其他 | `INTERNAL`（带 stderr 摘要） | 否 |
 
-各工具 `outputSchema` 里 `error.code` 的枚举是上表全部错误码，只有 `PLAN_REQUIRED`、`PRECONDITION_FAILED` 例外：它们只由 `model_apply_action` 返回，只出现在它的枚举里（`aisep/errors.py` 的 `ACTION_CODES`），所以加入动作工具后，其余工具在 `tools/list` 里的条目与加入前相同。`RENDERER_UNAVAILABLE` 同理，只由 `model_render_view` 返回，只在它的枚举里（`VIEW_CODES`）。
+各工具 `outputSchema` 里 `error.code` 的枚举是上表全部错误码，只有 `PLAN_REQUIRED`、`PRECONDITION_FAILED` 例外：它们只由 `model_apply_action` 返回，只出现在它的枚举里（`aisep/errors.py` 的 `ACTION_CODES`），所以加入动作工具后，其余工具在 `tools/list` 里的条目与加入前相同。`RENDERER_UNAVAILABLE` 同理，只由 `model_render_view` 返回，只在它的枚举里（`VIEW_CODES`）。两个视图写工具（§5.18、§5.19）不新增错误码：`WRITE_REJECTED` 被视图规则触发时 `details.viewProblems` 列出问题，每项 `{rule, view, member?, viewpoint?, missing?, models?, reason}`，`rule` 为 `view-in-model`、`view-member-model`、`view-member-notation`、`view-relationship-endpoint` 之一（§5.19）；`INVALID_ARGUMENT` 带 `details.reason: "view-not-editable"` 表示该视图不能经写工具编辑（不是 `arch:Diagram`，或视点不是恰好一个可写视点）。
 
 **`CONFLICT` 的 retryable**：缺省为 true（`aisep/errors.py` 的 `RETRYABLE`）。三类为 false（已拍板）：**回滚时保留了文件**（kept：文件被钩子或编辑器改过而保留，原样重试会先撞上 `DIRTY_WORKTREE`，没有意义，§5.9 第 8 步）；**记录已被别的提交带走**（taken：带走它的提交还含代理的改动，要人判断，§5.9 第 7 步"风险"）；**撤回失败**（提交或 index 条目留在原处，要人处理）。kept 出口 `details` 带 `fileKept: true` 和 `recover`；taken 出口 `details` 带 `takenByCommit`（带走记录的提交），`details.commit` 只在已有本次批准提交 A 时给出 A。`record_approval`（`aisep/approval.py`）逐项：
 
@@ -1127,7 +1225,7 @@ C 的附带决定（同在 Q4，已拍板收紧）：`aisep:approvedBy` **只接
 
 `COMMIT_FAILED`：`git commit` 失败且已回滚（记录已移出 index、文件已删除）时，输出含 `index.lock` 为可重试；`git rm --cached` 失败、回滚未完成（`orphanApproval`）为否。`git add --intent-to-add` 失败的出口分三支：记录已被别的提交带走 → 上表 taken 的 `CONFLICT`（不可重试）；文件被改动 → 上表 kept 的 `CONFLICT`；文件已删除 → `COMMIT_FAILED`"已删除新建的记录文件"，含 `index.lock` 时可重试。
 
-五个 `model_*` 写工具（`aisep/writer.py`，§3.4）：rename 前哈希核对不等 → `CONFLICT`，未覆盖，可重试；进程内回滚时发现文件又被改动、保留现场（其余文件回滚完）→ `CONFLICT`，**不可重试**，`details.kept: true`、`details.keptFiles`（PR #34，§3.4 第 3 步）。
+七个 `model_*` 写工具（`aisep/writer.py`，§3.4）：rename 前哈希核对不等 → `CONFLICT`，未覆盖，可重试；进程内回滚时发现文件又被改动、保留现场（其余文件回滚完）→ `CONFLICT`，**不可重试**，`details.kept: true`、`details.keptFiles`（PR #34，§3.4 第 3 步）。
 
 ### 7.3 发现项 Finding
 

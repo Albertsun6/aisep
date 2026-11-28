@@ -63,6 +63,8 @@ def out(*required, codes=BASE_CODES):
 ANN_READ = dict(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
 ANN_ADD = dict(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 ANN_DESTRUCTIVE = dict(read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False)
+# model_add_view: a replay is IRI_EXISTS, not the same result (§5.18)
+ANN_ADD_VIEW = dict(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False)
 # §4: it runs the repository's own pre-commit hook, which may reach outside
 ANN_APPROVAL = dict(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True)
 
@@ -105,8 +107,9 @@ TOOLS = {  # name: (function, description, inputSchema, outputSchema, annotation
                               "definition": {"type": ["string", "null"]}, "dryRun": B, "repo": REPO}, ["iri"]),
                          out("iri", "changed"), ANN_DESTRUCTIVE, {"agent"}),
     "model_set_attributes": (write_tools.model_set_attributes,
-                             "改已存在元素或关系的属性：set 按谓词整体替换该谓词的全部值，unset 删除该谓词的全部值"
-                             "（类型、所属模型、关系端点不能改；名称、英文名、定义用 model_set_labels）",
+                             "改已存在元素、关系或视图的属性：set 按谓词整体替换该谓词的全部值，unset 删除该谓词的全部值"
+                             "（类型、所属模型、关系端点、视图成员不能改；名称、英文名、定义用 model_set_labels；"
+                             "视图的视点限可出图视点，改后现有成员须与新视点记法相符）",
                              obj({"iri": S(), "set": {"type": "array", "items": obj(
                                  {"predicate": S(), "value": {"type": "object"}}, ["predicate", "value"])},
                                   "unset": {"type": "array", "items": S()}, "dryRun": B, "repo": REPO}, ["iri"]),
@@ -122,7 +125,22 @@ TOOLS = {  # name: (function, description, inputSchema, outputSchema, annotation
                            obj({"action": S(), "params": {"type": "object"}, "dryRun": B, "planDigest": S(),
                                 "repo": REPO}, ["action"]),
                            out("action", "changed", codes=BASE_CODES | ACTION_CODES), ANN_DESTRUCTIVE, {"agent"}),
-    # views (§5.15, §5.16): read-only; writing views is still out of scope (§1)
+    # view semantics (§5.18, §5.19, ADR-032 P2): agent only; viewpoint changes stay with model_set_attributes and
+    # deleting a view with model_remove
+    "model_add_view": (write_tools.model_add_view,
+                       "新建一张声明视图（arch:Diagram，写 models/<slug>/views/<slug>.ttl，不提交）：视点限可出图的 ArchiMate 4 "
+                       "视点与 c4vp:SystemContext/ContainerDiagram/ComponentDiagram；members 为初始成员 IRI",
+                       obj({"model": MODEL, "slug": S(), "viewpoint": S(), "prefLabel": S(), "altLabel": S(),
+                            "definition": S(), "members": {"type": "array", "items": S()}, "dryRun": B, "repo": REPO},
+                           ["model", "slug", "viewpoint", "prefLabel"]),
+                       out("iri", "changed"), ANN_ADD_VIEW, {"agent"}),
+    "model_update_view_members": (write_tools.model_update_view_members,
+                                  "增删一张视图的成员（arch:inView，集合语义，先删后加；移除元素时连带摘掉本视图里以它为端点的关系成员）。"
+                                  "两端都在视图里的本模型关系出图时本来就会画出，不必逐条加",
+                                  obj({"view": S(), "add": {"type": "array", "items": S()},
+                                       "remove": {"type": "array", "items": S()}, "dryRun": B, "repo": REPO}, ["view"]),
+                                  out("view", "changed"), ANN_DESTRUCTIVE, {"agent"}),
+    # views (§5.15, §5.16): read-only
     "model_list_views": (views.model_list_views,
                          "列出视图（只读）：每个模型的声明视图（arch:Diagram）与可出图的投影（ArchiMate 视点、C4 视点及其范围、"
                          "BPMN 流程、UML 类图、DDD 上下文映射图与聚合图），每项带 notation 与 model_render_view 的参数 render", READ_IN, out("models", "source"), ANN_READ,
