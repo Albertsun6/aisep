@@ -140,7 +140,7 @@ class Module:
         self.kind = (one(AISEP + "moduleKind") or "").replace(AISEP, "")
         self.version = one(NS["owl"] + "versionInfo")
         self.loads = sorted(self.path(p) for p in props.get(AISEP + "loads", []))
-        self.tooling = sorted(self.path(p) for p in props.get(AISEP + "toolingLoads", []))  # ADR-030 tool zone
+        self.tooling = sorted(self.tool_path(p) for p in props.get(AISEP + "toolingLoads", []))  # ADR-030 tool zone
         self.shapes = sorted(self.path(p) for p in props.get(AISEP + "shapesFile", []))
         self.align = sorted(self.path(p) for p in props.get(AISEP + "alignmentFile", []))
         self.inherits = (one(AISEP + "inheritsHubRules") or "false") in ("true", "1")
@@ -153,6 +153,14 @@ class Module:
         full = os.path.join(self.root if p.split("/")[0] in ("vendor", "modules", "models") else self.dir, p)
         if not os.path.isfile(full):
             raise AisepError("PARSE_FAILED", f"[Violation] module {self.name}: manifest references missing file {p}")
+        return full
+
+    def tool_path(self, p):
+        """A tool-zone file (ADR-030) must lie in this module's own directory, symlinks resolved (#198 follow-up)."""
+        full = self.path(p)
+        if not os.path.realpath(full).startswith(os.path.realpath(self.dir) + os.sep):
+            raise AisepError("PARSE_FAILED", f"[Violation] module {self.name}: aisep:toolingLoads {p} is outside the "
+                             f"module directory modules/{self.name}/ (ADR-030)")
         return full
 
     @property
