@@ -17,6 +17,7 @@ XSD_STRING = core.NS["xsd"] + "string"
 # governance records and declarations (#167): approval records, AI activities, AI agent declarations
 GOVERNANCE_TYPES = (core.AISEP + "ApprovalRecord", core.AISEP + "AgentActivity", core.AISEP + "AIAgent")
 MODEL_PATH = re.compile(r"models/[A-Za-z0-9][A-Za-z0-9_-]*(/[^/]+)+")
+VIEWS_DIR = re.compile(r"models/[A-Za-z0-9][A-Za-z0-9_-]*/views")  # the one directory a write may create (ADR-032 P2)
 
 
 def sha(b):
@@ -323,6 +324,11 @@ def judge(base_ctx, cand_ctx):
     return out, new, sum(1 for f in out if f["severity"] == "Violation" and f["preexisting"])
 
 
+def _view_judge(base_ctx, cand_ctx, views):
+    from aisep import write_tools  # late: aisep.write_tools imports this module
+    return write_tools.judge_views(base_ctx, cand_ctx, views)
+
+
 def check_equivalence(ws, edits, removed, added):
     """§5.1 step 6: each candidate file's graph == old graph − planned removals + planned additions (per file)."""
     for f, new_text in edits.items():
@@ -343,7 +349,21 @@ def _open_dir(root, reldir):
     except gitio.UnsafeFile:
         raise AisepError("PATH_OUTSIDE_ROOT", f"{reldir} 经过符号链接或不是目录，拒绝写入", details={"dir": reldir}) from None
     except FileNotFoundError:
-        raise AisepError("MODEL_NOT_FOUND", f"{reldir} 不存在", details={"dir": reldir}) from None
+        if not VIEWS_DIR.fullmatch(reldir):
+            raise AisepError("MODEL_NOT_FOUND", f"{reldir} 不存在", details={"dir": reldir}) from None
+    # models/<existing slug>/views: create this one level (model_add_view); a rollback leaves it (Git ignores empty dirs)
+    parent, name = os.path.split(reldir)
+    pfd = _open_dir(root, parent)
+    try:
+        os.mkdir(name, 0o755, dir_fd=pfd)
+    except FileExistsError:
+        pass
+    finally:
+        os.close(pfd)
+    try:
+        return gitio.open_dir(root, reldir)
+    except gitio.UnsafeFile:
+        raise AisepError("PATH_OUTSIDE_ROOT", f"{reldir} 经过符号链接或不是目录，拒绝写入", details={"dir": reldir}) from None
 
 
 def _before_rename(rel):  # test hook (T13): runs after the hash check, before each rename
@@ -459,7 +479,8 @@ def check_governance(base_ctx, cand_ctx, removed, added):
 
 def transaction(cfg, repo, build, dry_run=False):
     """Run one write. build(ws, base_ctx) -> dict(result=…, edits={rel: text}, removed={rel: {(s,p,o)}},
-    added={rel: [Triple]}) or dict(result=…, edits={}) for a no-op (changed:false)."""
+    added={rel: [Triple]}, viewCheck={views: [IRI]}?) or dict(result=…, edits={}) for a no-op (changed:false).
+    viewCheck asks for the member-level view judgement after judge() (ADR-032 P2, write_tools.judge_views)."""
     root = locate_worktree_root(cfg, repo)
     calllog.note(worktree=root)
     with lock(root):
@@ -473,8 +494,11 @@ def transaction(cfg, repo, build, dry_run=False):
         plan = build(ws, base_ctx)
         check_paths(plan)
         result = plan["result"]
+        views = (plan.get("viewCheck") or {}).get("views")
         if not plan["edits"]:
             findings, _, pre = judge(base_ctx, base_ctx)
+            if views:
+                result = dict(result, preexistingViewProblems=_view_judge(base_ctx, base_ctx, views)[1])
             return dict(result, changed=False, filesChanged=[], findings=findings, preexistingViolations=pre)
         check_equivalence(ws, plan["edits"], plan.get("removed", {}), plan.get("added", {}))
         cand = ws.ctx({f: t.encode("utf-8") for f, t in plan["edits"].items()})
@@ -486,6 +510,14 @@ def transaction(cfg, repo, build, dry_run=False):
             raise AisepError("WRITE_REJECTED", f"写入会新增 {len(new)} 个违规，已拒绝：{new[0]['message'][:200]}",
                              hint="按违规原文修改参数后重试（原文通常给出修法）", details={"findings": [f for f in findings
                                                                                      if f["severity"] == "Violation"]})
+        if views:  # ADR-032 point 4: member-level view problems, refused only when new (still under the lock)
+            new_vp, pre_vp = _view_judge(base_ctx, cand, views)
+            if new_vp:
+                p = new_vp[0]
+                raise AisepError("WRITE_REJECTED", f"写入会给视图新增 {len(new_vp)} 个问题，已拒绝：{p['rule']} "
+                                 f"{core.short(p['member'])}：{p['reason']}", hint="按 details.viewProblems 改参数后重试",
+                                 details={"viewProblems": new_vp, "findings": [f for f in findings if f["severity"] == "Violation"]})
+            result = dict(result, preexistingViewProblems=pre_vp)
         files_changed = [{"path": f, "sha256Before": sha(ws.data.get(f)), "sha256After": sha(t.encode("utf-8"))}
                          for f, t in sorted(plan["edits"].items())]
         if not dry_run:

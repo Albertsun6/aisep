@@ -28,6 +28,15 @@ UNSET = object()
 # first (UNKNOWN_TYPE) and this set is the second line there; it still decides set_labels/set_attributes/remove on an
 # existing subject, and takes over the add paths again should the class ever move back into the domain zone.
 PROTECTED_TYPES = {core.AISEP + "ApprovalRecord", core.AISEP + "AgentActivity", core.AISEP + "ActionType"}
+# views (ADR-032 P2, docs/mcp-interface.md §5.18-5.19)
+VIEW, DIAGRAM = core.ARCH + "View", core.ARCH + "Diagram"
+IN_VIEW, VIEWPOINT = core.ARCH + "inView", core.ARCH + "viewConformsToViewpoint"
+AM4VP, C4VP = core.NS["am4vp"], "https://meta.linked.archi/c4/viewpoints#"
+# viewpoint namespace -> notation (Language module); no module owns a viewpoint namespace, so core.owner cannot say it.
+# views.py dispatches on the same prefixes for reading (merging the two is deferred until a third row appears).
+VIEWPOINT_NOTATION = {AM4VP: "am4", C4VP: "c4"}
+C4_VIEWPOINTS = ("SystemContext", "ContainerDiagram", "ComponentDiagram")  # not C4Deployment: no declared deployment view
+VIEW_MEMBERS_MAX = 200
 
 
 # ---------------------------------------------------------------- helpers
@@ -670,3 +679,105 @@ def model_set_attributes(cfg, iri, set=None, unset=None, dryRun=False, repo=None
     legal is decided by L1 on the candidate graph (closed world, hand-written approvalState), not by a list here."""
     _no_extra(extra)
     return writer.transaction(cfg, repo, set_attributes_build(iri, set, unset), dryRun)
+
+
+# ---------------------------------------------------------------- §5.18-5.19 views (ADR-032 P2)
+
+def view_viewpoints(ctx):
+    """The viewpoints a view written by a tool may declare: those the renderers can draw (ADR-032 P2, H3) — every am4vp:
+    individual with arch:includesConcept (the query of views._am4_viewpoints) and three c4vp: ones."""
+    am4 = {v for (v,) in ctx.rows(f'SELECT DISTINCT ?v WHERE {{ ?v arch:includesConcept ?c FILTER(STRSTARTS(STR(?v), "{AM4VP}")) }}')}
+    return am4 | {C4VP + n for n in C4_VIEWPOINTS}
+
+
+def _vp_short(v):
+    for k, ns in (("am4vp", AM4VP), ("c4vp", C4VP)):
+        if v.startswith(ns):
+            return f"{k}:{v[len(ns):]}"
+    return core.short(v)
+
+
+def _check_viewpoint(ctx, vp, field):
+    allowed = view_viewpoints(ctx)
+    if vp not in allowed:
+        raise AisepError("INVALID_ARGUMENT", f"{vp!r} 不是可写的视点（ArchiMate 4 视点，或 c4vp:SystemContext、ContainerDiagram、"
+                         "ComponentDiagram）", hint="从 details.allowed 里选一个",
+                         details={"rejectedFields": [field], "allowed": sorted(_vp_short(v) for v in allowed)})
+    return vp
+
+
+def _expand_viewpoint(ctx, name):
+    if isinstance(name, str) and name.startswith("c4vp:"):  # core.NS has no c4vp prefix
+        return C4VP + name[len("c4vp:"):]
+    try:
+        return core.expand(ctx, name)
+    except AisepError:
+        return None
+
+
+def _view_in_model(st, view):
+    """ADR-032 point 4, case one, a hard check (not "only new"): the view has exactly one arch:inModel."""
+    models = sorted({t.object.value for _, t in st.get(view, ()) if t.predicate.value == IN_MODEL})
+    if len(models) != 1:
+        raise AisepError("WRITE_REJECTED", f"视图 {core.short(view)} 有 {len(models)} 个 arch:inModel（须恰好一个），已拒绝",
+                         hint="先手工修好视图的 arch:inModel",
+                         details={"viewProblems": [{"rule": "view-in-model", "view": view, "models": models,
+                                                    "reason": "视图须恰好属于一个模型"}]})
+    return models[0]
+
+
+def _objects(st, x, p):
+    return sorted({t.object.value for _, t in st.get(x, ()) if t.predicate.value == p})
+
+
+def view_problems(ctx, view):
+    """Member-level problems of one view on a graph, as [(instance key, problem)] (ADR-032 point 4 cases two and
+    three, plus the relationship-endpoint rule). Only the write path runs this; gate does not (ADR-032 point 4)."""
+    st = _subject_triples(ctx)
+    models, vps = _objects(st, view, IN_MODEL), _objects(st, view, VIEWPOINT)
+    if len(models) != 1:  # view-level: refused by _view_in_model before; nothing to compare members with
+        return []
+    m = models[0]
+    vp = vps[0] if len(vps) == 1 else None  # 0 or 2+ viewpoints is an L1 Violation of its own
+    notation = next((n for ns, n in VIEWPOINT_NOTATION.items() if vp and vp.startswith(ns)), None)
+    members = {s for s, ts in st.items() for _, t in ts if t.predicate.value == IN_VIEW and t.object.value == view}
+    out = []
+    for x in sorted(members):
+        if _objects(st, x, IN_MODEL) != [m]:
+            out.append((("view-member-model", view, x), {
+                "rule": "view-member-model", "view": view, "member": x, "models": _objects(st, x, IN_MODEL),
+                "reason": "成员须与视图属于同一个模型（按 arch:inModel 判）"}))
+        types = ctx.specific(x) or [t for t in _objects(st, x, core.A)]
+        langs = {(lambda o: o.name if o else None)(ctx.language_of_type(t)) for t in types}
+        is_rel = bool(_objects(st, x, SOURCE)) and bool(_objects(st, x, TARGET))
+        if notation is not None:
+            fits = langs <= {notation, None} if is_rel else langs - {None} == {notation}
+            if not fits:
+                out.append((("view-member-notation", view, x, vp), {
+                    "rule": "view-member-notation", "view": view, "member": x, "viewpoint": vp,
+                    "notations": sorted(n for n in langs if n), "reason": f"成员的记法须与视点的记法 {notation} 相符"}))
+        if is_rel:
+            for end in (_objects(st, x, SOURCE)[0], _objects(st, x, TARGET)[0]):
+                if end not in members:
+                    out.append((("view-relationship-endpoint", view, x, end), {
+                        "rule": "view-relationship-endpoint", "view": view, "member": x, "missing": end,
+                        "reason": "关系成员的两端须都在视图里：把缺的端点一起加进 add"}))
+    return out
+
+
+def judge_views(base_ctx, cand_ctx, views):
+    """(new problems, preexisting problems): instance-key multiset of the candidate against the baseline, as judge()
+    does for L0-L2 (ADR-032 P2, decision 32 Q5: member-level problems are refused only when new)."""
+    seen = {}
+    for v in views:
+        for key, _ in view_problems(base_ctx, v):
+            seen[key] = seen.get(key, 0) + 1
+    new, pre = [], []
+    for v in sorted(set(views)):
+        for key, p in view_problems(cand_ctx, v):
+            if seen.get(key, 0) > 0:
+                seen[key] -= 1
+                pre.append(p)
+            else:
+                new.append(p)
+    return new, pre
