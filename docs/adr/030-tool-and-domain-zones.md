@@ -70,4 +70,4 @@
 
   | 查询面 | 位置 | 读哪一区 | 说明 |
   |---|---|---|---|
-  | `model_list_views`、`model_render_view` | `views.py` | 领域区 | 经 `Ctx.rows` 与出图读声明视图与投影，不读 `ctx.tool_store` |
+  | `model_list_views`、`model_render_view` | `views.py` | 领域区 | 只读 `ctx` 的领域区（`ctx.store` 及其上的 `rows`、`is_a`、`label` 等，出图代码同样如此），不读 `ctx.tool_store` |
