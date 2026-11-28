@@ -30,12 +30,9 @@
     arch:source :procurementManagerUser ; arch:target :quotationWebApp ;
     skos:prefLabel "审批报价单"@zh ; c4:technology "HTTPS" .
 
-# Cross-notation links into the am4 hub: the C4 system refines the am4 application component (R1), and the
-# C4 person refines the am4 role it stands for (spec "C4 中的人" row: recommended, not required by R1–R9).
+# Cross-notation link into the am4 hub: the C4 system refines the am4 application component (R1).
+# The C4 person deliberately does not refine the am4 role :procurementManager (recommended, not required by R1–R9):
+# that link would grow impact(quotation) beyond the 14/16 sets pinned by spec §15.4 and mcp-interface F3.
 :rel-procurementPlatform-refines-procurementSystem a arch:Refines ;
     arch:inModel <https://aisep.example/model/procurement/> ;
     arch:source :procurementPlatform ; arch:target :procurementSystem .
-
-:rel-procurementManagerUser-refines-procurementManager a arch:Refines ;
-    arch:inModel <https://aisep.example/model/procurement/> ;
-    arch:source :procurementManagerUser ; arch:target :procurementManager .
