@@ -351,7 +351,7 @@
 
 - gate FAIL **不是工具错误**（`isError: false`），是正常结果。
 - aisep-core 的 SHACL-SPARQL 约束（L1 与批准核对用，取自被检查内容自己的 `modules/`）在 §5.6 的同一种无网络子进程里执行（issue #66）：约束尝试建立网络连接 → `QUERY_NOT_READONLY`，无网络子进程建立不了 → `INTERNAL`。两者都是工具错误，gate 不会给出 PASS。
-- `modules/` 下被读到的 `.ttl` 不能解析（模块清单 `aisep:loads` 的文件、`aisep:toolingLoads` 的工具区文件（ADR-030），或 L3 才读的形状文件）→ `PARSE_FAILED`，`details.file` 是该文件的仓库相对路径。这是工具错误，不给部分结果；模型文件的解析失败仍是 L0 发现项。只有用到该文件的工具才报：形状文件坏了，`model_check`（L0–L2）照常返回，`model_validate`、`model_gate` 报错。
+- `modules/` 下被读到的 `.ttl` 不能解析（模块清单 `aisep:loads` 的文件、`aisep:toolingLoads` 的工具区文件（ADR-030），或 L3 才读的形状文件）→ `PARSE_FAILED`，`details.file` 是该文件的仓库相对路径。清单列的文件不存在（manifest references missing file）、`aisep:toolingLoads` 列了本模块目录之外的文件（解析符号链接后判断，ADR-030）也报 `PARSE_FAILED`，`details.file` 同样是该文件的仓库相对路径。这是工具错误，不给部分结果；模型文件的解析失败仍是 L0 发现项。只有用到该文件的工具才报：形状文件坏了，`model_check`（L0–L2）照常返回，`model_validate`、`model_gate` 报错。
 - 判定逻辑就是原型的那几个函数，只把 `report()` 改成返回数据。
 
 **`model_findings` 的 `openViolations`**（Q6 条件二：写前只拒新增违规留下的遗留违规要查得到）

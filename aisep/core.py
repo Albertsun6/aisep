@@ -152,7 +152,8 @@ class Module:
     def path(self, p):
         full = os.path.join(self.root if p.split("/")[0] in ("vendor", "modules", "models") else self.dir, p)
         if not os.path.isfile(full):
-            raise AisepError("PARSE_FAILED", f"[Violation] module {self.name}: manifest references missing file {p}")
+            raise AisepError("PARSE_FAILED", f"[Violation] module {self.name}: manifest references missing file {p}",
+                             details={"file": rel(full, self.root)})
         return full
 
     def tool_path(self, p):
@@ -160,7 +161,7 @@ class Module:
         full = self.path(p)
         if not os.path.realpath(full).startswith(os.path.realpath(self.dir) + os.sep):
             raise AisepError("PARSE_FAILED", f"[Violation] module {self.name}: aisep:toolingLoads {p} is outside the "
-                             f"module directory modules/{self.name}/ (ADR-030)")
+                             f"module directory modules/{self.name}/ (ADR-030)", details={"file": rel(full, self.root)})
         return full
 
     @property
@@ -194,7 +195,7 @@ def dependencies(mods, name):
     want, todo = (set(HUB_MODULES) & set(by)) | {name}, [name]
     while todo:
         n = todo.pop()
-        # a tool-zone file naming another module's path pulls that module in too (its alignments join this L3 run)
+        # tooling is listed for completeness: toolingLoads stays in its own module dir (tool_path), so it never pulls another in
         for f in by[n].loads + by[n].tooling + by[n].shapes + by[n].align + by[n].impact:
             r = rel(f, by[n].root).split(os.sep)
             if r[0] == "modules" and r[1] in by and r[1] not in want:
