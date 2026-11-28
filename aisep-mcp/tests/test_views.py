@@ -87,7 +87,11 @@ def test_list_views_declared_and_projections(vrepo):
     assert set(by) == {"procurement", "t"}
     pv = by["procurement"]["views"]
     assert [(v["iri"], v["label"], v["notation"], v["memberCount"], v["render"]) for v in pv] == \
-           [(P + "view-probe", "探针视图", "archimate", len(VIEW_MEMBERS), {"view": P + "view-probe"})]
+           [(P + "view-probe", "探针视图", "archimate", len(VIEW_MEMBERS), {"view": P + "view-probe"}),
+            (P + "view-procurement-platform-containers", "采购平台容器图", "c4", 3,
+             {"view": P + "view-procurement-platform-containers"}),
+            (P + "view-quote-approval-app-usage", "报价审批的应用使用", "archimate", 6,
+             {"view": P + "view-quote-approval-app-usage"})]
     assert pv[0]["viewpoint"] == "https://meta.linked.archi/archimate4/viewpoints#LayeredViewpoint"
     tv = by["t"]["views"]
     assert [(v["iri"], v["notation"], v["memberCount"], v["viewpointLabel"]) for v in tv] == \
@@ -197,6 +201,33 @@ def test_empty_view_tool_draws_title_and_legend_cli_refuses(vrepo, tmp_path):
     ElementTree.fromstring(r["svg"])
     p, svg = cli(vrepo, tmp_path / "cli.svg", "--view", "procurement:view-empty")
     assert p.returncode == 1 and "[Violation]" in p.stdout and svg is None
+
+
+def test_render_returns_hit_boxes_for_an_img_client(vrepo):
+    """§5.16 `hits`: a client that shows the SVG as an <img> finds what was clicked. Expected sets come from the test's
+    own view members and from the SVG text, not from views.py."""
+    r = ok(vrepo, "model_render_view", view="procurement:view-probe")
+    w, h = (float(v) for v in re.search(r'<svg [^>]*width="([\d.]+)" height="([\d.]+)"', r["svg"]).groups())
+    els = [x for x in r["hits"] if x["kind"] == "element"]
+    assert {x["iri"] for x in els} == {P + x for x in VIEW_MEMBERS} == drawn(r["svg"])
+    for x in r["hits"]:  # inside the picture, not empty
+        assert 0 <= x["x"] and 0 <= x["y"] and x["width"] > 0 and x["height"] > 0
+        assert x["x"] + x["width"] <= w and x["y"] + x["height"] <= h, x
+    # C4: the boundary comes first (drawn under) and contains its container (orderDb is in orderSys; buyer is outside)
+    c4 = ok(vrepo, "model_render_view", view=TM + "view-c4Probe")
+    kinds = [(x["iri"], x["kind"]) for x in c4["hits"]]
+    assert kinds[0] == (TM + "orderSys", "boundary") and {i for i, k in kinds if k == "element"} == drawn(c4["svg"])
+    b = c4["hits"][0]
+    for x in (x for x in c4["hits"] if x["iri"] == TM + "orderDb"):
+        assert b["x"] <= x["x"] and x["x"] + x["width"] <= b["x"] + b["width"], x
+        assert b["y"] <= x["y"] and x["y"] + x["height"] <= b["y"] + b["height"], x
+    # hostile text cannot reach a hit: the IRIs are the model's, unescaped once by the XML parser
+    for x in r["hits"] + c4["hits"]:
+        assert re.fullmatch(r"https://aisep\.example/model/[^\s<>\"']+", x["iri"]), x
+    # BPMN is XML for bpmn-js, which finds its own shapes: no hits
+    proc = next(p_["render"] for m in ok(vrepo, "model_list_views")["models"] for p_ in m["projections"]
+                if p_["notation"] == "bpmn")
+    assert "hits" not in ok(vrepo, "model_render_view", **proc)
 
 
 def test_render_c4_viewpoints(vrepo):
@@ -588,3 +619,31 @@ def test_bpmn_uml_ddd_renderer_unavailable(vrepo, monkeypatch, tmp_path, args):
     monkeypatch.setattr(diagram, "ELK_DIR", str(tmp_path / "none"))
     e = err(vrepo, "model_render_view", **args)
     assert (e["code"], e["details"]["reason"]) == ("RENDERER_UNAVAILABLE", "elkjs-missing"), e
+
+
+def _inside(a, b):
+    """Box b lies inside box a."""
+    return a["x"] <= b["x"] and a["y"] <= b["y"] and b["x"] + b["width"] <= a["x"] + a["width"] and \
+        b["y"] + b["height"] <= a["y"] + a["height"]
+
+
+@pytest.mark.parametrize("args, container", [
+    ({"umldiagram": "ClassDiagram", "model": "procurement"}, "package"),
+    ({"dddviewpoint": "AggregateDiagram", "of": "procurement:quotationBC"}, "aggregate"),
+])
+def test_hits_put_a_container_before_what_it_holds(nrepo, args, container):
+    """§5.16 drawing order for UML packages and DDD aggregates (C4 boundaries: test_render_returns_hit_boxes_*): a
+    client takes the last hit under the pointer, so a shape drawn inside a container must come after it."""
+    if container == "package":  # the procurement example has no package: put its class in one
+        with open(nrepo / "models" / "procurement" / "uml.ttl", "a", encoding="utf-8") as fh:
+            fh.write(f"""
+:pkgQuotation a uml:Package ; arch:inModel <{P}> ; skos:prefLabel "报价"@zh .
+:rel-pkgQuotation-has-QuotationEntity a arch:HasPart ; arch:inModel <{P}> ;
+    arch:source :pkgQuotation ; arch:target :QuotationEntity .
+""")
+        commit_all(nrepo, "uml package")
+    hits = ok(nrepo, "model_render_view", **args)["hits"]
+    held = [(i, j) for i, a in enumerate(hits) if a["kind"] == container
+            for j, b in enumerate(hits) if j != i and _inside(a, b)]
+    assert any(hits[j]["kind"] == "element" for _, j in held), [(h["kind"], h["iri"]) for h in hits]
+    assert all(i < j for i, j in held), [(hits[i]["iri"], hits[j]["iri"]) for i, j in held if i > j]

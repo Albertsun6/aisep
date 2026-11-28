@@ -5,6 +5,7 @@ aisep/diagram_c4.py for C4, aisep/diagram_uml.py for UML class diagrams, aisep/d
 for BPMN processes); selection, layout and output are theirs, unchanged. BPMN comes back as BPMN 2.0 XML (format
 "bpmn-xml", for a BPMN viewer such as bpmn-js), everything else as SVG (format "svg"). No view is written (§1)."""
 import re
+from xml.etree import ElementTree
 
 from aisep import core, diagram, diagram_bpmn, diagram_c4, diagram_ddd, diagram_uml, tools
 from aisep.errors import AisepError
@@ -219,10 +220,23 @@ def _text_not_xml(field, e):
                       details={"rejectedFields": [field], "reason": "text-not-xml"})
 
 
+def _hits(svg):
+    """Hit boxes for a client that shows the SVG as an <img> (no DOM to click on, §5.16): every drawn shape that names
+    a model IRI (`data-iri`) and its box (`data-box`, written by the renderers), in drawing order, so a later one is on
+    top of an earlier one (a boundary comes before what it contains). Lines (relationships) and labels have no box."""
+    out = []
+    for el in ElementTree.fromstring(svg).iter():
+        iri, box = el.get("data-iri"), el.get("data-box")
+        if iri and box:
+            x, y, w, h = (float(v) for v in box.split())
+            out.append({"iri": iri, "kind": el.get("data-kind"), "x": x, "y": y, "width": w, "height": h})
+    return out
+
+
 def _result(notation, title, n, r, warnings, source, svg=None, bpmn=None):
-    """One shape for every notation: format "svg" carries `svg` (the field of the first version, kept), format
-    "bpmn-xml" carries `content`."""
-    out = {"format": "svg", "svg": svg} if bpmn is None else {"format": "bpmn-xml", "content": bpmn}
+    """One shape for every notation: format "svg" carries `svg` (the field of the first version, kept) and `hits`,
+    format "bpmn-xml" carries `content`."""
+    out = {"format": "svg", "svg": svg, "hits": _hits(svg)} if bpmn is None else {"format": "bpmn-xml", "content": bpmn}
     return {**out, "title": title, "notation": notation, "elementCount": n, "relationshipCount": r,
             "warnings": warnings + ([] if n else ["视图里没有元素"]), "source": source}
 
