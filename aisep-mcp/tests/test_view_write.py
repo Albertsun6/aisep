@@ -115,7 +115,7 @@ def violations(repo):
 
 @pytest.fixture
 def c4repo(repo):
-    write(repo, "models/procurement/c4.ttl", C4_TTL)
+    write(repo, "models/procurement/c4test.ttl", C4_TTL)  # not c4.ttl: main's procurement may have one
     commit_all(repo, "c4 elements")
     return repo
 
@@ -156,11 +156,15 @@ def test_add_view_writes_exactly_one_new_view_file(repo):
     assert git(repo, "diff", "--cached", "--name-only") == ""
 
 
-def test_add_view_dry_run_writes_nothing_and_needs_no_views_dir(repo):
+def test_add_view_creates_the_views_dir_and_dry_run_does_not(repo):
+    other_model(repo)  # a model without views/ (procurement may already have one)
+    assert not os.path.exists(os.path.join(str(repo), "models/other/views"))
     s = snap(repo)
-    r = add_view(repo, dryRun=True)
+    r = W.model_add_view(cfg(repo), "other", "v", USAGE, "视图", dryRun=True, repo=str(repo))
     assert r["changed"] is True and r["dryRun"] is True and snap(repo) == s
-    assert not os.path.exists(os.path.join(str(repo), "models/procurement/views"))
+    assert not os.path.exists(os.path.join(str(repo), "models/other/views"))
+    r = W.model_add_view(cfg(repo), "other", "v", USAGE, "视图", members=[OTHER + "vendorRole"], repo=str(repo))
+    assert r["file"] == "models/other/views/v.ttl" and status(repo) == ["models/other/views/v.ttl"]
 
 
 def test_add_view_replay_is_iri_exists_and_remove_then_recreate_works(repo):
