@@ -29,6 +29,8 @@ modules/<name>/
                   #   aisep:toolingLoads "<relative path>" ... (tool-zone files, ADR-030: parsed and checked in
                   #                                        this module's L3 run only; never in the domain query store,
                   #                                        even when another manifest lists the same file in aisep:loads)
+                  #                                        only files inside this module's own directory; a path
+                  #                                        outside it (symlinks resolved) fails with PARSE_FAILED)
                   #   aisep:shapesFile "<relative path>" ... (SHACL files run in L3 for this module)
                   #   aisep:alignmentFile "<relative path>"  (subClassOf/subPropertyOf axioms to am4; optional)
                   #   aisep:inheritsHubRules true|false     (Language modules only)

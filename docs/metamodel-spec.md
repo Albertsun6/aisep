@@ -79,7 +79,7 @@
 - 每个模块是一个 `arch:Metamodel` 清单，带这些属性：
   - `aisep:moduleKind` ∈ {Language, Extension, Alignment, Framework}。
   - `aisep:loads`：按加载顺序列出依赖的文件。
-  - `aisep:toolingLoads`：本模块的工具区文件（ADR-030），可出现多次。照常解析（解析失败照旧 `PARSE_FAILED`），由本模块的 `aisep:shapesFile` 在 L3 本模块那一轮校验，但不进领域查询库，不参与领域判定（查询、其余 L1 规则、L2/L4、写工具、影响分析、guard 都看不到；只有 L1 `tooling-term-in-model`（§6.9）与 mergecheck 检查项 9 读它，用来拒绝越区写法）；归区由清单声明，不按路径或内容推断。同一文件若既在某模块的 `aisep:loads` 里、又在另一模块的 `aisep:toolingLoads` 里，按工具区处理，不进领域查询库。ext-actions 的 `onto.ttl`、`catalog.ttl` 列在这里。
+  - `aisep:toolingLoads`：本模块的工具区文件（ADR-030），可出现多次。照常解析（解析失败照旧 `PARSE_FAILED`），由本模块的 `aisep:shapesFile` 在 L3 本模块那一轮校验，但不进领域查询库，不参与领域判定（查询、其余 L1 规则、L2/L4、写工具、影响分析、guard 都看不到；只有 L1 `tooling-term-in-model`（§6.9）与 mergecheck 检查项 9 读它，用来拒绝越区写法）；归区由清单声明，不按路径或内容推断。只能列本模块目录（`modules/<本模块>/`）下的文件，解析符号链接后越界（别的模块、`vendor/`、`../`）→ 发现模块时报 `PARSE_FAILED`。同一文件若既在某模块的 `aisep:loads` 里、又在另一模块的 `aisep:toolingLoads` 里，按工具区处理，不进领域查询库。ext-actions 的 `onto.ttl`、`catalog.ttl` 列在这里。
   - `aisep:shapesFile`。
   - `aisep:alignmentFile`：只包含子类/子属性公理。
   - `aisep:impactFile`：影响分析口径的覆盖，必须在清单里声明才会生效。

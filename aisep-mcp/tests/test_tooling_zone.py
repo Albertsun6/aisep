@@ -191,3 +191,38 @@ def test_3_write_tools_cannot_instantiate_action_type():
     with pytest.raises(AisepError) as e:
         write_tools._resolve_class(ctx, "aisep:ActionType")
     assert e.value.code == "UNKNOWN_TYPE"
+
+
+def _mod_with_tooling(tmp_path, *paths):
+    """A module 'foo' whose manifest lists paths in aisep:toolingLoads; sibling module 'bar' and vendor/ also exist."""
+    for d in ("modules/foo/sub", "modules/bar", "modules/foobar", "vendor"):
+        (tmp_path / d).mkdir(parents=True, exist_ok=True)
+    for f in ("modules/foo/a.ttl", "modules/foo/sub/b.ttl", "modules/bar/c.ttl", "modules/foobar/x.ttl", "vendor/v.ttl"):
+        (tmp_path / f).write_text("")
+    return core.Module("foo", str(tmp_path / "modules" / "foo"), "urn:test:foo",
+                       {AI + "toolingLoads": list(paths)}, str(tmp_path))
+
+
+def test_4_tooling_loads_inside_own_module_dir_is_accepted(tmp_path):
+    m = _mod_with_tooling(tmp_path, "a.ttl", "sub/b.ttl", "modules/foo/a.ttl")
+    assert [os.path.relpath(f, tmp_path) for f in m.tooling] == ["modules/foo/a.ttl", "modules/foo/a.ttl",
+                                                                  "modules/foo/sub/b.ttl"]
+
+
+@pytest.mark.parametrize("p", ["modules/bar/c.ttl", "vendor/v.ttl", "../bar/c.ttl", "sub/../../bar/c.ttl", "link.ttl",
+                               "../foobar/x.ttl", "modules/foobar/x.ttl"])
+def test_4_tooling_loads_outside_own_module_dir_is_refused(tmp_path, p):
+    """#198 follow-up: aisep:toolingLoads may name only files in the declaring module's own directory."""
+    (tmp_path / "modules" / "foo").mkdir(parents=True)
+    os.symlink(tmp_path / "modules" / "bar" / "c.ttl", tmp_path / "modules" / "foo" / "link.ttl")
+    with pytest.raises(AisepError) as e:
+        _mod_with_tooling(tmp_path, p)
+    assert e.value.code == "PARSE_FAILED" and "outside the module directory" in e.value.message, e.value.message
+    want = p if p.startswith(("modules/", "vendor/")) else os.path.relpath(tmp_path / "modules" / "foo" / p, tmp_path)
+    assert e.value.details == {"file": want}, e.value.details  # mcp-interface §5.4: repo-relative path
+
+
+def test_4_repository_manifests_keep_tooling_loads_in_their_own_module():
+    for m in full_mods():
+        for f in m.tooling:
+            assert os.path.realpath(f).startswith(os.path.realpath(m.dir) + os.sep), (m.name, f)
