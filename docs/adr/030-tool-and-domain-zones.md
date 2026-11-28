@@ -66,3 +66,8 @@
     2. 装载与判定。入口：第 1 步完成。出口：`ctx.tool_store` 落地；`onto_files` 排除工具文件；L3 按区选数据文件；L1 新规则落地；检查项 9 读工具区；issue #169 列出的回归测试 1–6 全部通过，第 5 项（把工具文件放回 `ctx.store`、注掉 L1 新规则）确实让第 1–3 项各自变红；在 `main` 快照上 `gate` 结论与基线一致：与实现 PR 的 merge-base 上的 `gate` 输出逐项比较，结论同为 PASS，L0–L4 各层违规计数逐项相等（基线为 0）。
     3. 文档同步。入口：第 2 步完成。出口：后果「文档同步」列出的条文已在实现 PR 中改写；`git grep -n "也能查到有哪些动作\|model_query can list\|也可以用 \`model_query\`" -- docs AGENTS.md modules ':!docs/decisions.md'` 无命中（ADR 原文不改，排除 `decisions.md`）。
     第 1–3 步放在同一个 PR 里，走合并前独立评审。
+- **补记（2026-11-29，查询面表补一行）**：本条合入后新增的只读视图工具按第 2 款「新增的查询面也一样」默认只读领域区，补进「查询面 → 读哪一区」表。上文原文不改，读表时连同下面这一行：
+
+  | 查询面 | 位置 | 读哪一区 | 说明 |
+  |---|---|---|---|
+  | `model_list_views`、`model_render_view` | `views.py` | 领域区 | 经 `Ctx.rows` 与出图读声明视图与投影，不读 `ctx.tool_store` |
