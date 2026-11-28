@@ -69,6 +69,7 @@ def test_T10_snapshot_sees_committed_violation(repo):
 def test_snapshot_is_removed(repo):
     c = git(repo, "rev-parse", "HEAD")
     with gitio.snapshot(str(repo), c) as (snap, files):
+        # recursive: declared views live in the models/<slug>/views/ subdirectory (ADR-032); .ttl only, like model_files
         assert files == sorted(os.path.relpath(p, repo) for p in glob.glob(str(repo / "models/procurement/**/*.ttl"), recursive=True))
     assert not os.path.exists(snap)
     with pytest.raises(RuntimeError):
@@ -92,6 +93,7 @@ def test_T19_commit_without_models(repo):
     git(repo, "rm", "-r", "-q", "models")
     c = commit_all(repo, "drop models")
     with gitio.snapshot(str(repo), c) as (snap, files):
+        # recursive: declared views live in the models/<slug>/views/ subdirectory (ADR-032); .ttl only, like model_files
         assert files == [] and os.path.isdir(os.path.join(snap, "modules"))
 
 
@@ -228,6 +230,7 @@ def test_file_symlink_and_fifo(repo, tmp_path):
 
 
 def test_safe_read_parses_like_path_read(tmp_path):
+    # recursive .ttl glob: views/ is a subdirectory (ADR-032); a non-.ttl file added here would not be listed
     files = sorted(os.path.relpath(p, ROOT) for p in glob.glob(os.path.join(ROOT, "models/procurement/**/*.ttl"), recursive=True))
     for f in files:
         by_path = list(ox.parse(path=os.path.join(ROOT, f), format=ox.RdfFormat.TURTLE))

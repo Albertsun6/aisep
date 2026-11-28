@@ -14,15 +14,14 @@
 
 :quotationWebApp a c4:Container ;
     arch:inModel <https://aisep.example/model/procurement/> ;
-    skos:prefLabel "报价管理 Web 应用"@zh ; skos:altLabel "Quotation Web App"@en ;
-    c4:technology "Spring Boot" .
+    skos:prefLabel "报价管理 Web 应用"@zh ; skos:altLabel "Quotation Web App"@en .
 
 :procurementManagerUser a c4:Person ;
     arch:inModel <https://aisep.example/model/procurement/> ;
     skos:prefLabel "采购经理"@zh ; skos:altLabel "Procurement Manager"@en .
 
 # ── Relationships (qualified only) ────────────────────────
-:rel-procurementPlatform-has-quotationWebApp a c4:ContainerContainment ;
+:rel-procurementPlatform-hasContainer-quotationWebApp a c4:ContainerContainment ;
     arch:inModel <https://aisep.example/model/procurement/> ;
     arch:source :procurementPlatform ; arch:target :quotationWebApp .
 
@@ -31,7 +30,12 @@
     arch:source :procurementManagerUser ; arch:target :quotationWebApp ;
     skos:prefLabel "审批报价单"@zh ; c4:technology "HTTPS" .
 
-# Cross-notation link into the am4 hub: the C4 system refines the am4 application component (R1).
+# Cross-notation links into the am4 hub: the C4 system refines the am4 application component (R1), and the
+# C4 person refines the am4 role it stands for (spec "C4 中的人" row: recommended, not required by R1–R9).
 :rel-procurementPlatform-refines-procurementSystem a arch:Refines ;
     arch:inModel <https://aisep.example/model/procurement/> ;
     arch:source :procurementPlatform ; arch:target :procurementSystem .
+
+:rel-procurementManagerUser-refines-procurementManager a arch:Refines ;
+    arch:inModel <https://aisep.example/model/procurement/> ;
+    arch:source :procurementManagerUser ; arch:target :procurementManager .
