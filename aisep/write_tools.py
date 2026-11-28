@@ -227,11 +227,11 @@ def _lit(v, lang):
 
 # Predicates no attribute argument may write, with the one reason both model_add_element (`attributes`) and
 # model_set_attributes (`set`/`unset`) give (issue #164). The server writes the type and model; endpoints belong to
-# model_add_relationship; view membership belongs to view tools, which are not in this version (§1).
+# model_add_relationship; view membership belongs to model_update_view_members (§5.19, ADR-032 P2).
 _NEW_REL = "关系端点只由 model_add_relationship 写入，建成后不能改（改端点 = 删掉旧关系、新建一个）"
 RESERVED = {RDF_TYPE: "类型只由 model_add_element 的 type 参数给出，建成后不能改（改类型不在本版）",
             IN_MODEL: "所属模型由写工具按 model 参数写入，不能另写或改", SOURCE: _NEW_REL, TARGET: _NEW_REL,
-            core.ARCH + "inView": "视图成员关系归视图，视图写工具不在本版"}
+            core.ARCH + "inView": "视图成员关系归视图，用 model_update_view_members 增删"}
 _USE_LABELS = "名称、英文名、定义请用 model_set_labels"
 NOT_SETTABLE = {**RESERVED, PREF: _USE_LABELS, ALT: _USE_LABELS, DEF: _USE_LABELS}  # add_element takes labels (SEC-7)
 
@@ -781,3 +781,118 @@ def judge_views(base_ctx, cand_ctx, views):
             else:
                 new.append(p)
     return new, pre
+
+
+def _view_member(ctx, st, name, field):
+    """A model member that may go into a view: not a view, not a model."""
+    x = _member(ctx, st, name, field)
+    if any({VIEW, core.ARCH + "Model"} & set(ctx.ancestors(t)) for t in _objects(st, x, core.A)):
+        raise _bad(field, f"{core.short(x)} 是视图或模型，不能作为视图成员")
+    return x
+
+
+def _iri_list(v, field):
+    if v is None:
+        return []
+    if not isinstance(v, list) or not all(isinstance(x, str) and x for x in v):
+        raise _bad(field, f"{field} 须为 IRI 字符串数组")
+    return v
+
+
+def update_view_members_build(view, add=None, remove=None):
+    """The plan function of model_update_view_members (§5.19): set semantics, remove first, then add; removing an
+    element also removes the relationship members of this view that end on it (cascaded)."""
+    add, remove = _iri_list(add, "add"), _iri_list(remove, "remove")
+    if not add and not remove:
+        raise AisepError("INVALID_ARGUMENT", "add、remove 至少给一个非空", details={"rejectedFields": ["add", "remove"]})
+    if len(add) + len(remove) > VIEW_MEMBERS_MAX:
+        raise AisepError("INVALID_ARGUMENT", f"add 与 remove 合计最多 {VIEW_MEMBERS_MAX} 个（现为 {len(add) + len(remove)}）",
+                         details={"rejectedFields": ["add", "remove"]})
+
+    def build(ws, ctx):
+        st = _subject_triples(ctx)
+        try:
+            v = core.expand(ctx, view)
+        except AisepError:
+            v = view
+        types = _objects(st, v, core.A)
+        if not any(DIAGRAM in ctx.ancestors(t) for t in types):
+            if any(VIEW in ctx.ancestors(t) for t in types):
+                raise AisepError("INVALID_ARGUMENT", f"{core.short(v)} 不是 arch:Diagram，P2 只编辑图视图",
+                                 details={"rejectedFields": ["view"], "reason": "view-not-editable"})
+            from aisep.tools import _candidates
+            raise AisepError("ELEMENT_NOT_FOUND", f"{core.short(v)} 不是视图（arch:Diagram）", hint="从 details.candidates 里选",
+                             details={"candidates": _candidates(ctx, v), "rejectedFields": ["view"]})
+        m = _view_in_model(st, v)
+        vps = _objects(st, v, VIEWPOINT)
+        if len(vps) != 1 or vps[0] not in view_viewpoints(ctx):
+            raise AisepError("INVALID_ARGUMENT", f"视图 {core.short(v)} 的视点不是恰好一个可写视点，不经写工具编辑",
+                             hint="先手工修好视图的 arch:viewConformsToViewpoint",
+                             details={"rejectedFields": ["view"], "reason": "view-not-editable", "viewpoints": vps})
+        mslug = m[len(core.MODEL_BASE):].strip("/")
+        adds = [_view_member(ctx, st, x, "add") for x in add]
+        drops = []
+        for x in remove:  # need not be a member of any model, nor exist: dangling members are cleaned up too
+            try:
+                drops.append(core.expand(ctx, x))
+            except AisepError:
+                drops.append(x)
+        both = sorted(set(adds) & set(drops))
+        if both:
+            raise AisepError("INVALID_ARGUMENT", f"{core.short(both[0])} 同时出现在 add 和 remove 里",
+                             details={"rejectedFields": ["add", "remove"], "iris": both})
+        where = {}  # current member -> files holding its `<x> arch:inView <v>`
+        for s, ts in st.items():
+            for f, t in ts:
+                if t.predicate.value == IN_VIEW and t.object.value == v:
+                    where.setdefault(s, set()).add(f)
+        removed_x = sorted({x for x in drops if x in where})
+        gone, cascaded = set(removed_x), []
+        changed = True
+        while changed:  # relationship members ending on a removed member go too (relationships on relationships included)
+            changed = False
+            for r in sorted(where):
+                if r in gone or r in adds:
+                    continue
+                if {e for e in _objects(st, r, SOURCE) + _objects(st, r, TARGET)} & gone:
+                    gone.add(r)
+                    cascaded.append(r)
+                    changed = True
+        added_x = sorted({x for x in adds if x not in where})
+        unchanged = sorted({x for x in adds if x in where} | {x for x in drops if x not in where})
+        result = {"view": v, "file": _type_file(st, v), "added": added_x, "removed": removed_x,
+                  "cascaded": sorted(cascaded), "unchanged": unchanged}
+        if cascaded:
+            from aisep import calllog
+            calllog.note_iris(sorted(cascaded))
+        if not added_x and not gone:
+            return {"result": result, "edits": {}, "viewCheck": {"views": [v]}}
+        removed = {}
+        for x in sorted(gone):
+            for f in sorted(where[x]):
+                if not f.startswith(f"models/{mslug}/"):
+                    raise AisepError("PROTECTED_RESOURCE", f"{core.short(x)} 的视图成员三元组写在别的模型目录里，不改别人的模型",
+                                     details={"file": f})
+                removed.setdefault(f, set()).add((x, IN_VIEW, ox.NamedNode(v)))
+        edits = {f: writer.rewrite_blocks(ws.text(f), rs, {}) for f, rs in sorted(removed.items())}
+        added = {}
+        if added_x:
+            vf = result["file"]
+            if not vf or not re.fullmatch(rf"models/{re.escape(mslug)}/views/[^/]+\.ttl", vf):
+                raise AisepError("EDIT_UNSAFE", f"视图 {core.short(v)} 不在 models/{mslug}/views/ 下的视图文件里，不往别处追加成员",
+                                 hint="先把视图迁到 models/<slug>/views/<视图 slug>.ttl", details={"file": vf})
+            pfx = _pfx(ws, vf, m)
+            text = edits.get(vf, ws.text(vf))
+            for x in added_x:
+                text = writer.append_block(text, writer.render_block(ox.NamedNode(x), [(ox.NamedNode(IN_VIEW), ox.NamedNode(v))],
+                                                                     pfx), pfx)
+            edits[vf] = text
+            added[vf] = [ox.Triple(ox.NamedNode(x), ox.NamedNode(IN_VIEW), ox.NamedNode(v)) for x in added_x]
+        return {"result": result, "edits": edits, "removed": removed, "added": added, "viewCheck": {"views": [v]}}
+
+    return build
+
+
+def model_update_view_members(cfg, view, add=None, remove=None, dryRun=False, repo=None, **extra):
+    _no_extra(extra)
+    return writer.transaction(cfg, repo, update_view_members_build(view, add, remove), dryRun)

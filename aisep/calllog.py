@@ -44,6 +44,14 @@ def note(**kw):
         notes.update(kw)
 
 
+def note_iris(iris):
+    """Add IRIs to the call's measured IRI list without dropping those noted before (note() replaces the key)."""
+    notes = getattr(_local, "notes", None)
+    if notes is not None:
+        have = list(notes.get("iris", []))
+        notes["iris"] = have + [x for x in iris if x not in have]
+
+
 def begin():
     _local.notes = {}
     return time.monotonic()
