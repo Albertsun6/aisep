@@ -4,11 +4,14 @@ in the BPMN XML).
 
 One repository holds hostile text in each place a renderer reads model text from: view prefLabel/altLabel/definition
 (written through model_add_view for the ArchiMate and C4 views, by hand for UML), element and relationship prefLabel and
-skos:definition, C4 technology, UML feature names and default values, DDD context and aggregate names, BPMN process,
-node and flow names. Each output must parse as strict XML, carry no active markup (script, foreignObject, event handler
+skos:definition, a viewpoint the model declares (its name is the ArchiMate subtitle), C4 technology, UML feature names
+and default values, DDD context and aggregate names, exposed aggregates and the notation and name of up/downstream
+roles, BPMN process, node and flow names, processType and isInterrupting. Each output must parse as strict XML, carry no active markup (script, foreignObject, event handler
 or href attribute), and hold every hostile string verbatim as a text node or an attribute value — so it was neither
 dropped nor let through as markup. (No renderer draws a view's altLabel or definition, nor an ArchiMate
-relationship's prefLabel; they are written anyway, so a renderer that starts drawing them is covered.) Rendering needs elkjs (`npm ci --prefix tools/elk --ignore-scripts`)."""
+relationship's prefLabel; they are written anyway, so a renderer that starts drawing them is covered. The C4, UML and
+DDD subtitles name the viewpoint from the renderer's own table, not from the model. BPMN gatewayDirection and
+isExecutable go through the same attribute writer as isInterrupting and processType.) Rendering needs elkjs (`npm ci --prefix tools/elk --ignore-scripts`)."""
 import re
 from xml.etree import ElementTree
 
@@ -44,6 +47,9 @@ HOSTILE_TTL = PREFIXES + f"""
 :evilRole a am4:Role ; {IN} ; skos:prefLabel {ttl(h("am4-elem"))} ; skos:definition {ttl(h("am4-def"))} .
 :rel-evilRole-assigned-quoteApproval a am4:Assignment ; {IN} ; arch:source :evilRole ; arch:target :quoteApproval ;
     skos:prefLabel {ttl(h("am4-rel"))} .
+:view-evilVp a arch:Diagram ; {IN} ; skos:prefLabel {ttl(h("am4-vpview"))} ; arch:viewConformsToViewpoint :evilVp .
+:evilVp skos:prefLabel {ttl(h("am4-vp"))} .  # a viewpoint the model declares: its name is the SVG subtitle
+:evilRole arch:inView :view-evilVp .
 
 :evilContainer a c4:Container ; {IN} ; skos:prefLabel {ttl(h("c4-elem"))} ; skos:definition {ttl(h("c4-def"))} ;
     c4:technology {ttl(h("c4-tech"))} .
@@ -72,10 +78,18 @@ HOSTILE_TTL = PREFIXES + f"""
 :evilAggregate a ddd:Aggregate ; {IN} ; skos:prefLabel {ttl(h("ddd-agg"))} .
 :rel-evilBC-owns-evilAggregate a ddd:Ownership ; {IN} ; arch:source :evilBC ; arch:target :evilAggregate .
 :rel-evilBC-partner-quotationBC a ddd:Partnership ; {IN} ; arch:source :evilBC ; arch:target :quotationBC .
+:rel-evilBC-ud-quotationBC a ddd:UpstreamDownstream ; {IN} ; arch:source :evilBC ; arch:target :quotationBC ;
+    ddd:exposedAggregate :evilAggregate ; ddd:upstreamRole :evilUpRole ; ddd:downstreamRole :evilDownRole .
+:rel-evilBC-cs-quotationBC a ddd:CustomerSupplier ; {IN} ; arch:source :evilBC ; arch:target :quotationBC ;
+    ddd:exposedAggregate :evilAggregate .
+:evilUpRole skos:inScheme ddd:UpstreamRoleScheme ; skos:notation {ttl(h("ddd-upnote"))} ;
+    skos:prefLabel {ttl(h("ddd-uprole"))} .
+:evilDownRole skos:inScheme ddd:DownstreamRoleScheme ; skos:notation {ttl(h("ddd-downnote"))} ;
+    skos:prefLabel {ttl(h("ddd-downrole"))} .
 
-:bpmnEvil a bpmn:Process ; {IN} ; skos:prefLabel {ttl(h("bpmn-process"))} ;
+:bpmnEvil a bpmn:Process ; {IN} ; skos:prefLabel {ttl(h("bpmn-process"))} ; bpmn:processType {ttl(h("bpmn-ptype"))} ;
     bpmn:flowElements :evilStart , :evilTask , :evilSf .
-:evilStart a bpmn:StartEvent ; {IN} ; skos:prefLabel {ttl(h("bpmn-start"))} .
+:evilStart a bpmn:StartEvent ; {IN} ; skos:prefLabel {ttl(h("bpmn-start"))} ; bpmn:isInterrupting {ttl(h("bpmn-interrupt"))} .
 :evilTask a bpmn:UserTask ; {IN} ; skos:prefLabel {ttl(h("bpmn-task"))} .
 :evilSf a bpmn:SequenceFlow ; {IN} ; arch:source :evilStart ; arch:target :evilTask ; skos:prefLabel {ttl(h("bpmn-flow"))} .
 """
@@ -132,6 +146,7 @@ def assert_inert(xml, expected):
 
 CASES = [
     ("archimate", {"view": "procurement:view-evilAm4"}, "svg", "am4-view", ["am4-view", "am4-elem", "am4-def"]),
+    ("archimate-vp", {"view": "procurement:view-evilVp"}, "svg", "am4-vpview", ["am4-vpview", "am4-vp", "am4-elem"]),
     ("c4-view", {"view": "procurement:view-evilC4"}, "svg", "c4-view", ["c4-view", "c4-elem", "c4-def", "c4-tech", "c4-rel"]),
     ("c4-scope", {"c4viewpoint": "ContainerDiagram", "of": "procurement:procurementPlatform"}, "svg", None,
      ["c4-elem", "c4-tech", "c4-rel"]),
@@ -139,11 +154,12 @@ CASES = [
      ["c4-elem", "c4-tech", "c4-comp", "c4-comptech"]),  # the container is a boundary here: its title line carries tech
     ("uml", {"view": "procurement:view-evilUml"}, "svg", "uml-view",
      ["uml-view", "uml-pkg", "uml-class", "uml-attr", "uml-default", "uml-op", "uml-rel"]),
-    ("ddd-map", {"dddviewpoint": "ContextMap", "model": "procurement"}, "svg", None, ["ddd-bc"]),
+    ("ddd-map", {"dddviewpoint": "ContextMap", "model": "procurement"}, "svg", None, ["ddd-bc", "ddd-agg", "ddd-upnote", "ddd-uprole",
+                                                                                "ddd-downnote", "ddd-downrole"]),
     ("ddd-aggregate", {"dddviewpoint": "AggregateDiagram", "of": "procurement:evilBC"}, "svg", "ddd-bc",
      ["ddd-bc", "ddd-agg"]),
     ("bpmn", {"process": "procurement:bpmnEvil"}, "content", "bpmn-process",
-     ["bpmn-process", "bpmn-start", "bpmn-task", "bpmn-flow"]),
+     ["bpmn-process", "bpmn-ptype", "bpmn-start", "bpmn-interrupt", "bpmn-task", "bpmn-flow"]),
 ]
 
 
