@@ -407,7 +407,7 @@ def test_T2_8_worktree_switched_before_the_commit(repo, monkeypatch, kind, targe
     assert lines(repo)[-1]["measured"]["files"] == []
 
 
-def test_worktree_switched_before_the_lock_or_while_the_model_is_read(feat, monkeypatch):
+def test_worktree_switched_while_the_model_is_read(feat, monkeypatch):
     real = LW._content
 
     def slow(*a):
@@ -418,6 +418,7 @@ def test_worktree_switched_before_the_lock_or_while_the_model_is_read(feat, monk
     refs = git(feat, "for-each-ref")
     e = err(feat)
     assert (e["code"], e["details"]["reason"]) == ("CONFLICT", "worktree-switched")
+    assert "commit" not in e["details"]  # noticed before anything was written, not taken back afterwards
     assert git(feat, "for-each-ref") == refs and disk(feat) is None and git(feat, "status", "--porcelain") == ""
 
 
