@@ -23,7 +23,8 @@ model: https://aisep.example/model/<slug>/     (instances)
 modules/<name>/
   metamodel.ttl   # REQUIRED: one arch:Metamodel individual with
                   #   (every file path below is relative: vendor/, modules/, models/ paths from the repo root,
-                  #    others from this module's directory; an absolute path, or ../ leaving the repo root, fails with PARSE_FAILED)
+                  #    others from this module's directory; an absolute path, or one leaving the repo root by ../ or
+                  #    by a symlink, fails with PARSE_FAILED)
                   #   aisep:moduleKind aisep:Language|aisep:Extension|aisep:Alignment|aisep:Framework
                   #   owl:versionInfo "0.1.0"
                   #   aisep:loads  "<relative path>" ...   (vendor or module files this module needs, in load order;
