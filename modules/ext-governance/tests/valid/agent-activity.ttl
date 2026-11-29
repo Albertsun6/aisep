@@ -1,4 +1,4 @@
-# Valid (v0.4, EG17..EG26): a complete AgentActivity linked from an approval record; start (+08:00) <= end (Z).
+# Valid (v0.4, EG17..EG28): a complete AgentActivity linked from an approval record; start (+08:00) <= end (Z).
 @prefix rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix owl:  <http://www.w3.org/2002/07/owl#> .
