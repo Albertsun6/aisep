@@ -1,4 +1,4 @@
-# Prototype contract (shared by all module authors) — implements `docs/metamodel-spec.md` v0.2 (+ v0.2.1 rules R1–R4 from the adversarial audit)
+# Prototype contract (shared by all module authors) — implements `docs/metamodel-spec.md` v0.4 (including the v0.2.1 rules R1–R4 from the adversarial audit)
 
 Python: the main checkout's `.venv/bin/python` (`~/code/AISEP/aisep/.venv`; pyoxigraph 0.5, pyshacl 0.40, rdflib 7.6). Do NOT create another venv.
 Vendored upstream (read-only): `vendor/meta.linked.archi/ttl/*.ttl` (file name = URL path, `/`→`_`). rdflib cannot parse files with RDF 1.2 `<<( )>>` (e.g. `archimate4_relationship-tables.ttl`); pyoxigraph can.
@@ -39,7 +39,7 @@ modules/<name>/
                   #   aisep:ownsNamespace "<IRI prefix>" ... (namespaces whose classes belong to this module; used
                   #                                        to derive aisep:notation and to scope validation)
                   #   aisep:notationLevel aisep:LevelCode|aisep:LevelDesign|aisep:LevelHub   (Language modules:
-                  #                                        uml=code, bpmn/ddd=design, am4=hub; Extensions have none)
+                  #                                        uml=code, bpmn/ddd/c4=design, am4=hub; Extensions have none)
                   #   aisep:impactFile "<relative path>"   (aisep:dependency overrides; ONLY declared files are loaded)
   onto.ttl        # classes/properties this module defines (if any)
   shapes.ttl      # SHACL (SHACL Core + SPARQL constraints WITHOUT MINUS and WITHOUT the substring "SERVICE"/"Service "
@@ -132,9 +132,18 @@ aisep.py query  FILE.rq|'SPARQL' [model files...]   -> over build graph + all on
 aisep.py impact <element IRI or prefixed name> [--mode depends|ripple] [--depth N] [--allow-invalid] [model files...]
                                      -> runs L0+L1+L2 first; any Violation -> refuses (exit 1, "fix the violations or pass
                                         --allow-invalid"); with --allow-invalid prints the result plus a warning banner (G9)
-aisep.py test                        -> runs every modules/*/tests and tests/acceptance/*.py ; summary table; exit 1 on failure
+aisep.py diagram --view IRI | --viewpoint … | --uml … | --process IRI | --list-processes | --ddd list --model SLUG  [-o OUT] [model files...]
+                                     -> ArchiMate, C4, UML or DDD view as SVG, or one BPMN process as BPMN 2.0 XML; read-only,
+                                        not part of gate; options in full: the docstring of `tools/aisep.py`; layout by elkjs
+                                        (Node and `npm ci --prefix tools/elk --ignore-scripts`)
+aisep.py adm [<phase> --model <slug> [--check FILE.rq]... [--deliverable] [--out FILE]]
+                                     -> ADM wizard (`docs/specs/adm-wizard.md`): per phase, what the model already has and the
+                                        gaps; gaps do not fail
+aisep.py test [--no-pytest]          -> runs every modules/*/tests fixture, every tests/acceptance/*.py (as a script; the diagram
+                                        ones need elkjs) and aisep-mcp/tests (pytest -n auto); --no-pytest skips aisep-mcp/tests
+                                        (CI runs it in its own jobs); summary table; exit 1 on failure
 ```
 CI and pre-commit run **only** `aisep.py gate` (G10). `check` / `validate` / `findings` are partial, per-layer
 diagnostics for humans: e.g. a hand-written direct triple passes `validate` (L3) and is caught only by L1, so a pipeline
 that runs `validate` alone is not a gate.
-Default model files = `models/**/*.ttl`. Output lines for problems start with `[Violation]`, `[Warning]`, `[Info]`. Prefixes above are pre-declared for `query`.
+Default model files = the workspace file set (`gitio.model_files`, `docs/mcp-interface.md` §3.3; shared with the MCP server): the `.ttl` files under `models/` that are tracked or untracked-and-not-ignored, and present on disk; only outside a Git checkout (e.g. an exported tarball) every `models/**/*.ttl`. Output lines for problems start with `[Violation]`, `[Warning]`, `[Info]`. Prefixes above are pre-declared for `query`.
