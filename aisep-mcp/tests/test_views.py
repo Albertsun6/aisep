@@ -630,10 +630,12 @@ def _inside(a, b):
 @pytest.mark.parametrize("args, container", [
     ({"umldiagram": "ClassDiagram", "model": "procurement"}, "package"),
     ({"dddviewpoint": "AggregateDiagram", "of": "procurement:quotationBC"}, "aggregate"),
+    ({"dddviewpoint": "AggregateDiagram", "of": "procurement:quotationBC"}, "boundary"),  # the bounded context frame
 ])
 def test_hits_put_a_container_before_what_it_holds(nrepo, args, container):
-    """§5.16 drawing order for UML packages and DDD aggregates (C4 boundaries: test_render_returns_hit_boxes_*): a
-    client takes the last hit under the pointer, so a shape drawn inside a container must come after it."""
+    """§5.16 drawing order for UML packages, DDD aggregates and bounded contexts (C4 boundaries:
+    test_render_returns_hit_boxes_*): a client takes the last hit under the pointer, so a shape drawn inside a container
+    must come after it, and a click on that shape finds the shape, not the frame around it."""
     if container == "package":  # the procurement example has no package: put its class in one
         with open(nrepo / "models" / "procurement" / "uml.ttl", "a", encoding="utf-8") as fh:
             fh.write(f"""
@@ -647,3 +649,7 @@ def test_hits_put_a_container_before_what_it_holds(nrepo, args, container):
             for j, b in enumerate(hits) if j != i and _inside(a, b)]
     assert any(hits[j]["kind"] == "element" for _, j in held), [(h["kind"], h["iri"]) for h in hits]
     assert all(i < j for i, j in held), [(hits[i]["iri"], hits[j]["iri"]) for i, j in held if i > j]
+    for j in {j for _, j in held if hits[j]["kind"] == "element"}:  # the client's rule: last box holding the point
+        cx, cy = hits[j]["x"] + hits[j]["width"] / 2, hits[j]["y"] + hits[j]["height"] / 2
+        last = [h for h in hits if h["x"] <= cx <= h["x"] + h["width"] and h["y"] <= cy <= h["y"] + h["height"]][-1]
+        assert last is hits[j], (hits[j]["iri"], last["iri"])
