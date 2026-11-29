@@ -495,7 +495,7 @@ class Ctx:
             recs.setdefault(x, {}).setdefault(t, {})[rec] = dec
         for rec, msgs in sorted(invalid.items()):
             self.add("Warning", "build", f"{self.display(rec)}: approval record ignored by the approval-state derivation — it "
-                     f"fails the L1 ApprovalRecord checks: {' / '.join(sorted(set(msgs)))}")
+                     f"fails the L1 ApprovalRecord checks: {' / '.join(sorted(msgs))}")
         latest = {}  # target -> (record, state)
         for x, by_t in recs.items():
             for t, rd in sorted(by_t.items()):
@@ -538,6 +538,16 @@ class Ctx:
         anc = {a for t in self.types(iri) for a in self.ancestors(t)}
         return bool(anc & APPROVERS) and not anc & NOT_APPROVERS
 
+    @staticmethod
+    def _problem(bad, x, msg, o=None):
+        """Record msg about x once — but once per node for a blank node o: two blank nodes with the same triples share
+        their text (display) and must stay two violations."""
+        bad.setdefault(x, {})[(o.value if isinstance(o, ox.BlankNode) else None, msg)] = None
+
+    @staticmethod
+    def _messages(bad):
+        return {x: [msg for _, msg in ms] for x, ms in bad.items()}
+
     def approval_problems(self):
         """THE approval-record validity check (spec §6.6, v0.2.1 R3a), used by L1 and by derive_approval_state:
         record -> [messages]. aisep-core ApprovalRecordShape (SPARQL: one decision, one xsd:dateTime-typed time, one
@@ -550,19 +560,19 @@ class Ctx:
         bad = {}
         for _, _, msg, b in self.shape_hits(APPROVAL_SHAPE):
             if b.get("this") is not None:
-                bad.setdefault(b["this"].value, []).append(msg)
+                self._problem(bad, b["this"].value, msg)
         gates = {g for (g,) in self.rows(f"SELECT DISTINCT ?x WHERE {{ GRAPH ?g {{ ?x skos:inScheme aisep:Gates }} {self.onto_graph_filter()} }}")}
         for rec, p, o in self.rows(f"""SELECT DISTINCT ?rec ?p ?o WHERE {{ GRAPH ?g {{ ?rec a ?t }} {self.src_graph_filter()}
                 ?t rdfs:subClassOf* aisep:ApprovalRecord . ?rec ?p ?o
                 VALUES ?p {{ aisep:gate aisep:approvedBy }} }}""", raw=True):
             rec, p = rec.value, p.value
             if p == AISEP + "gate" and o.value not in gates:
-                bad.setdefault(rec, []).append(f"AISEP: aisep:gate {self.display(o)} is not one of the module-declared aisep:Gates "
-                                               "(GateRequirements|GateArchitecture|GateDesign|GateMerge|GateRelease) (EG11, spec §6.6).")
+                self._problem(bad, rec, f"AISEP: aisep:gate {self.display(o)} is not one of the module-declared aisep:Gates "
+                              "(GateRequirements|GateArchitecture|GateDesign|GateMerge|GateRelease) (EG11, spec §6.6).", o)
             elif p == AISEP + "approvedBy" and (not isinstance(o, ox.NamedNode)
                                                  or not self._approver(o.value)):
-                bad.setdefault(rec, []).append(f"AISEP: aisep:approvedBy {self.display(o)} is not an arch:Stakeholder (or is an "
-                                               "aisep:AIAgent: an AI may not approve) (EG13, spec §6.6).")
+                self._problem(bad, rec, f"AISEP: aisep:approvedBy {self.display(o)} is not an arch:Stakeholder (or is an "
+                              "aisep:AIAgent: an AI may not approve) (EG13, spec §6.6).", o)
         # the lexical form as WRITTEN (the store canonicalises e.g. 24:00:00 to the next day's 00:00:00)
         recs = {r for (r,) in self.rows(f"""SELECT DISTINCT ?r WHERE {{ GRAPH ?g {{ ?r a ?t }} {self.src_graph_filter()}
                 ?t rdfs:subClassOf* aisep:ApprovalRecord }}""")}
@@ -570,9 +580,9 @@ class Ctx:
             for q in qs:
                 if q.predicate.value == NS["prov"] + "generatedAtTime" and q.subject.value in recs \
                         and parse_xsd_datetime(q.object.value) is None:
-                    bad.setdefault(q.subject.value, []).append(
-                        f"AISEP: prov:generatedAtTime {self.lexical(q.object)} is not a well-formed xsd:dateTime "
-                        "(YYYY-MM-DDThh:mm:ss[.s][Z|±hh:mm], a real calendar instant, hour < 24) (EG15, spec §6.6).")
+                    self._problem(
+                        bad, q.subject.value, f"AISEP: prov:generatedAtTime {self.lexical(q.object)} is not a well-formed xsd:dateTime "
+                        "(YYYY-MM-DDThh:mm:ss[.s][Z|±hh:mm], a real calendar instant, hour < 24) (EG15, spec §6.6).", q.object)
         # 第四轮 R4-5 (ADR-016): an existing approves target must be an element (not a record, an activity or a
         # Stakeholder; relationships and views are not elements), an arch:Model or an ADR. A target that is not a
         # subject of any source is judged as before (the merge-time check reports it against the evidence snapshot).
@@ -586,7 +596,7 @@ class Ctx:
                 # 第四轮复评 OWN-1: a metamodel term (typed in the ontology graphs, not a source subject) exists but
                 # is not approvable; only a target typed nowhere keeps the "does not exist" reading above
                 if self.rows(f"SELECT ?t WHERE {{ GRAPH ?g {{ <{x}> a ?t }} {self.onto_graph_filter()} }} LIMIT 1"):
-                    bad.setdefault(rec, []).append(
+                    self._problem(bad, rec,
                         f"AISEP: aisep:approves {short(x)} is a metamodel term, not a model element, arch:Model or ADR "
                         "— it cannot be approved (第四轮 R4-5, spec §6.6).")
                 continue
@@ -594,11 +604,11 @@ class Ctx:
             element = (x in self.asserted and ARCH + "Element" in anc and not anc & {
                 ARCH + "QualifiedRelationship", AISEP + "ApprovalRecord", AISEP + "AgentActivity", ARCH + "Stakeholder"})
             if not (element or ARCH + "Model" in anc or NS["ad"] + "Decision" in anc):
-                bad.setdefault(rec, []).append(
+                self._problem(bad, rec,
                     f"AISEP: aisep:approves {short(x)} is not an approvable target — an element other than an approval "
                     "record, agent activity or arch:Stakeholder, an arch:Model, or an ADR (第四轮 R4-5, spec §6.6).")
-        self._approval_problems = bad
-        return bad
+        self._approval_problems = self._messages(bad)
+        return self._approval_problems
 
     def activity_problems(self):
         """v0.4 (spec §6.7, ADR-013) aisep:AgentActivity checks beyond the aisep-core AgentActivityShape (cardinality,
@@ -617,23 +627,23 @@ class Ctx:
                     continue
                 if p == NS["prov"] + "wasAssociatedWith" and (not isinstance(q.object, ox.NamedNode) or not any(
                         AGENTS & set(self.ancestors(t)) for t in self.types(q.object.value))):
-                    bad.setdefault(s, []).append(f"AISEP: prov:wasAssociatedWith {self.display(q.object)} is not an "
-                                                 "arch:Stakeholder or prov:Agent (EG17, spec §6.7).")
+                    self._problem(bad, s, f"AISEP: prov:wasAssociatedWith {self.display(q.object)} is not an "
+                                  "arch:Stakeholder or prov:Agent (EG17, spec §6.7).", q.object)
                 elif p in (NS["prov"] + "startedAtTime", NS["prov"] + "endedAtTime"):
                     t = parse_xsd_datetime(q.object.value)
                     if t is None:
-                        bad.setdefault(s, []).append(
-                            f"AISEP: {short(p)} {self.lexical(q.object)} is not a well-formed xsd:dateTime "
-                            "(YYYY-MM-DDThh:mm:ss[.s][Z|±hh:mm], a real calendar instant, hour < 24) (spec §6.7).")
+                        self._problem(
+                            bad, s, f"AISEP: {short(p)} {self.lexical(q.object)} is not a well-formed xsd:dateTime "
+                            "(YYYY-MM-DDThh:mm:ss[.s][Z|±hh:mm], a real calendar instant, hour < 24) (spec §6.7).", q.object)
                     else:
                         times.setdefault((s, p.rsplit("#", 1)[1]), []).append((t, q.object.value))
         for a in sorted(acts):
             st, en = times.get((a, "startedAtTime"), []), times.get((a, "endedAtTime"), [])
             if len(st) == 1 and len(en) == 1 and en[0][0] < st[0][0]:
-                bad.setdefault(a, []).append(f"AISEP: agent activity ends before it starts: prov:endedAtTime {en[0][1]!r} "
-                                             f"is earlier than prov:startedAtTime {st[0][1]!r} (timezone-normalised) "
-                                             "(EG24, spec §6.7).")
-        return bad
+                self._problem(bad, a, f"AISEP: agent activity ends before it starts: prov:endedAtTime {en[0][1]!r} "
+                              f"is earlier than prov:startedAtTime {st[0][1]!r} (timezone-normalised) "
+                              "(EG24, spec §6.7).")
+        return self._messages(bad)
 
     def model_graph_of(self, f):
         qs = self.src_quads[f]
@@ -669,11 +679,11 @@ class Ctx:
             self.add(sev, "L1", f"{self.display(focus)}: {text}", **self.anchor(focus))
         for rec, msgs in sorted(self.approval_problems().items()):  # R3a: the same check the derivation uses
             if rec in in_src:
-                for msg in sorted(set(msgs)):
+                for msg in sorted(msgs):
                     self.add("Violation", "L1", f"{self.display(rec)}: {msg}", **self.anchor(rec))
         for act, msgs in sorted(self.activity_problems().items()):  # v0.4 §6.7
             if act in in_src:
-                for msg in sorted(set(msgs)):
+                for msg in sorted(msgs):
                     self.add("Violation", "L1", f"{self.display(act)}: {msg}", **self.anchor(act))
         for x, t, rds in self.approval_ambiguous:  # R3c
             self.add("Violation", "L1", f"{short(x)}: ambiguous approval — valid approval records "
@@ -755,10 +765,10 @@ class Ctx:
                 if why:
                     self.add("Violation", "L1", f"{self.display(q.subject)}: {head} {why} in {self.rel(f)}; {tail}")
         for c in sorted(classes):
-            ps = sorted(parents.get(c, ()))
+            ps = sorted(parents.get(c, ()), key=lambda v: self.display(v) if v in self._bnodes() else v)
             if len(ps) != 1:
                 self.add("Violation", "L1", f"{short(c)}: {head} model-declared class has {len(ps)} rdfs:subClassOf "
-                         f"parents ({', '.join(sorted(map(self.display, ps))) or 'none'}); exactly one declared element class is allowed "
+                         f"parents ({', '.join(map(self.display, ps)) or 'none'}); exactly one declared element class is allowed "
                          f"(single-parent specialisation)")
             elif not {ARCH + "Element", ARCH + "QualifiedRelationship"} & set(self.ancestors(ps[0])) or c in self.ancestors(ps[0]):
                 self.add("Violation", "L1", f"{short(c)}: {head} parent {self.display(ps[0])} is not a declared element or "

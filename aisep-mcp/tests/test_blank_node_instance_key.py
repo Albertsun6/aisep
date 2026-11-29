@@ -40,7 +40,9 @@ CASES = {  # name: (turtle, text that some L1-L2 finding of the case must contai
     "schema-type": (":supplier skos:note [ a owl:Restriction ] .", "] is declared a owl:Restriction"),
     "schema-axiom": ("[] owl:sameAs [] .", "schema axiom models/"),
     "schema-subclass": (":X rdfs:subClassOf [ a owl:Restriction ] .", "parent models/"),
-    "schema-subclasses": (":X rdfs:subClassOf [ a owl:Restriction ], [ skos:note 'q' ] .", "parents (models/"),
+    # six different parents: without sorting them by text, two parses agree by chance only once in 720
+    "schema-subclasses": (f":X rdfs:subClassOf {', '.join(f'[ skos:note {chr(34)}{c}{chr(34)} ]' for c in 'abcdef')} .",
+                          "parents (models/"),
     "schema-meta-predicate": ("[] arch:unqualifiedForm arch:x .", "arch:unqualifiedForm on models/"),
     "schema-meta-term": ("am4:Role skos:note [] .", "(am4:Role skos:note models/"),
     "schema-class-note": (":X rdfs:subClassOf am4:Role ; skos:note [] .", "carries skos:note models/"),
@@ -168,6 +170,42 @@ def test_identical_blank_nodes_are_counted_one_by_one(repo):
     assert len(blank(one)) == 1 and len(blank(two)) == 2 and set(blank(one)) == set(blank(two))
     assert len(writer.judge(one, two)[1]) == 1   # a second one is new
     assert writer.judge(two, one)[1] == []       # taking one away is not
+
+
+REC, ACT = ":rec a aisep:ApprovalRecord", ":act a aisep:AgentActivity"
+
+
+@pytest.mark.parametrize("head,pred", [
+    (REC, "aisep:gate"), (REC, "aisep:approvedBy"), (REC, "prov:generatedAtTime"),
+    (ACT, "prov:wasAssociatedWith"), (ACT, "prov:startedAtTime"), (ACT, "prov:endedAtTime"),
+])
+def test_identical_blank_values_of_one_record_or_activity_are_counted_one_by_one(repo, head, pred):
+    ws = writer.Workspace(str(repo))
+    src = ws.text(AM4) + PREFIXES
+    ctxs = [checked(ws, f"{src}{head} ; {pred} {', '.join(['[]'] * n)} .\n") for n in (1, 2, 3)]
+    own = lambda ms: [m for m in ms if f"AISEP: {pred} models/" in m]
+    for n, ctx in enumerate(ctxs, 1):
+        assert len(own(k[4] for k, _ in writer._instances(ctx) if k[1] == "L1")) == n
+    for a, b in zip(ctxs, ctxs[1:]):
+        assert len(own(f["message"] for f in writer.judge(a, b)[1])) == 1  # one more is new
+        assert writer.judge(b, a)[1] == []                                # one fewer is not
+
+
+@pytest.mark.parametrize("value", ["_:same", '"bad"'])
+def test_one_value_written_twice_is_one_violation(repo, value):
+    ws = writer.Workspace(str(repo))
+    ctx = checked(ws, ws.text(AM4) + PREFIXES + f"{REC} ; prov:generatedAtTime {value} .\n:rec prov:generatedAtTime {value} .\n"
+                  f"{ACT} ; prov:startedAtTime {value} .\n:act prov:startedAtTime {value} .\n")
+    msgs = [k[4] for k, _ in writer._instances(ctx) if k[1] == "L1"]
+    assert [sum(t in m for m in msgs) for t in ("generatedAtTime models/", "generatedAtTime 'bad'",
+                                                "startedAtTime models/", "startedAtTime 'bad'")] == \
+        ([1, 0, 1, 0] if value[0] == "_" else [0, 1, 0, 1])
+
+
+def test_named_parents_keep_their_order(repo):
+    ws = writer.Workspace(str(repo))
+    ctx = checked(ws, ws.text(AM4) + PREFIXES + ":X rdfs:subClassOf am4:Role, skos:Concept .\n")
+    assert [t for _, _, t in ctx.problems if "parents (skos:Concept, am4:Role)" in t]  # by full IRI
 
 
 def test_literal_equal_to_a_blank_node_label_is_shown_as_written(repo):
