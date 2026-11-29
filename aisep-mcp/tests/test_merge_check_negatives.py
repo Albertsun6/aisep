@@ -76,7 +76,7 @@ of T43 (only the local `git merge` is exercised), the revert PR itself after a f
 record_approval's own
 side of G4-5 (`branch` = refs/heads/… → INVALID_ARGUMENT) and of R4-7 (seconds in the default IRI).
 """
-import functools, importlib, itertools, os, subprocess
+import functools, importlib, itertools, os, subprocess, sys
 from datetime import datetime, timezone
 
 import pytest
@@ -229,6 +229,33 @@ def test_fixture_baseline_and_approval_commit_pass_real_gate(t):
     assert t.git("ls-tree", a, f"{GOV}/{local}.ttl").split()[0] == "100644"
     assert t.git("log", "-1", "--format=%(trailers:key=AISEP-Evidence,valueonly)", a).strip() == h
     assert cli_gate(t, a)
+
+
+L3_ONLY = ("\n@prefix schema: <https://schema.org/> .\n:l3OnlyLoc a aisep:CodeLocation ;\n    arch:inModel <" + M + "> ;\n"
+           "    skos:prefLabel \"缺路径的代码位置\"@zh ;\n    schema:codeRepository <https://git.example.com/acme/quote> .\n")
+
+
+def test_fixture_l3_only_violation_fails_cli_gate(t):
+    """#195 review follow-up: every other FAIL fixture also carries an L1 violation, so an L3 that silently stopped
+    running would go unnoticed by cli_gate. Here the only violation is L3 (ext-code EC2: aisep:CodeLocation without
+    aisep:path): L1 and L2 pass, the in-process gate and `aisep.py gate` in the same checkout both FAIL (exit code 1)."""
+    t.checkout("main", new="feat/l3")
+    t.write(AM4, L3_ONLY, "a")
+    h = t.commit_all("code location without path")
+    d = t.tmp / "gate-l3-only"
+    t.git("worktree", "add", "-q", "--detach", str(d), h)
+    try:
+        r = tools.model_gate(tools.Config(), repo=str(d))
+        cli = subprocess.run([sys.executable, "-P", "tools/aisep.py", "gate"], cwd=d, capture_output=True, text=True)
+    finally:
+        t.git("worktree", "remove", "--force", str(d))
+        core.forget_paths(os.path.realpath(d))
+    by = r["summary"]["violationsByLayer"]
+    assert by["L3"] >= 1 and sum(by.values()) == by["L3"], by  # L3 only: L0/build/L1/L2/L4 clean
+    assert any(f["layer"] == "L3" and "EC2" in f["message"] for f in r["findings"]), r["findings"]
+    assert r["result"] == "FAIL"
+    assert cli.returncode == 1 and "result=FAIL" in cli.stdout and " L1=0 L2=0 L3=" in cli.stdout, cli.stdout + cli.stderr
+    assert not cli_gate(t, h)
 
 
 def test_fixture_copied_topo_matches_fresh_build(template, tmp_path):
