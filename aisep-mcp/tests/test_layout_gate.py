@@ -125,7 +125,7 @@ def test_path_without_a_view_shape_is_a_violation(repo, rel):
 
 def test_symlink_is_a_violation_and_never_read(repo, tmp_path):
     """Workspace (lstat) and ref (ls-tree mode 120000) both refuse without following the link. The link is relative
-    and stays inside the tree: snapshot's tar filter refuses absolute links for every ref-mode tool already."""
+    and stays inside the tree; links that leave it: test_ref_symlinks.py."""
     put(repo, "models/procurement/secret.txt", "TOP-SECRET-CONTENT\n")
     os.symlink("../secret.txt", os.path.join(repo, CREL))
     ws, ref, (rc, out) = gate_both(repo)

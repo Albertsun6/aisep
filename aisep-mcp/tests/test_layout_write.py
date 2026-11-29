@@ -729,6 +729,35 @@ def test_symlinked_views_directory_is_refused(feat):
     assert state(feat) == before
 
 
+def test_model_links_out_of_the_repository_do_not_stop_the_write(feat, tmp_path):
+    """The tip is read as a snapshot (test_ref_symlinks.py): unrelated links under models/ that leave the repository
+    neither fail the write, nor are followed, nor change; the commit holds the one layout file. The target itself
+    being a link stays unsafe-path, and a link that is a model file stays PARSE_FAILED."""
+    (tmp_path / "outdir").mkdir()
+    (tmp_path / "outdir/secret.ttl").write_text("secret-bytes")
+    links = {"models/procurement/notes.md": str(tmp_path / "outdir/secret.ttl"),
+             "models/procurement/up.md": "../../../outdir/secret.ttl", "models/linkdir": str(tmp_path / "outdir")}
+    for rel, to in links.items():
+        os.symlink(to, os.path.join(feat, rel))
+    commit_all(feat, "links out")
+    tip = rev(feat)
+    r = ok(feat)
+    assert (r["file"], r["commit"], rev(feat), rev(feat, "HEAD^")) == (REL, rev(feat), r["commit"], tip)
+    assert git(feat, "diff", "--raw", "--no-renames", "--no-abbrev", tip, "HEAD").split()[:2] == [":000000", "100644"]
+    assert git(feat, "diff", "--name-status", "--no-renames", tip, "HEAD") == f"A\t{REL}"
+    assert disk(feat) == text(TWO) and git(feat, "status", "--porcelain", "-uall") == ""
+    assert {rel: os.readlink(os.path.join(feat, rel)) for rel in links} == links
+    assert os.listdir(tmp_path / "outdir") == ["secret.ttl"] and (tmp_path / "outdir/secret.ttl").read_text() == "secret-bytes"
+    for code, reason, rel, kw in (("INVALID_ARGUMENT", "unsafe-path", REL, {"ifMatch": r["etag"]}),
+                                  ("PARSE_FAILED", None, "models/procurement/zlink.ttl", {"ifMatch": r["etag"], "layout": obj(THREE)})):
+        if rel == REL:
+            os.remove(os.path.join(feat, rel))
+        os.symlink(tmp_path / "outdir/secret.ttl", os.path.join(feat, rel))
+        commit_all(feat, "link")
+        assert "secret-bytes" not in json.dumps(refused(feat, code, reason, **kw))
+        git(feat, "revert", "--no-edit", "HEAD")
+
+
 def test_executable_file_in_the_tree_is_refused(feat):
     put(feat, REL, text(ONE))
     os.chmod(os.path.join(feat, REL), 0o755)

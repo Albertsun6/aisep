@@ -4,9 +4,10 @@ JUnit XML the gate workflow's pytest-shard and negatives-shard jobs upload as ar
     gh run download <run-id> -R Albertsun6/aisep -p 'junit-*' -D /tmp/junit   # one or more runs, all 8 shards each
     python tools/update_test_durations.py /tmp/junit [more dirs or .xml files]
 
-A test's time is JUnit's testcase time (setup + call + teardown); seen in several runs it takes the median, which damps the
-2x spread between runner CPUs. The file is rewritten from the given XML alone, so pass every shard of a run: a test that is
-missing (deleted, renamed) drops out and is counted as the mean until the next refresh."""
+A test's time is JUnit's testcase time (setup + call + teardown); seen in several runs it takes the median, which damps
+run-to-run noise. Use runs on the runners the shards use now (gate.yml: ubuntu-26.04-arm, uniform CPUs), not older runs from
+the x86 ubuntu-latest mix (CPUs 2x apart). The file is rewritten from the given XML alone, so pass every shard of a run: a
+test that is missing (deleted, renamed) drops out and is counted as the mean until the next refresh."""
 import glob, json, os, statistics, sys
 import xml.etree.ElementTree as ET
 
