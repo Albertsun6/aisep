@@ -108,7 +108,7 @@ jobs:
           test "$(uname -m)" = x86_64
           cd aisep-mcp/tests
           python -m pytest -q -n auto -p no:cacheprovider --durations=15 \
-            test_query_no_network.py test_module_sparql_no_network.py test_l4b_extra.py test_l4b_entry_validation.py \
+            test_query_no_network.py test_module_sparql_no_network.py test_shape_session.py test_l4b_extra.py test_l4b_entry_validation.py \
             test_readtools.py::test_T29_update_and_service_refused test_readtools.py::test_T29_limit_kinds_timeout \
             test_readtools.py::test_T29_parse_failed_and_allow_partial \
             "test_actions.py::test_bad_definition_is_isolated[guard-service]" \
