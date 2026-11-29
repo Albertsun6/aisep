@@ -5,6 +5,7 @@
 - committed content: `snapshot` materialises models/ modules/ vendor/ of one commit into a temp dir
 - working tree: `model_files` (the ONE file-set rule: tracked + untracked-not-ignored .ttl under models/) and
   `read_file` (component-wise O_NOFOLLOW open from the worktree root; symlinks and non-regular files refused)
+- view layout files: `layout_files` (workspace or a commit's tree; content only of regular 100644 files)
 """
 import contextlib, errno, os, shutil, stat, subprocess, tarfile, tempfile
 
@@ -133,6 +134,57 @@ def model_files(root):
         seen.update(p for p in out.split("\0") if p.endswith(".ttl"))
     # a tracked file deleted from disk is not part of the workspace model (content always comes from disk, §3.3)
     return sorted(p for p in seen if os.path.lexists(os.path.join(root, p)))
+
+
+def _layout_path(p):
+    parts = p.split("/")
+    return len(parts) == 4 and parts[0] == "models" and parts[2] == "views" and parts[3].endswith(".layout.json")
+
+
+def layout_files(root, commit=None):
+    """View layout files `models/*/views/*.layout.json` (ADR-032 point 6), sorted by path: [{path, mode, data}].
+    Without commit: the workspace, same rule as model_files (tracked + untracked-not-ignored, present on disk); mode is
+    from lstat ("100644", "100755", "120000" for a symlink, "other"), data is read with read_file only for "100644".
+    With commit: the commit's tree (ls-tree, never the extracted snapshot), data read from the blob only for
+    "100644". data is None whenever the entry is not a regular 100644 file, so a symlink is never followed."""
+    out = []
+    if commit is None:
+        seen = set()
+        for extra in ((), ("--others", "--exclude-standard")):
+            rc, o, err = git(root, "ls-files", "-z", *extra, "--", "models/")
+            if rc != 0:
+                raise AisepError("NOT_A_GIT_REPO", f"git ls-files 失败：{err.strip()}", details={"repo": root})
+            seen.update(p for p in o.split("\0") if _layout_path(p))
+        for p in sorted(seen):
+            full = os.path.join(root, p)
+            if not os.path.lexists(full):
+                continue
+            st = os.lstat(full)
+            mode = ("120000" if stat.S_ISLNK(st.st_mode) else
+                    ("100755" if st.st_mode & 0o111 else "100644") if stat.S_ISREG(st.st_mode) else "other")
+            data = None
+            if mode == "100644":
+                try:
+                    data = read_file(root, p)
+                except UnsafeFile as e:  # a symlinked parent directory
+                    mode = "120000" if str(e) == "symlink" else "other"
+            out.append({"path": p, "mode": mode, "data": data})
+        return out
+    rc, o, err = git(root, "ls-tree", "-r", "-z", "--full-tree", commit, "--", "models/")
+    if rc != 0:
+        raise AisepError("REF_NOT_FOUND", f"读不了提交 {commit} 的树：{err.strip()}", details={"ref": commit})
+    for entry in sorted(e for e in o.split("\0") if e):
+        meta, p = entry.split("\t", 1)
+        mode, typ, oid = meta.split(" ")
+        if not _layout_path(p):
+            continue
+        data = None
+        if mode == "100644" and typ == "blob":
+            rc, data, err = git(root, "cat-file", "blob", oid, binary=True)
+            if rc != 0:
+                raise AisepError("INTERNAL", f"读不了 {p}：{err.decode(errors='replace').strip()}")
+        out.append({"path": p, "mode": mode, "data": data})
+    return sorted(out, key=lambda e: e["path"])
 
 
 def read_file(root, relpath):

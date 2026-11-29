@@ -1,0 +1,8 @@
+{
+  "format": "aisep-layout/1",
+  "nodes": {
+    "https://aisep.example/model/procurement/procurementManagerUser": {"h": 86, "w": 200, "x": 16, "y": 0},
+    "https://aisep.example/model/procurement/quotationWebApp": {"h": 86, "w": 200, "x": 16, "y": 285}
+  },
+  "view": "https://aisep.example/model/procurement/view-procurement-platform-containers"
+}

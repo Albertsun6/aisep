@@ -8,7 +8,9 @@ Usage (run with $PY = main checkout .venv/bin/python, see AGENTS.md):
   aisep.py validate [model files...]   -> L3 SHACL per module scope (spec §10.2); exit 1 on Violation
   aisep.py findings [model files...]   -> L4 ModelQuestions (trace gaps, refines to deprecated nodes, isolated elements); never fails
   aisep.py gate     [model files...]   -> L0..L4 atomically (check + validate + findings), one combined summary; exit 1 on
-                                          any Violation in any layer. THE command CI and pre-commit run (G10)
+                                          any Violation in any layer. THE command CI and pre-commit run (G10).
+                                          Without file arguments in a Git checkout it also checks the view layout
+                                          files models/*/views/*.layout.json (lines "[Sev] L1 [layout-<rule>] <path>: ...")
   aisep.py query  FILE.rq|'SPARQL' [model files...]   -> over build graph + all ontologies + all alignments
   aisep.py impact <element IRI or prefixed name> [--mode depends|ripple] [--depth N] [--allow-invalid] [model files...]
                                           (spec §9; runs L1+L2 first and refuses an invalid model unless --allow-invalid)
@@ -67,7 +69,7 @@ import pyoxigraph as ox  # noqa: E402
 
 from aisep.core import (AISEP, ARCH, Ctx, dependencies, discover, expand, impact, l3, l4, rel,  # noqa: E402
                         model_slug, run_check, short, shown)
-from aisep import adm, gitio  # noqa: E402
+from aisep import adm, gitio, layout  # noqa: E402
 from aisep.errors import AisepError  # noqa: E402
 
 
@@ -129,15 +131,19 @@ def tracked_bytecode():
     return [f for f in p.stdout.split("\0") if f and bad(f.lower())] if p.returncode == 0 else []
 
 
-def cmd_gate(files, read=None):
+def cmd_gate(files, read=None, layouts=False):
     """G10: the one CI / pre-commit entry point — L0..L4 atomically on one context (check + validate + findings),
-    one combined summary, exit 1 if any layer reports a Violation."""
+    one combined summary, exit 1 if any layer reports a Violation. layouts: also check the workspace's view layout
+    files (the default file set in a Git checkout; ADR-032 point 6); their problem lines start with `[<rule>] `."""
     t = time.time()
     ctx = Ctx(discover(), files, read=read)
-    if not any(p[1] == "L0" for p in ctx.problems):
+    ok = not any(p[1] == "L0" for p in ctx.problems)
+    if ok:
         run_check(ctx)
         l3(ctx)
         l4(ctx)
+    if layouts:
+        layout.check(ctx, gitio.layout_files(ROOT), model_ok=ok)
     for f in tracked_bytecode():
         ctx.add("Violation", "L0", f"tracked bytecode / extension module {f}: Python can load it instead of the "
                                    f"reviewed .py source; remove it from Git")
@@ -692,6 +698,9 @@ def main(argv):
         if not args:
             print(__doc__); return 2
         return cmd_query(args[0], *model_files(args[1:]))
+    if cmd == "gate":
+        files, read = model_files(args)
+        return cmd_gate(files, read, layouts=read is not None)  # read is set only for the default set in a checkout
     return {"build": cmd_build, "check": cmd_check, "validate": cmd_validate, "findings": cmd_findings,
             "gate": cmd_gate}[cmd](*model_files(args))
 
