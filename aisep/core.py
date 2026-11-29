@@ -156,13 +156,16 @@ class Module:
                              f"relative path (module files or vendor/, modules/, models/ paths)",
                              details={"file": rel(p, self.root)})
         full = os.path.join(self.root if p.split("/")[0] in ("vendor", "modules", "models") else self.dir, p)
-        for norm in (os.path.normpath, os.path.realpath):  # ../ out of the repository; then a symlink out of it (#207 follow-up)
-            if not norm(full).startswith(norm(self.root) + os.sep):
-                raise AisepError("PARSE_FAILED", f"[Violation] module {self.name}: manifest file reference {p} resolves "
-                                 f"outside the repository root", details={"file": rel(full, self.root)})
+        outside = AisepError("PARSE_FAILED", f"[Violation] module {self.name}: manifest file reference {p} resolves "
+                             f"outside the repository root", details={"file": rel(full, self.root)})
+        if not os.path.normpath(full).startswith(os.path.normpath(self.root) + os.sep):  # ../ out of the repository
+            raise outside
         if not os.path.isfile(full):
             raise AisepError("PARSE_FAILED", f"[Violation] module {self.name}: manifest references missing file {p}",
                              details={"file": rel(full, self.root)})
+        # a symlink out of the repository (#207 follow-up); after isfile, as realpath raises on a NUL or a very long link chain
+        if not os.path.realpath(full).startswith(os.path.realpath(self.root) + os.sep):
+            raise outside
         return full
 
     def tool_path(self, p):

@@ -263,7 +263,7 @@ def _linked_repo(tmp_path):
     """A repository with a module 'foo', and files outside it: out/x.ttl, and repo2/x.ttl (a sibling directory whose name
     starts with the root's own name)."""
     root, foo = tmp_path / "repo", tmp_path / "repo" / "modules" / "foo"
-    for d in (foo / "sub", root / "vendor", tmp_path / "out" / "mod", tmp_path / "repo2"):
+    for d in (foo / "sub", root / "vendor", root / "models", tmp_path / "out" / "mod", tmp_path / "repo2"):
         d.mkdir(parents=True)
     for f in (foo / "a.ttl", foo / "sub" / "b.ttl", tmp_path / "out" / "x.ttl", tmp_path / "out" / "mod" / "x.ttl",
               tmp_path / "repo2" / "x.ttl"):
@@ -279,10 +279,10 @@ LINKS_OUT = {
     "directory": ("d/x.ttl", {"modules/foo/d": "../../../out"}),
     "chain": ("l.ttl", {"modules/foo/l.ttl": "m.ttl", "modules/foo/m.ttl": "../../../out/x.ttl"}),
     "sibling-prefix": ("l.ttl", {"modules/foo/l.ttl": "../../../repo2/x.ttl"}),
-    "dangling": ("l.ttl", {"modules/foo/l.ttl": "../../../out/none.ttl"}),
     "dot-dot-through-a-link": ("d/../x.ttl", {"modules/foo/d": "../../../out/mod"}),  # lexically modules/foo/x.ttl
     "vendor": ("vendor/l.ttl", {"vendor/l.ttl": "../../out/x.ttl"}),
     "vendor-directory": ("vendor/d/x.ttl", {"vendor/d": "{tmp}/out"}),
+    "models": ("models/l.ttl", {"models/l.ttl": "../../out/x.ttl"}),
     "module-directory": ("modules/bar/x.ttl", {"modules/bar": "../../out"}),
 }
 
@@ -305,8 +305,38 @@ def test_4_manifest_reference_through_a_symlink_out_of_the_repository_is_refused
             else:
                 pytest.fail(f"{case} via {via}: accepted")
             assert err.code == "PARSE_FAILED" and "outside the repository root" in err.message, (case, via, err.message)
-            want = os.path.normpath(p if p.startswith(("modules/", "vendor/")) else "modules/foo/" + p)
+            want = os.path.normpath(p if p.startswith(("modules/", "vendor/", "models/")) else "modules/foo/" + p)
             assert err.details == {"file": want}, (case, via, err.details)
+            assert str(tmp_path) not in err.message and os.path.realpath(tmp_path) not in err.message, (case, via, err.message)
+
+
+# references that name no readable file, some of which os.path.realpath cannot even resolve -> (reference, links as above)
+UNREADABLE = {
+    "nul": ("a\0b.ttl", {}),
+    "nul-vendor": ("vendor/a\0b.ttl", {}),
+    "nul-behind-a-link-out": ("d/a\0b.ttl", {"modules/foo/d": "../../../out"}),
+    "long-link-chain": ("c0", {f"modules/foo/c{i}": f"c{i + 1}" if i < 1999 else "a.ttl" for i in range(2000)}),
+    "link-loop": ("l.ttl", {"modules/foo/l.ttl": "l.ttl"}),
+    "dangling-link-out": ("l.ttl", {"modules/foo/l.ttl": "../../../out/none.ttl"}),
+    "link-to-a-directory-out": ("l.ttl", {"modules/foo/l.ttl": "../../../out"}),
+}
+
+
+@pytest.mark.parametrize("prop", sorted(FILE_PROPS))
+def test_4_manifest_reference_that_names_no_readable_file_is_a_missing_file(tmp_path, prop):
+    """Resolving symlinks must not turn a structured PARSE_FAILED into an uncaught ValueError / RecursionError."""
+    for case, (p, links) in UNREADABLE.items():
+        root, foo = _linked_repo(tmp_path / case)
+        os.symlink(root, tmp_path / case / "rootlink")
+        for at, to in links.items():
+            os.symlink(to, root / at)
+        for via in ("repo", "rootlink"):
+            base = tmp_path / case / via
+            with pytest.raises(AisepError) as e:
+                core.Module("foo", str(base / "modules" / "foo"), "urn:test:foo", {AI + prop: [p]}, str(base))
+            err = e.value
+            assert err.code == "PARSE_FAILED" and "references missing file" in err.message, (case, via, err.message)
+            assert err.details == {"file": p if p.startswith("vendor/") else "modules/foo/" + p}, (case, via, err.details)
             assert str(tmp_path) not in err.message and os.path.realpath(tmp_path) not in err.message, (case, via, err.message)
 
 
@@ -327,11 +357,26 @@ def test_4_manifest_reference_through_a_symlink_inside_the_repository_is_accepte
 @pytest.mark.parametrize("prop", sorted(FILE_PROPS))
 def test_4_manifest_reference_written_outside_the_repository_is_refused_even_when_it_links_back(tmp_path, prop):
     root, foo = _linked_repo(tmp_path)
-    os.symlink(foo / "a.ttl", tmp_path / "back.ttl")
+    for at in ("back.ttl", "repo2/back.ttl"):
+        os.symlink(foo / "a.ttl", tmp_path / at)
+        with pytest.raises(AisepError) as e:
+            core.Module("foo", str(foo), "urn:test:foo", {AI + prop: ["../../../" + at]}, str(root))
+        assert e.value.code == "PARSE_FAILED" and "outside the repository root" in e.value.message, e.value.message
+        assert e.value.details == {"file": "../" + at}, e.value.details
+
+
+@pytest.mark.parametrize("prop", sorted(FILE_PROPS))
+def test_4_discover_reports_a_manifest_reference_with_a_nul_escape(tmp_path, prop):
+    """Turtle allows \\u0000 in a literal, so a committed manifest can hold one."""
+    root, foo = _linked_repo(tmp_path)
+    (foo / "metamodel.ttl").write_text(
+        "@prefix arch: <https://meta.linked.archi/core#> . @prefix aisep: <https://aisep.example/ont/aisep#> .\n"
+        f'<https://aisep.example/ont/ddd#metamodel> a arch:Metamodel ; aisep:{prop} "a\\u0000b.ttl" .\n')
     with pytest.raises(AisepError) as e:
-        core.Module("foo", str(foo), "urn:test:foo", {AI + prop: ["../../../back.ttl"]}, str(root))
-    assert e.value.code == "PARSE_FAILED" and "outside the repository root" in e.value.message, e.value.message
-    assert e.value.details == {"file": "../back.ttl"}, e.value.details
+        core.discover(str(root))
+    assert e.value.code == "PARSE_FAILED" and "references missing file" in e.value.message, e.value.message
+    assert e.value.details == {"file": "modules/foo/a\0b.ttl"}, e.value.details
+    assert str(tmp_path) not in e.value.message, e.value.message
 
 
 def test_4_discover_refuses_a_module_whose_directory_is_a_symlink_out_of_the_repository(tmp_path):
