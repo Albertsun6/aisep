@@ -25,9 +25,10 @@ class Config:
 # ---------------------------------------------------------------- loading: workspace or a commit's snapshot (§3.3)
 
 @contextlib.contextmanager
-def loaded(cfg, repo=None, ref=None, model=None):
+def loaded(cfg, repo=None, ref=None, model=None, check=False):
     """Yields (ctx, source). Without ref: the worktree's files (§3.3 file set, safe open). With ref: that commit's
-    models/ modules/ vendor/ materialised to a temp dir. model: only models/<slug>/ files."""
+    models/ modules/ vendor/ materialised to a temp dir. model: only models/<slug>/ files.
+    check: the caller will core.run_check the context in this block (one shape_hits child instead of two)."""
     slug = None if model is None else core.model_slug(model)
     root = gitio.locate_repo(repo, cfg.allow_roots, cfg.repo)
     with contextlib.ExitStack() as stack:
@@ -47,7 +48,8 @@ def loaded(cfg, repo=None, ref=None, model=None):
                 raise AisepError("MODEL_NOT_FOUND", f"没有模型 {model}（models/{slug}/ 下没有 .ttl 文件）",
                                  details={"model": model})
         ctx = core.Ctx(core.discover(base), [os.path.join(base, f) for f in files], root=base,
-                       read=lambda f: gitio.read_file(base, os.path.relpath(f, base)))
+                       read=lambda f: gitio.read_file(base, os.path.relpath(f, base)),
+                       session=stack.enter_context(querybox.Session()) if check else None)
         yield ctx, {"repo": root, "ref": ref, "commit": commit}
 
 
@@ -107,7 +109,7 @@ def _l0_failed(ctx):
 
 def model_check(cfg, repo=None, ref=None, model=None):
     t0 = time.time()
-    with loaded(cfg, repo, ref, model) as (ctx, source):
+    with loaded(cfg, repo, ref, model, check=True) as (ctx, source):
         layers = ("L0",)
         if not _l0_failed(ctx):
             core.run_check(ctx)
@@ -128,7 +130,7 @@ def model_validate(cfg, repo=None, ref=None, model=None):
 def model_findings(cfg, repo=None, ref=None, model=None):
     """L4 (never FAIL) plus openViolations: every L0-L2 Violation instance of the same content, not de-duplicated."""
     t0 = time.time()
-    with loaded(cfg, repo, ref, model) as (ctx, source):
+    with loaded(cfg, repo, ref, model, check=True) as (ctx, source):
         core.l4(ctx)
         fs = _findings(ctx, ("L0", "L4"))
         summary = _summary(fs, t0)
@@ -148,7 +150,7 @@ def model_findings(cfg, repo=None, ref=None, model=None):
 def model_gate(cfg, repo=None, ref=None, model=None):
     """G10: L0..L4 on one build. A FAIL is a normal result, not a tool error."""
     t0 = time.time()
-    with loaded(cfg, repo, ref, model) as (ctx, source):
+    with loaded(cfg, repo, ref, model, check=True) as (ctx, source):
         ok = not _l0_failed(ctx)
         if ok:
             core.run_check(ctx)
@@ -232,7 +234,7 @@ def model_impact(cfg, focus, mode="depends", depth=3, allowInvalid=False, repo=N
         raise AisepError("INVALID_ARGUMENT", f"mode 须为 depends 或 ripple，收到 {mode!r}", details={"rejectedFields": ["mode"]})
     if not isinstance(depth, int) or not 1 <= depth <= 10:
         raise AisepError("INVALID_ARGUMENT", "depth 须为 1–10 的整数", details={"rejectedFields": ["depth"]})
-    with loaded(cfg, repo, ref) as (ctx, source):
+    with loaded(cfg, repo, ref, check=True) as (ctx, source):
         if not _l0_failed(ctx):
             core.run_check(ctx)  # G9
         viol = [f for f in _findings(ctx, ("L0", "L1", "L2")) if f["severity"] == "Violation"]

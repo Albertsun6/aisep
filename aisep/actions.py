@@ -688,11 +688,11 @@ def model_apply_action(cfg, action, params=None, dryRun=False, planDigest=None, 
                 over = {f: t.encode("utf-8") for f, t in edits.items()}
                 cur_ws = copy.copy(ws)
                 cur_ws.data = dict(ws.data, **over)
-                cur_ctx = ws.ctx(over)
-                if any(p[1] == "L0" for p in cur_ctx.problems):
-                    raise AisepError("EDIT_UNSAFE", f"步骤 {step['id']} 之后的中间结果不能解析，未写入",
-                                     details={"step": step["id"]})
-                core.run_check(cur_ctx)
+                with ws.check_ctx(over) as cur_ctx:
+                    if any(p[1] == "L0" for p in cur_ctx.problems):
+                        raise AisepError("EDIT_UNSAFE", f"步骤 {step['id']} 之后的中间结果不能解析，未写入",
+                                         details={"step": step["id"]})
+                    core.run_check(cur_ctx)
         result = {"action": d["id"], "actionIri": d["iri"], "definitionDigest": ddigest, "destructive": destructive,
                   "steps": steps_out, "iris": iris, "planDigest": planDigest}
         if destructive:

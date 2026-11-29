@@ -8,7 +8,7 @@ import contextlib, fcntl, hashlib, os, re
 
 import pyoxigraph as ox
 
-from aisep import calllog, core, gitio
+from aisep import calllog, core, gitio, querybox
 from aisep.errors import AisepError
 
 TTL = ox.RdfFormat.TURTLE
@@ -288,11 +288,17 @@ class Workspace:
                     raise AisepError("PATH_OUTSIDE_ROOT", f"{f} 的路径经过符号链接，拒绝写入", details={"file": f}) from None
                 raise AisepError("PARSE_FAILED", f"{f} 读不了（{e}），先修好再写", details={"file": f, "error": str(e)}) from None
 
-    def ctx(self, overrides=None):
+    def ctx(self, overrides=None, session=None):
         files = dict(self.data, **(overrides or {}))
         mods = core.discover(self.root)
         return core.Ctx(mods, [os.path.join(self.root, f) for f in sorted(files)], root=self.root,
-                        read=lambda p: files[os.path.relpath(p, self.root)])
+                        read=lambda p: files[os.path.relpath(p, self.root)], session=session)
+
+    @contextlib.contextmanager
+    def check_ctx(self, overrides=None):
+        """ctx() for a caller that will core.run_check it in this block (one shape_hits child instead of two)."""
+        with querybox.Session() as session:
+            yield self.ctx(overrides, session)
 
     def text(self, f):
         return self.data[f].decode("utf-8") if f in self.data else ""
@@ -489,12 +495,12 @@ def transaction(cfg, repo, build, dry_run=False):
     calllog.note(worktree=root)
     with lock(root):
         ws = Workspace(root)
-        base_ctx = ws.ctx()
-        if any(p[1] == "L0" for p in base_ctx.problems):
-            from aisep.tools import _findings
-            raise AisepError("PARSE_FAILED", "工作区里有模型文件解析失败，先修好再写",
-                             details={"findings": _findings(base_ctx, ("L0",))})
-        core.run_check(base_ctx)
+        with ws.check_ctx() as base_ctx:
+            if any(p[1] == "L0" for p in base_ctx.problems):
+                from aisep.tools import _findings
+                raise AisepError("PARSE_FAILED", "工作区里有模型文件解析失败，先修好再写",
+                                 details={"findings": _findings(base_ctx, ("L0",))})
+            core.run_check(base_ctx)
         plan = build(ws, base_ctx)
         check_paths(plan)
         result = plan["result"]
@@ -505,10 +511,10 @@ def transaction(cfg, repo, build, dry_run=False):
                 result = dict(result, preexistingViewProblems=_view_judge(base_ctx, base_ctx, views)[1])
             return dict(result, changed=False, filesChanged=[], findings=findings, preexistingViolations=pre)
         check_equivalence(ws, plan["edits"], plan.get("removed", {}), plan.get("added", {}))
-        cand = ws.ctx({f: t.encode("utf-8") for f, t in plan["edits"].items()})
-        check_governance(base_ctx, cand, plan.get("removed", {}), plan.get("added", {}))
-        if not any(p[1] == "L0" for p in cand.problems):
-            core.run_check(cand)
+        with ws.check_ctx({f: t.encode("utf-8") for f, t in plan["edits"].items()}) as cand:
+            check_governance(base_ctx, cand, plan.get("removed", {}), plan.get("added", {}))
+            if not any(p[1] == "L0" for p in cand.problems):
+                core.run_check(cand)
         findings, new, pre = judge(base_ctx, cand)
         if new:
             raise AisepError("WRITE_REJECTED", f"写入会新增 {len(new)} 个违规，已拒绝：{new[0]['message'][:200]}",
