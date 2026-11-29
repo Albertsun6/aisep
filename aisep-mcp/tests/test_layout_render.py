@@ -142,7 +142,7 @@ def test_hits_minus_origin_are_the_stored_boxes(repo, mode):
     auto = {v: boxes(render(repo, v)["svg"], "element") for v in (USAGE, CONTAINERS)}
     assert len(auto[USAGE]) >= 2 and len(auto[CONTAINERS]) >= 2
     want = {USAGE: {k: (i * 200, 100 * (i % 3), 168, 54) for i, k in enumerate(sorted(auto[USAGE]))},
-            CONTAINERS: {k: (16 + 260 * i, 0, 200, 86) for i, k in enumerate(sorted(auto[CONTAINERS]))}}
+            CONTAINERS: {k: (16 + 700 * i, 0, 200, 86) for i, k in enumerate(sorted(auto[CONTAINERS]))}}
     put(repo, UREL, layout_bytes(USAGE, want[USAGE]))
     put(repo, CREL, layout_bytes(CONTAINERS, want[CONTAINERS]))
     kw = {}
