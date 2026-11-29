@@ -115,9 +115,20 @@ def test_entries_start_one_child_per_check(repo, children):
     assert len(children) == 1
     T.model_gate(cfg(repo))
     assert len(children) == 2
+    T.model_findings(cfg(repo))
+    assert len(children) == 3
+    T.model_impact(cfg(repo), "procurement:supplier")
+    assert len(children) == 4
     with T.loaded(cfg(repo)) as _:  # 不跑 run_check 的入口不起会话
-        assert len(children) == 3
+        assert len(children) == 5
         _all_gone(children)
+
+
+def test_write_starts_one_child_for_base_and_one_for_candidate(repo, children):
+    """一次写事务：base 与 cand 各一个会话，共 2 个子进程（不走会话是 4 个）。"""
+    from aisep import write_tools as W
+    r = W.model_set_labels(cfg(repo), "procurement:supplier", prefLabel="供应商甲", dryRun=True)
+    assert r["changed"] is True and len(children) == 2  # 前提：真走到了候选检查，不是提前返回
 
 
 def test_no_child_left_when_l1_never_runs(repo, children):

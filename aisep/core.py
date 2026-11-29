@@ -243,9 +243,9 @@ def owner(mods, iri):
 class Ctx:
     def __init__(self, mods, sources, root=None, read=None, session=None):
         """sources: model file paths. read: optional path -> bytes (gitio.read_file for workspace and snapshot files,
-        which refuses symlinks and non-regular files); None parses the paths directly (explicit CLI arguments). session: an open querybox.Session of this context alone, for
-        a caller that will run l1: shape_hits then uses one child for the approval derivation and for l1. The caller
-        closes it."""
+        which refuses symlinks and non-regular files); None parses the paths directly (explicit CLI arguments).
+        session: an open querybox.Session of this context alone, for a caller that will run l1: shape_hits then uses
+        one child for the approval derivation and for l1. The caller closes it."""
         self.mods, self.sources, self.session = mods, sources, session
         self.root = root or (mods[0].root if mods else ROOT)
         self.problems = []   # (severity, layer, text)
