@@ -1,5 +1,6 @@
 """Shared fixtures (docs/mcp-interface.md §11): every test works in a fresh `git init` under tmp_path holding copies of
-models/procurement, modules/, vendor/ (and tools/ + aisep/ so the CLI can run there); the real checkout is never touched."""
+modules/, vendor/ (and tools/ + aisep/ so the CLI can run there) and, as its models/procurement, the frozen copy
+data/procurement-frozen (data/README.md: not updated with models/procurement); the real checkout is never touched."""
 import hashlib, heapq, json, os, shutil, subprocess, sys
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 PY = sys.executable
+FROZEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "procurement-frozen")
 
 # Git >= 2.4x starts `git maintenance run --auto --detach` after commits; its background repack moves loose objects into
 # packs while a test is cloning the same repo ("unable to read sha1 file", T14 flaky). Turn auto-maintenance off for every
@@ -106,7 +108,7 @@ def template(tmp_path_factory):
     ign = shutil.ignore_patterns("__pycache__", "node_modules")  # tools/elk/node_modules (elkjs, CI installs it) stays out
     for d in ("modules", "vendor", "tools", "aisep"):
         shutil.copytree(os.path.join(ROOT, d), t / d, ignore=ign)
-    shutil.copytree(os.path.join(ROOT, "models", "procurement"), t / "models" / "procurement", ignore=ign)
+    shutil.copytree(FROZEN, t / "models" / "procurement", ignore=ign)
     # like a real model repo: the server runs from the repo, so its own __pycache__ must be ignored
     shutil.copy2(os.path.join(ROOT, ".gitignore"), t / ".gitignore")
     return t

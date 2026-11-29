@@ -1,6 +1,6 @@
 """Acceptance test for DDD views of `aisep.py diagram` (aisep/diagram_ddd.py): ContextMap and AggregateDiagram.
 
-Input: the real models (models/procurement, models/workbench) and modules/ddd/tests/valid/context-map-legal.ttl in a
+Input: models/workbench, the frozen copy of models/procurement and modules/ddd/tests/valid/context-map-legal.ttl in a
 temp copy whose model IRI is rewritten to https://aisep.example/model/ddd-legal/ (so `--model ddd-legal` names it);
 temp variants of that copy probe escaping and every warning. Every expected set and every end label comes from an
 independent SPARQL query run through `aisep.py query`, never from aisep/diagram_ddd.py.
@@ -8,7 +8,7 @@ Each claim prints CONFIRMED / REFUTED with evidence; exit 0 only if every claim 
 
 Run:  <venv python> tests/acceptance/test_diagram_ddd.py      (also run by `aisep.py test`)
 """
-import os, re, shutil, subprocess, sys, tempfile
+import glob, os, re, shutil, subprocess, sys, tempfile
 from xml.etree import ElementTree
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -18,6 +18,10 @@ DDD = "https://aisep.example/ont/ddd#"
 PFX = f"PREFIX ddd: <{DDD}> PREFIX l: <{L}> "
 MAP_TYPES = "VALUES ?t { ddd:UpstreamDownstream ddd:CustomerSupplier ddd:Partnership ddd:SharedKernel ddd:SubdomainImplementation }"
 results = []
+# the frozen copy of models/procurement (aisep-mcp/tests/data/README.md): its counts are asserted below
+MODELS = [f for d in (os.path.join(ROOT, "models", "workbench"),
+                      os.path.join(ROOT, "aisep-mcp", "tests", "data", "procurement-frozen"))
+          for f in sorted(glob.glob(os.path.join(d, "*.ttl")))]
 # a role value that would close the IRI and comment out the rest if it were spliced into SPARQL text
 INJECT = "https://aisep.example/ont/ddd#AntiCorruptionLayer> ?p ?v } #"
 
@@ -175,15 +179,15 @@ def map_claims(name, boxes, edges, labels, want):
 def main():
     tmp = tempfile.mkdtemp(prefix="aisep-diagram-ddd-")
     try:
-        # ------------------------------------------------ real models
+        # ------------------------------------------------ models/workbench + frozen procurement
         for slug, n_bc, n_impl in (("workbench", 2, 2), ("procurement", 1, 1)):
             model = f"https://aisep.example/model/{slug}/"
             out = os.path.join(tmp, f"{slug}.svg")
-            rc, log = run("diagram", "--viewpoint", "ContextMap", "--model", slug, "-o", out)
+            rc, log = run("diagram", "--viewpoint", "ContextMap", "--model", slug, "-o", out, *MODELS)
             claim(f"{slug} ContextMap: exit 0, warnings=0", rc == 0 and "warnings=0" in log
                   and "[Warning]" not in log, log.strip().splitlines()[-1][:160])
-            svg, tree, boxes, edges, labels, _ = diagram(out, "--viewpoint", "ContextMap", "--model", slug)
-            want = expected_map(model)
+            svg, tree, boxes, edges, labels, _ = diagram(out, "--viewpoint", "ContextMap", "--model", slug, *MODELS)
+            want = expected_map(model, MODELS)
             map_claims(f"{slug} ContextMap", boxes, edges, labels, want)
             legend_claims(f"{slug} ContextMap", tree, boxes)
             claim(f"{slug} ContextMap: {n_bc} contexts, {n_impl} implementation lines, no context-context line (model facts)",
@@ -191,13 +195,15 @@ def main():
                   and len(edges) == n_impl, f"contexts={len(want[0])} lines={len(edges)}")
             claim(f"{slug} ContextMap: subdomain shows its type (核心域)", "核心域" in svg, "核心域")
         svg, tree, boxes, edges, _, warnings = diagram(os.path.join(tmp, "q.svg"), "--viewpoint", "AggregateDiagram",
-                                                       "--of", "https://aisep.example/model/procurement/quotationBC")
+                                                       "--of", "https://aisep.example/model/procurement/quotationBC",
+                                                       *MODELS)
         lg = legend_claims("procurement AggregateDiagram", tree, boxes)
         claim("procurement AggregateDiagram: the context is drawn and explained as a dashed boundary, not a solid box",
               lg.get("k:boundary", {}).get("shape") == ("bnd", "10") and "k:bc" not in lg, f"legend={sorted(lg)}")
         aggs = [b for b in boxes if b["kind"] == "aggregate"]
         leaves = [b for b in boxes if b["kind"] == "element"]
-        want_aggs = ids("SELECT ?a WHERE { ?r a ddd:Ownership ; arch:source <https://aisep.example/model/procurement/quotationBC> ; arch:target ?a }")
+        want_aggs = ids("SELECT ?a WHERE { ?r a ddd:Ownership ; arch:source <https://aisep.example/model/procurement/quotationBC> ; arch:target ?a }",
+                        MODELS)
         claim("procurement AggregateDiagram: aggregates = SPARQL ddd:Ownership targets, each inside the context box",
               {b["iri"] for b in aggs} == want_aggs and all(inside(b["box"], boxes[0]["box"]) for b in aggs)
               and boxes[0]["kind"] == "boundary", f"svg={[b['iri'] for b in aggs]} sparql={sorted(want_aggs)}")
@@ -207,29 +213,29 @@ def main():
         claim("procurement AggregateDiagram: containment is nesting, no line drawn", not edges, f"lines={len(edges)}")
         out = os.path.join(tmp, "none.svg")
         rc, log = run("diagram", "--viewpoint", "AggregateDiagram", "--of",
-                      "https://aisep.example/model/workbench/workbenchGovernanceBC", "-o", out)
+                      "https://aisep.example/model/workbench/workbenchGovernanceBC", "-o", out, *MODELS)
         claim("AggregateDiagram of a context owning no aggregate exits 1 with a Violation and writes nothing",
               rc == 1 and "[Violation]" in log and not os.path.exists(out), log.strip()[-140:])
         rc, log = run("diagram", "--viewpoint", "AggregateDiagram", "--of",
-                      "https://aisep.example/model/procurement/procurementSubdomain", "-o", out)
+                      "https://aisep.example/model/procurement/procurementSubdomain", "-o", out, *MODELS)
         claim("AggregateDiagram --of a subdomain (not a bounded context) exits 1 with a Violation",
               rc == 1 and "[Violation]" in log and not os.path.exists(out), log.strip()[-140:])
-        rc, log = run("diagram", "--ddd", "list", "--model", "procurement")
+        rc, log = run("diagram", "--ddd", "list", "--model", "procurement", *MODELS)
         claim("--ddd list names the renderable DDD views of procurement", rc == 0 and "VIEW --viewpoint ContextMap --model procurement" in log
               and "VIEW --viewpoint AggregateDiagram --of https://aisep.example/model/procurement/quotationBC" in log
               and "views=2" in log, log.strip()[-200:])
         out = os.path.join(tmp, "wrong-model.svg")
         rc, log = run("diagram", "--viewpoint", "AggregateDiagram", "--of", "procurement:quotationBC",
-                      "--model", "workbench", "-o", out)
+                      "--model", "workbench", "-o", out, *MODELS)
         claim("AggregateDiagram --of a context with --model of another model is a usage error (exit 2) naming both, "
               "nothing written", rc == 2 and "[Violation] diagram: --of procurement:quotationBC is not in model workbench"
               in log and not os.path.exists(out), log.strip()[-200:])
         rc, log = run("diagram", "--viewpoint", "AggregateDiagram", "--of", "procurement:quotationBC",
-                      "--model", "procurement", "-o", out)
+                      "--model", "procurement", "-o", out, *MODELS)
         claim("AggregateDiagram --of with --model of its own model draws it (exit 0)", rc == 0 and os.path.exists(out),
               log.strip()[-160:])
         for extra in (("--viewpoint", "ContextMap"), ("--of", "procurement:quotationBC"), ("--view", "x")):
-            rc, log = run("diagram", "--ddd", "list", "--model", "procurement", *extra)
+            rc, log = run("diagram", "--ddd", "list", "--model", "procurement", *extra, *MODELS)
             claim(f"--ddd list with {extra[0]} is a usage error naming it (exit 2), nothing listed",
                   rc == 2 and f"[Violation] diagram: --ddd list" in log and extra[0] in log and "VIEW" not in log,
                   log.strip()[-160:])

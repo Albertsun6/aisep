@@ -17,6 +17,8 @@ CHECK = os.path.join(ROOT, "tools", "bpmn-check")
 M = "https://aisep.example/model/"
 X = {"bpmn": "http://www.omg.org/spec/BPMN/20100524/MODEL", "bpmndi": "http://www.omg.org/spec/BPMN/20100524/DI",
      "dc": "http://www.omg.org/spec/DD/20100524/DC", "di": "http://www.omg.org/spec/DD/20100524/DI"}
+# frozen copy of models/procurement with exact expectations (aisep-mcp/tests/data/README.md)
+FROZEN = os.path.join(ROOT, "aisep-mcp", "tests", "data", "procurement-frozen")
 LANE_FIXTURE = os.path.join(ROOT, "modules", "bpmn", "tests", "valid", "quote-approval-process.ttl")
 results = []
 
@@ -361,7 +363,7 @@ def probes(tmp):
 def main():
     tmp = tempfile.mkdtemp(prefix="aisep-bpmn-")
     try:
-        allf = sorted(glob.glob(os.path.join(ROOT, "models", "*", "*.ttl")))
+        allf = files("procurement", FROZEN) + files("workbench")
         want = sorted(p for (p,) in rows("PREFIX bpmn: <https://meta.linked.archi/bpmn/onto#> "
                                          "SELECT ?p WHERE { ?p a bpmn:Process ; arch:inModel ?m }", allf))
         rc, log = run("diagram", "--list-processes", *allf)
@@ -371,7 +373,7 @@ def main():
               and len(want) == 3, f"listed={listed}")
 
         p1 = f"{M}procurement/bpmnQuoteApproval"
-        r1 = case(p1, files("procurement"), tmp, 6, 6)
+        r1 = case(p1, files("procurement", FROZEN), tmp, 6, 6)
         case(f"{M}workbench/bpmnApproverSelection", files("workbench"), tmp, 8, 8, want_named=3)
         case(f"{M}workbench/bpmnReleaseApproval", files("workbench"), tmp, 12, 12, want_named=6)
         if r1:
@@ -394,10 +396,10 @@ def main():
 
         # not a process: Violation, nothing written
         o = os.path.join(tmp, "np.bpmn")
-        rc, log = run("diagram", "--process", "procurement:quoteApproval", "-o", o, *files("procurement"))
+        rc, log = run("diagram", "--process", "procurement:quoteApproval", "-o", o, *files("procurement", FROZEN))
         claim("an IRI that is not a bpmn:Process exits 1 with a Violation, writes nothing",
               rc == 1 and "[Violation]" in log and not os.path.exists(o), log.strip()[-120:])
-        rc, log = run("diagram", "--process", "http://not an iri/", "-o", o, *files("procurement"))
+        rc, log = run("diagram", "--process", "http://not an iri/", "-o", o, *files("procurement", FROZEN))
         claim("--process that is not a valid IRI exits 1 with a Violation", rc == 1 and "[Violation]" in log
               and not os.path.exists(o), log.strip()[-120:])
 
@@ -419,7 +421,7 @@ def main():
 
         # text escaping and renaming: labels with < & " ' > survive exactly; ids do not move
         d = os.path.join(tmp, "proc")
-        shutil.copytree(os.path.join(ROOT, "models", "procurement"), d)
+        shutil.copytree(FROZEN, d)
         f = os.path.join(d, "bpmn.ttl")
         txt = open(f, encoding="utf-8").read()
         nasty = {'"审核报价单"@zh': ('"审核 <报价单> & \\"确认\\" \'签字\'"@zh', '审核 <报价单> & "确认" \'签字\''),

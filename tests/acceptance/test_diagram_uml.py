@@ -1,7 +1,7 @@
 """Acceptance test for UML class diagrams of `aisep.py diagram --uml` (aisep/diagram_uml.py).
 
-Inputs: models/procurement (P, the only real UML data: 1 class); modules/uml/tests/valid/order-class-diagram.ttl (C0: 3
-classes, 1 interface, association, generalization, interface realization); and C1 = C0 plus, in a temp copy only, a package
+Inputs: the frozen copy of models/procurement (P, aisep-mcp/tests/data/README.md; the only real UML data: 1 class);
+modules/uml/tests/valid/order-class-diagram.ttl (C0: 3 classes, 1 interface, association, generalization, interface realization); and C1 = C0 plus, in a temp copy only, a package
 holding Quotation and Supplier (arch:HasPart), two attributes and an abstract operation of Quotation, a data type, an
 enumeration and a primitive type, one line of every remaining supported type (composition, aggregation, usage, dependency,
 abstraction, realization), a reflexive association, a self-generalization, an unsupported uml:InformationFlow and an
@@ -184,8 +184,8 @@ NODES_Q = ("SELECT ?x WHERE {{ ?x arch:inModel <{m}> ; a ?t VALUES ?t {{ uml:Cla
 def main():
     tmp = tempfile.mkdtemp(prefix="aisep-diagram-uml-")
     try:
-        # 1. real model: procurement
-        pfs = sorted(glob.glob(os.path.join(ROOT, "models", "procurement", "**", "*.ttl"), recursive=True))
+        # 1. procurement (frozen copy)
+        pfs = sorted(glob.glob(os.path.join(ROOT, "aisep-mcp", "tests", "data", "procurement-frozen", "**", "*.ttl"), recursive=True))
         svg, boxes, edges, _, log = diagram(os.path.join(tmp, "p.svg"), "--uml", "ClassDiagram", "--model", "procurement", *pfs)
         want = {x.replace("procurement:", "https://aisep.example/model/procurement/")
                 for (x,) in rows(NODES_Q.format(m="https://aisep.example/model/procurement/"), pfs)}

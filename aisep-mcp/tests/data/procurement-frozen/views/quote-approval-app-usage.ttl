@@ -1,0 +1,30 @@
+# Declared view (ADR-032 point 3, spec §3/§4): how the procurement system serves quotation approval.
+# 单笔超过10万需二级审批 is an am4:Requirement, outside the Application Usage viewpoint's arch:includesConcept:
+# it is here on purpose, so that L3 reports the viewpoint Warning (ADR-032 P1a entry, F2).
+@prefix skos:  <http://www.w3.org/2004/02/skos/core#> .
+@prefix arch:  <https://meta.linked.archi/core#> .
+@prefix am4vp: <https://meta.linked.archi/archimate4/viewpoints#> .
+@prefix :      <https://aisep.example/model/procurement/> .
+
+:view-quote-approval-app-usage a arch:Diagram ;
+    arch:inModel <https://aisep.example/model/procurement/> ;
+    arch:viewConformsToViewpoint am4vp:ApplicationUsageViewpoint ;
+    skos:prefLabel "报价审批的应用使用"@zh ; skos:altLabel "Quotation approval: application usage"@en .
+
+:procurementManager arch:inView :view-quote-approval-app-usage .
+
+:quoteApproval arch:inView :view-quote-approval-app-usage .
+
+:quotation arch:inView :view-quote-approval-app-usage .
+
+:quoteManagementService arch:inView :view-quote-approval-app-usage .
+
+:procurementSystem arch:inView :view-quote-approval-app-usage .
+
+:reqTwoLevelApproval arch:inView :view-quote-approval-app-usage .
+
+:quoteApprovalAppRole arch:inView :view-quote-approval-app-usage .
+
+:rel-procurementSystem-assigned-quoteApprovalAppRole arch:inView :view-quote-approval-app-usage .
+
+:rel-quoteApprovalAppRole-assigned-quoteApproval arch:inView :view-quote-approval-app-usage .
