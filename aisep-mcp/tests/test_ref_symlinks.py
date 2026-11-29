@@ -1,7 +1,7 @@
 """Committed symlinks and ref-mode reads (docs/mcp-interface.md §3.3, §5.16): a link under models/, wherever it points,
 is never followed and never turns the whole read into INTERNAL; the answer is the workspace one. Links that leave the
 snapshot from modules/ or vendor/ are still refused, and so is every such link for mergecheck and the approval gate."""
-import os, tarfile
+import errno, os, tarfile
 from datetime import datetime, timezone
 
 import pytest
@@ -134,6 +134,20 @@ def test_module_and_vendor_links_out_are_still_refused(repo, tmp_path, zone, kin
         gitio.snapshot(str(repo), c, inert_links=True).__enter__()
     with pytest.raises(want):
         tools.model_gate(CFG, repo=str(repo), ref="HEAD")
+
+
+def test_module_link_through_a_model_link_fails_closed(repo):
+    """The literal target is inside the snapshot, but a link under models/ is on the way: the workspace follows both,
+    ref mode answers an error for the whole read and never an answer without that module file."""
+    (repo / "models/procurement/real").mkdir()
+    (repo / "models/procurement/real/s.txt").write_text(SECRET)
+    os.symlink("real", repo / "models/procurement/d")
+    os.symlink("../models/procurement/d/s.txt", repo / "modules/zz.ttl")
+    assert tools.model_gate(CFG, repo=str(repo))["result"] == "PASS"
+    commit_all(repo, "links")
+    with pytest.raises(OSError) as e:
+        tools.model_gate(CFG, repo=str(repo), ref="HEAD")
+    assert e.value.errno == errno.ELOOP
 
 
 def member(name, type_, linkname="", mode=0o644):
