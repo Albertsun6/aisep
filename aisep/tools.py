@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import pyoxigraph as ox
 
-from aisep import core, gitio, querybox
+from aisep import core, gitio, layout, querybox
 from aisep.errors import AisepError
 
 LAYERS = ("L0", "build", "L1", "L2", "L3", "L4")
@@ -149,10 +149,15 @@ def model_gate(cfg, repo=None, ref=None, model=None):
     """G10: L0..L4 on one build. A FAIL is a normal result, not a tool error."""
     t0 = time.time()
     with loaded(cfg, repo, ref, model) as (ctx, source):
-        if not _l0_failed(ctx):
+        ok = not _l0_failed(ctx)
+        if ok:
             core.run_check(ctx)
             core.l3(ctx)
             core.l4(ctx)
+        layouts = gitio.layout_files(source["repo"], source["commit"])
+        if model is not None:
+            layouts = [e for e in layouts if e["path"].startswith(f"models/{core.model_slug(model)}/")]
+        layout.check(ctx, layouts, model_ok=ok)  # view layout files (ADR-032 point 6), rules layout-*
         fs = _findings(ctx, LAYERS)
     summary = _summary(fs, t0)
     return {"result": "FAIL" if summary["violations"] else "PASS", "summary": summary, "findings": fs, "source": source}

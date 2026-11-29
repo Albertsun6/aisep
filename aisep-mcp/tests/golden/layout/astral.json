@@ -1,0 +1,8 @@
+{
+  "format": "aisep-layout/1",
+  "nodes": {
+    "urn:x:\ufffd": {"h": 2, "w": 1, "x": 3, "y": 4},
+    "urn:x:\ud83d\ude00": {"h": 6, "w": 5, "x": 7, "y": 8}
+  },
+  "view": "https://aisep.example/model/procurement/view-x"
+}

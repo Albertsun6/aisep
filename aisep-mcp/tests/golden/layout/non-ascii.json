@@ -1,0 +1,9 @@
+{
+  "format": "aisep-layout/1",
+  "nodes": {
+    "https://aisep.example/model/procurement/B": {"h": 0, "w": 0, "x": 0, "y": 0},
+    "https://aisep.example/model/procurement/a": {"h": 4000, "w": 4000, "x": 20000, "y": 20000},
+    "https://aisep.example/model/procurement/caf\u00e9": {"h": 54, "w": 168, "x": 82, "y": 100}
+  },
+  "view": "https://aisep.example/model/procurement/view-x"
+}

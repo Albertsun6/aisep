@@ -64,7 +64,14 @@
 - `arch:Diagram`/`arch:Catalog`/`arch:Matrix`，恰好一个 `arch:viewConformsToViewpoint`；成员用 `arch:inView` 指向视图。
 - `arch:inModel` 必填（恰好一个）。声明视图放在 `models/<slug>/views/<视图 slug>.ttl`，成员三元组落在视图文件里，每个成员一个主语块 `<x> arch:inView <视图> .`（ADR-032 第 3 款）。
 - 写入口（`model_add_view`、`model_update_view_members`、`model_set_attributes` 改视点）限制成员只来自本模型、成员记法与视点记法一致、关系成员的两端都在视图里（ADR-032 第 4 款，接口文档 §5.19）；手写 ttl 仍可能出现跨模型成员与记法不符，gate 不拒，由关口页的视图分组让人看见（ADR-032 P1b）。
-- 布局坐标存放在 `views/<视图>.layout.json`，不进语义模型；不使用 core-vis（CC-BY-SA）。
+- **布局**（ADR-032 第 6 款，P3）：声明视图可以有一个可选的布局覆盖层 `models/<slug>/views/<主干>.layout.json`，只存叶子成员画在哪里，不进语义模型（不是 `.ttl`，`model_query`、mergecheck 都不读）；不使用 core-vis（CC-BY-SA）。
+  - 唯一不变式：布局不能增删、隐藏成员；成员含关系。缺坐标的成员照样画出（自动放置），存的宽高只能把框放大到不小于按标签算出的自然尺寸。
+  - 命名：视图 IRI 是 `{模型基址}view-<主干>`，主干只用小写 `[a-z][a-z0-9-]*`；本地名不是 `view-*` 的视图暂不支持布局。
+  - 格式 `aisep-layout/1`：顶层恰好 `format`、`nodes`、`view` 三个键；`nodes` 以成员的绝对 IRI（≤ 512 字符）为键，每条恰好 `x`、`y`、`w`、`h` 四个 JSON 整数，`0 ≤ x, y ≤ 20000`、`0 ≤ w, h ≤ 4000`，最多 2000 条。UTF-8 无 BOM；`NaN`/`Infinity`、重复键、小数与指数写法、`true`/`false` 都不合法。
+  - 规范化写法（工具只写这一种）：各层键按码点序；顶层缩进 2 格、每个节点一行缩进 4 格，行内是 `{"h": …, "w": …, "x": …, "y": …}`；非 ASCII 写成小写 `\uXXXX`（BMP 以外写成代理对）；`nodes` 为空写成 `"nodes": {},`；文件以一个换行结尾。
+  - 坐标空间：图坐标，左上为原点，嵌套成员也存相对视图原点的绝对坐标。C4 边界、部署节点这类外框不存，几何由子节点外扩内边距推出；布局里给外框的键忽略。
+  - 关系可见：画出的连线（有布局时是两框之间不避障的直角折线）去掉被叶子框盖住的部分后，可见长度不足 15 个图单位，就算关系被藏住。
+  - gate 布局校验（L1，规则名 `layout-*`，另有 `edge-crosses-node`（连线穿框）与 `layer-band-overlap`（ArchiMate 层带交叠）两条不带前缀；CLI 问题行以 `[<规则>] <路径>: ` 开头）：不是 UTF-8 JSON、不合格式、`view` 与路径不对应、不是 100644 普通文件（如符号链接）报 Violation；视图已不存在、视图不是 ArchiMate 或 C4 声明视图（`layout-notation-unsupported`，如 UML 视图，布局文件不用）、键不是成员或是外框、没有规范化、有成员缺坐标，以及在已存框上算出的几何问题（重叠、盖住一半以上、关系不可见、稀释、连线穿框、ArchiMate 层带交叠、C4 框落进不属于它的边界）只报 Warning，gate 仍 PASS。
 
 **禁用**：`arch:partOfModel`、`arch:exposedInView`、`arch:contains`（L1 报错）。
 
@@ -339,7 +346,7 @@ spike 里 AI 试验用的 7 元素标准答案，其实是无向的 3 跳邻域�
 - 不引入：core-vis、edgy（CC-BY-SA）、ddd-crew 的文字（CC-BY-SA）。SPDX、OSLC 只用 `skos:exactMatch` 引用。
 
 ## 13. 不在第一批范围
-Backstage 接入、TOGAF 内容元模型、ArchiMate 派生规则引擎、图形布局、成本扩展、ADM 框架实例化（第三步）、CI/CD 实际接入。（C4 已于 PR #106 作为模块加入，见 §6.8；从 C4 模型生成视图和 arc42 文档骨架尚未实现。）
+Backstage 接入、TOGAF 内容元模型、ArchiMate 派生规则引擎、图形布局（ArchiMate、C4 声明视图的布局文件格式与 gate 校验已在范围内，见 §4「布局」；BPMN、UML、DDD 视图的布局，以及避障走线仍不在范围）、成本扩展、ADM 框架实例化（第三步）、CI/CD 实际接入。（C4 已于 PR #106 作为模块加入，见 §6.8；从 C4 模型生成视图和 arc42 文档骨架尚未实现。）
 
 ## 14. 决策（2026-11-19 已拍板，全部按建议采纳，见 ADR-011）
 
