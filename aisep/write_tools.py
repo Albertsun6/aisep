@@ -28,6 +28,15 @@ UNSET = object()
 # first (UNKNOWN_TYPE) and this set is the second line there; it still decides set_labels/set_attributes/remove on an
 # existing subject, and takes over the add paths again should the class ever move back into the domain zone.
 PROTECTED_TYPES = {core.AISEP + "ApprovalRecord", core.AISEP + "AgentActivity", core.AISEP + "ActionType"}
+# views (ADR-032 P2, docs/mcp-interface.md §5.18-5.19)
+VIEW, DIAGRAM = core.ARCH + "View", core.ARCH + "Diagram"
+IN_VIEW, VIEWPOINT = core.ARCH + "inView", core.ARCH + "viewConformsToViewpoint"
+AM4VP, C4VP = core.NS["am4vp"], "https://meta.linked.archi/c4/viewpoints#"
+# viewpoint namespace -> notation (Language module); no module owns a viewpoint namespace, so core.owner cannot say it.
+# views.py dispatches on the same prefixes for reading (merging the two is deferred until a third row appears).
+VIEWPOINT_NOTATION = {AM4VP: "am4", C4VP: "c4"}
+C4_VIEWPOINTS = ("SystemContext", "ContainerDiagram", "ComponentDiagram")  # not C4Deployment: no declared deployment view
+VIEW_MEMBERS_MAX = 200
 
 
 # ---------------------------------------------------------------- helpers
@@ -218,11 +227,11 @@ def _lit(v, lang):
 
 # Predicates no attribute argument may write, with the one reason both model_add_element (`attributes`) and
 # model_set_attributes (`set`/`unset`) give (issue #164). The server writes the type and model; endpoints belong to
-# model_add_relationship; view membership belongs to view tools, which are not in this version (§1).
+# model_add_relationship; view membership belongs to model_update_view_members (§5.19, ADR-032 P2).
 _NEW_REL = "关系端点只由 model_add_relationship 写入，建成后不能改（改端点 = 删掉旧关系、新建一个）"
 RESERVED = {RDF_TYPE: "类型只由 model_add_element 的 type 参数给出，建成后不能改（改类型不在本版）",
             IN_MODEL: "所属模型由写工具按 model 参数写入，不能另写或改", SOURCE: _NEW_REL, TARGET: _NEW_REL,
-            core.ARCH + "inView": "视图成员关系归视图，视图写工具不在本版"}
+            core.ARCH + "inView": "视图成员关系归视图，用 model_update_view_members 增删"}
 _USE_LABELS = "名称、英文名、定义请用 model_set_labels"
 NOT_SETTABLE = {**RESERVED, PREF: _USE_LABELS, ALT: _USE_LABELS, DEF: _USE_LABELS}  # add_element takes labels (SEC-7)
 
@@ -260,6 +269,9 @@ def add_element_build(model, type, prefLabel, altLabel=None, slug=None, definiti
                              hint="批准只能由批准人经 governance_record_approval 记录", details={"rejectedFields": ["type"]})
         if core.ARCH + "QualifiedRelationship" in ctx.ancestors(cls):
             raise _bad("type", f"{core.short(cls)} 是关系类，请用 model_add_relationship")
+        if VIEW in ctx.ancestors(cls):  # ADR-032 P2, decision 32 Q2: views only through model_add_view
+            raise AisepError("INVALID_ARGUMENT", f"{core.short(cls)} 是视图类，不能经 model_add_element 新建",
+                             hint="新建视图用 model_add_view", details={"rejectedFields": ["type"]})
         iri = model_iri + slug
         s = ox.NamedNode(iri)
         triples = [ox.Triple(s, ox.NamedNode(core.A), ox.NamedNode(cls)),
@@ -283,6 +295,8 @@ def add_element_build(model, type, prefLabel, altLabel=None, slug=None, definiti
                     raise
                 raise _bad("attributes", f"attributes 里有不合法的 IRI 或前缀名：{e.message}") from None
             _refuse(RESERVED, p.value, "attributes")  # same stand as model_set_attributes (issue #164)
+            if p.value == VIEWPOINT:  # the subject is never a view here (views only through model_add_view)
+                raise _bad("attributes", f"{core.short(cls)} 不是视图，不能写 arch:viewConformsToViewpoint")
             if p.value in LABEL_LIMITS and isinstance(o, ox.Literal):  # same rules as the named arguments (SEC-7)
                 _check_text("attributes", o.value, LABEL_LIMITS[p.value], allow_newline=p.value == DEF)
             triples.append(ox.Triple(s, p, o))
@@ -622,6 +636,7 @@ def _set_attributes_build(iri, new, drop):  # not set/unset: the body uses the b
                 raise AisepError("INVALID_ARGUMENT", f"{core.short(p)} 同时出现在 set 和 unset 里",
                                  details={"rejectedFields": ["set", "unset"]})
             want[p] = []
+        vp_field = None if VIEWPOINT not in want else "set" if want[VIEWPOINT] else "unset"
         st = _subject_triples(ctx)
         try:
             x = core.expand(ctx, iri)
@@ -630,6 +645,8 @@ def _set_attributes_build(iri, new, drop):  # not set/unset: the body uses the b
         types = {t.object.value for _, t in st.get(x, ()) if t.predicate.value == core.A}
         if any(NOT_REMOVABLE & set(ctx.ancestors(c)) for c in types):  # the model resource is not a member of itself
             raise AisepError("PROTECTED_RESOURCE", f"{core.short(x)} 是模型本身，不经写工具修改")
+        if vp_field and any(VIEW in ctx.ancestors(c) for c in types):
+            _view_in_model(st, x)  # ADR-032 point 4, case one: 0 arch:inModel is WRITE_REJECTED, not ELEMENT_NOT_FOUND
         x = _member(ctx, st, iri, "iri")
         if any(PROTECTED_TYPES & set(ctx.ancestors(c)) for c in types):
             raise AisepError("PROTECTED_RESOURCE", f"{core.short(x)} 是批准记录、AI 活动或动作定义，只追加不修改",
@@ -639,6 +656,14 @@ def _set_attributes_build(iri, new, drop):  # not set/unset: the body uses the b
         if outside:
             raise AisepError("PROTECTED_RESOURCE", f"{core.short(x)} 的三元组有一部分在别的模型目录里，不改别人的模型",
                              details={"files": outside})
+        view_check = None
+        if vp_field:  # ADR-032 point 4 (P2): the viewpoint is a view's, from the whitelist, and its members must fit it
+            if not any(VIEW in ctx.ancestors(c) for c in types):
+                raise _bad(vp_field, f"{core.short(x)} 不是视图，不能写 arch:viewConformsToViewpoint")
+            for o in want[VIEWPOINT]:
+                _check_viewpoint(ctx, o.value if isinstance(o, ox.NamedNode) else None, "set")
+            _view_in_model(st, x)
+            view_check = {"views": [x]}
         type_file = _type_file(st, x)
         before, after, removed, added, adds = {}, {}, {}, {}, {}
         for p, objs in want.items():
@@ -660,7 +685,10 @@ def _set_attributes_build(iri, new, drop):  # not set/unset: the body uses the b
         edits = {f: writer.rewrite_blocks(ws.text(f), removed.get(f, set()), adds.get(f, {})) for f in files}
         for f, ts in added.items():
             edits[f] = _escape_cr(edits[f], ts)
-        return {"result": {"iri": x, "before": before, "after": after}, "edits": edits, "removed": removed, "added": added}
+        plan = {"result": {"iri": x, "before": before, "after": after}, "edits": edits, "removed": removed, "added": added}
+        if view_check:
+            plan["viewCheck"] = view_check
+        return plan
 
     return build
 
@@ -670,3 +698,295 @@ def model_set_attributes(cfg, iri, set=None, unset=None, dryRun=False, repo=None
     legal is decided by L1 on the candidate graph (closed world, hand-written approvalState), not by a list here."""
     _no_extra(extra)
     return writer.transaction(cfg, repo, set_attributes_build(iri, set, unset), dryRun)
+
+
+# ---------------------------------------------------------------- §5.18-5.19 views (ADR-032 P2)
+
+def view_viewpoints(ctx):
+    """The viewpoints a view written by a tool may declare: those the renderers can draw (ADR-032 P2, H3) — every am4vp:
+    individual with arch:includesConcept (the query of views._am4_viewpoints) and three c4vp: ones."""
+    am4 = {v for (v,) in ctx.rows(f'SELECT DISTINCT ?v WHERE {{ ?v arch:includesConcept ?c FILTER(STRSTARTS(STR(?v), "{AM4VP}")) }}')}
+    return am4 | {C4VP + n for n in C4_VIEWPOINTS}
+
+
+def _vp_short(v):
+    for k, ns in (("am4vp", AM4VP), ("c4vp", C4VP)):
+        if v.startswith(ns):
+            return f"{k}:{v[len(ns):]}"
+    return core.short(v)
+
+
+def _check_viewpoint(ctx, vp, field):
+    allowed = view_viewpoints(ctx)
+    if vp not in allowed:
+        raise AisepError("INVALID_ARGUMENT", f"{vp!r} 不是可写的视点（ArchiMate 4 视点，或 c4vp:SystemContext、ContainerDiagram、"
+                         "ComponentDiagram）", hint="从 details.allowed 里选一个",
+                         details={"rejectedFields": [field], "allowed": sorted(_vp_short(v) for v in allowed)})
+    return vp
+
+
+def _expand_viewpoint(ctx, name):
+    if isinstance(name, str) and name.startswith("c4vp:"):  # core.NS has no c4vp prefix
+        return C4VP + name[len("c4vp:"):]
+    try:
+        return core.expand(ctx, name)
+    except AisepError:
+        return None
+
+
+def _view_in_model(st, view):
+    """ADR-032 point 4, case one, a hard check (not "only new"): the view has exactly one arch:inModel."""
+    models = sorted({t.object.value for _, t in st.get(view, ()) if t.predicate.value == IN_MODEL})
+    if len(models) != 1:
+        raise AisepError("WRITE_REJECTED", f"视图 {core.short(view)} 有 {len(models)} 个 arch:inModel（须恰好一个），已拒绝",
+                         hint="先手工修好视图的 arch:inModel",
+                         details={"viewProblems": [{"rule": "view-in-model", "view": view, "models": models,
+                                                    "reason": "视图须恰好属于一个模型"}]})
+    return models[0]
+
+
+def _objects(st, x, p):
+    return sorted({t.object.value for _, t in st.get(x, ()) if t.predicate.value == p})
+
+
+def view_problems(ctx, view):
+    """Member-level problems of one view on a graph, as [(instance key, problem)] (ADR-032 point 4 cases two and
+    three, plus the relationship-endpoint rule). Only the write path runs this; gate does not (ADR-032 point 4)."""
+    st = _subject_triples(ctx)
+    models, vps = _objects(st, view, IN_MODEL), _objects(st, view, VIEWPOINT)
+    if len(models) != 1:  # view-level: refused by _view_in_model before; nothing to compare members with
+        return []
+    m = models[0]
+    vp = vps[0] if len(vps) == 1 else None  # 0 or 2+ viewpoints is an L1 Violation of its own
+    notation = next((n for ns, n in VIEWPOINT_NOTATION.items() if vp and vp.startswith(ns)), None)
+    members = {s for s, ts in st.items() for _, t in ts if t.predicate.value == IN_VIEW and t.object.value == view}
+    out = []
+    for x in sorted(members):
+        if _objects(st, x, IN_MODEL) != [m]:
+            out.append((("view-member-model", view, x), {
+                "rule": "view-member-model", "view": view, "member": x, "models": _objects(st, x, IN_MODEL),
+                "reason": "成员须与视图属于同一个模型（按 arch:inModel 判）"}))
+        types = ctx.specific(x) or [t for t in _objects(st, x, core.A)]
+        langs = {(lambda o: o.name if o else None)(ctx.language_of_type(t)) for t in types}
+        is_rel = bool(_objects(st, x, SOURCE)) and bool(_objects(st, x, TARGET))
+        if notation is not None:
+            fits = langs <= {notation, None} if is_rel else langs - {None} == {notation}
+            if not fits:
+                out.append((("view-member-notation", view, x, vp), {
+                    "rule": "view-member-notation", "view": view, "member": x, "viewpoint": vp,
+                    "notations": sorted(n for n in langs if n), "reason": f"成员的记法须与视点的记法 {notation} 相符"}))
+        if is_rel:
+            for end in (_objects(st, x, SOURCE)[0], _objects(st, x, TARGET)[0]):
+                if end not in members:
+                    out.append((("view-relationship-endpoint", view, x, end), {
+                        "rule": "view-relationship-endpoint", "view": view, "member": x, "missing": end,
+                        "reason": "关系成员的两端须都在视图里：把缺的端点一起加进 add"}))
+    return out
+
+
+def judge_views(base_ctx, cand_ctx, views):
+    """(new problems, preexisting problems): instance-key multiset of the candidate against the baseline, as judge()
+    does for L0-L2 (ADR-032 P2, decision 32 Q5: member-level problems are refused only when new)."""
+    seen = {}
+    for v in views:
+        for key, _ in view_problems(base_ctx, v):
+            seen[key] = seen.get(key, 0) + 1
+    new, pre = [], []
+    for v in sorted(set(views)):
+        for key, p in view_problems(cand_ctx, v):
+            if seen.get(key, 0) > 0:
+                seen[key] -= 1
+                pre.append(p)
+            else:
+                new.append(p)
+    return new, pre
+
+
+def _view_member(ctx, st, name, field):
+    """A model member that may go into a view: not a view, not a model."""
+    x = _member(ctx, st, name, field)
+    if any({VIEW, core.ARCH + "Model"} & set(ctx.ancestors(t)) for t in _objects(st, x, core.A)):
+        raise _bad(field, f"{core.short(x)} 是视图或模型，不能作为视图成员")
+    return x
+
+
+def _iri_list(v, field):
+    if v is None:
+        return []
+    if not isinstance(v, list) or not all(isinstance(x, str) and x for x in v):
+        raise _bad(field, f"{field} 须为 IRI 字符串数组")
+    return v
+
+
+def _check_view_file(mslug, f):
+    """The only subdirectory a write tool creates or writes: models/<slug>/views/ (ADR-032 point 3); internal."""
+    if not re.fullmatch(rf"models/{re.escape(mslug)}/views/[A-Za-z][A-Za-z0-9]*\.ttl", f):
+        raise _bad("slug", f"视图文件 {f} 不在 models/{mslug}/views/ 下")
+    return f
+
+
+def add_view_build(model, slug, viewpoint, prefLabel, altLabel=None, definition=None, members=None):
+    """The plan function of model_add_view (§5.18)."""
+    if not isinstance(slug, str) or not SLUG_RE.fullmatch(slug):
+        raise _bad("slug", f"slug {slug!r} 须匹配 ^[A-Za-z][A-Za-z0-9]*$")
+    if not isinstance(prefLabel, str) or not prefLabel.strip():
+        raise _bad("prefLabel", "prefLabel 不能为空")
+    _check_text("prefLabel", prefLabel, LABEL_MAX)
+    for name, v in (("altLabel", altLabel), ("definition", definition)):
+        if v is not None and not isinstance(v, str):
+            raise _bad(name, f"{name} 须为字符串")
+    if altLabel:
+        _check_text("altLabel", altLabel, LABEL_MAX)
+    if definition:
+        _check_text("definition", definition, DEFINITION_MAX, allow_newline=True)
+    members = _iri_list(members, "members")
+    if len(members) > VIEW_MEMBERS_MAX:
+        raise _bad("members", f"members 最多 {VIEW_MEMBERS_MAX} 个（现为 {len(members)}）")
+
+    def build(ws, ctx):
+        mslug, model_iri = _model(ws, model)
+        vp = _check_viewpoint(ctx, _expand_viewpoint(ctx, viewpoint), "viewpoint")
+        iri = f"{model_iri}view-{slug}"
+        st = _subject_triples(ctx)
+        f = _check_view_file(mslug, f"models/{mslug}/views/{slug}.ttl")
+        if iri in st:
+            raise AisepError("IRI_EXISTS", f"{core.short(iri)} 已存在（视图的 slug 就是身份，重放也报这个）",
+                             hint="看 details.existing 判断是不是自己上次建的；不是就换一个 slug",
+                             details={"existing": {"type": [core.short(t) for t in _objects(st, iri, core.A)],
+                                                   "viewpoint": _objects(st, iri, VIEWPOINT), "prefLabel": ctx.label(iri),
+                                                   "file": _type_file(st, iri)}})
+        if f in ws.data and parse_nonempty(ws.text(f)):
+            raise AisepError("EDIT_UNSAFE", f"{f} 已存在且有三元组，但不是视图 {core.short(iri)} 的文件",
+                             hint="先处理这个残留文件", details={"file": f})
+        xs = sorted({_view_member(ctx, st, x, "members") for x in members})
+        # subjects that already say `<x> arch:inView <iri>` (e.g. left dangling by a merge) become members of the new
+        # view without a byte written for them: reported, and judged with the rest by viewCheck
+        adopted = sorted(sx for sx, ts in st.items() if sx not in xs
+                         and any(t.predicate.value == IN_VIEW and t.object.value == iri for _, t in ts))
+        s = ox.NamedNode(iri)
+        pairs = [(ox.NamedNode(core.A), ox.NamedNode(DIAGRAM)), (ox.NamedNode(IN_MODEL), ox.NamedNode(model_iri)),
+                 (ox.NamedNode(VIEWPOINT), ox.NamedNode(vp)), (ox.NamedNode(PREF), _lit(prefLabel, "zh"))]
+        if altLabel:
+            pairs.append((ox.NamedNode(ALT), _lit(altLabel, "en")))
+        if definition:
+            pairs.append((ox.NamedNode(DEF), _lit(definition, "zh")))
+        triples = [ox.Triple(s, p, o) for p, o in pairs] + [ox.Triple(ox.NamedNode(x), ox.NamedNode(IN_VIEW), s) for x in xs]
+        pfx = {"arch": core.ARCH, "skos": SKOS, "am4vp": AM4VP, "c4vp": C4VP, "": model_iri}
+        text = writer.append_block("", _escape_cr(writer.render_block(s, pairs, pfx), triples), pfx)
+        for x in xs:
+            text = writer.append_block(text, writer.render_block(ox.NamedNode(x), [(ox.NamedNode(IN_VIEW), s)], pfx), pfx)
+        return {"result": {"iri": iri, "file": f, "turtle": text, "added": xs, "adopted": adopted}, "edits": {f: text},
+                "removed": {f: {(t.subject.value, t.predicate.value, t.object) for t in writer.parse(ws.text(f))}}
+                if f in ws.data else {}, "added": {f: triples}, "viewCheck": {"views": [iri]}}
+
+    return build
+
+
+def parse_nonempty(text):
+    try:
+        return bool(writer.parse(text))
+    except SyntaxError:
+        return True
+
+
+def model_add_view(cfg, model, slug, viewpoint, prefLabel, altLabel=None, definition=None, members=None, dryRun=False,
+                   repo=None, **extra):
+    _no_extra(extra)
+    return writer.transaction(cfg, repo, add_view_build(model, slug, viewpoint, prefLabel, altLabel, definition, members),
+                              dryRun)
+
+
+def update_view_members_build(view, add=None, remove=None):
+    """The plan function of model_update_view_members (§5.19): set semantics, remove first, then add; removing an
+    element also removes the relationship members of this view that end on it (cascaded)."""
+    add, remove = _iri_list(add, "add"), _iri_list(remove, "remove")
+    if not add and not remove:
+        raise AisepError("INVALID_ARGUMENT", "add、remove 至少给一个非空", details={"rejectedFields": ["add", "remove"]})
+    if len(add) + len(remove) > VIEW_MEMBERS_MAX:
+        raise AisepError("INVALID_ARGUMENT", f"add 与 remove 合计最多 {VIEW_MEMBERS_MAX} 个（现为 {len(add) + len(remove)}）",
+                         details={"rejectedFields": ["add", "remove"]})
+
+    def build(ws, ctx):
+        def expand(x):
+            try:
+                return core.expand(ctx, x)
+            except AisepError:
+                return x
+        both = sorted({expand(x) for x in add} & {expand(x) for x in remove})
+        if both:  # §5.19 step 1: before the view is located
+            raise AisepError("INVALID_ARGUMENT", f"{core.short(both[0])} 同时出现在 add 和 remove 里",
+                             details={"rejectedFields": ["add", "remove"], "iris": both})
+        st = _subject_triples(ctx)
+        v = expand(view)
+        types = _objects(st, v, core.A)
+        if not any(DIAGRAM in ctx.ancestors(t) for t in types):
+            if any(VIEW in ctx.ancestors(t) for t in types):
+                raise AisepError("INVALID_ARGUMENT", f"{core.short(v)} 不是 arch:Diagram，P2 只编辑图视图",
+                                 details={"rejectedFields": ["view"], "reason": "view-not-editable"})
+            from aisep.tools import _candidates
+            raise AisepError("ELEMENT_NOT_FOUND", f"{core.short(v)} 不是视图（arch:Diagram）", hint="从 details.candidates 里选",
+                             details={"candidates": _candidates(ctx, v), "rejectedFields": ["view"]})
+        m = _view_in_model(st, v)
+        vps = _objects(st, v, VIEWPOINT)
+        if len(vps) != 1 or vps[0] not in view_viewpoints(ctx):
+            raise AisepError("INVALID_ARGUMENT", f"视图 {core.short(v)} 的视点不是恰好一个可写视点，不经写工具编辑",
+                             hint="先手工修好视图的 arch:viewConformsToViewpoint",
+                             details={"rejectedFields": ["view"], "reason": "view-not-editable", "viewpoints": vps})
+        mslug = m[len(core.MODEL_BASE):].strip("/")
+        adds = [_view_member(ctx, st, x, "add") for x in add]
+        drops = [expand(x) for x in remove]  # need not be a member of any model, nor exist: dangling members go too
+        where = {}  # current member -> files holding its `<x> arch:inView <v>`
+        for s, ts in st.items():
+            for f, t in ts:
+                if t.predicate.value == IN_VIEW and t.object.value == v:
+                    where.setdefault(s, set()).add(f)
+        removed_x = sorted({x for x in drops if x in where})
+        gone, cascaded = set(removed_x), []
+        changed = True
+        while changed:  # relationship members ending on a removed member go too (relationships on relationships included)
+            changed = False
+            for r in sorted(where):
+                if r in gone or r in adds:
+                    continue
+                if {e for e in _objects(st, r, SOURCE) + _objects(st, r, TARGET)} & gone:
+                    gone.add(r)
+                    cascaded.append(r)
+                    changed = True
+        added_x = sorted({x for x in adds if x not in where})
+        unchanged = sorted({x for x in adds if x in where} | {x for x in drops if x not in where})
+        result = {"view": v, "file": _type_file(st, v), "added": added_x, "removed": removed_x,
+                  "cascaded": sorted(cascaded), "unchanged": unchanged}
+        if cascaded:
+            from aisep import calllog
+            calllog.note_iris(sorted(cascaded))
+        if not added_x and not gone:
+            return {"result": result, "edits": {}, "viewCheck": {"views": [v]}}
+        removed = {}
+        for x in sorted(gone):
+            for f in sorted(where[x]):
+                if not f.startswith(f"models/{mslug}/"):
+                    raise AisepError("PROTECTED_RESOURCE", f"{core.short(x)} 的视图成员三元组写在别的模型目录里，不改别人的模型",
+                                     details={"file": f})
+                removed.setdefault(f, set()).add((x, IN_VIEW, ox.NamedNode(v)))
+        edits = {f: writer.rewrite_blocks(ws.text(f), rs, {}) for f, rs in sorted(removed.items())}
+        added = {}
+        if added_x:
+            vf = result["file"]
+            if not vf or not re.fullmatch(rf"models/{re.escape(mslug)}/views/[^/]+\.ttl", vf):
+                raise AisepError("EDIT_UNSAFE", f"视图 {core.short(v)} 不在 models/{mslug}/views/ 下的视图文件里，不往别处追加成员",
+                                 hint="先把视图迁到 models/<slug>/views/<视图 slug>.ttl", details={"file": vf})
+            pfx = _pfx(ws, vf, m)
+            text = edits.get(vf, ws.text(vf))
+            for x in added_x:
+                text = writer.append_block(text, writer.render_block(ox.NamedNode(x), [(ox.NamedNode(IN_VIEW), ox.NamedNode(v))],
+                                                                     pfx), pfx)
+            edits[vf] = text
+            added[vf] = [ox.Triple(ox.NamedNode(x), ox.NamedNode(IN_VIEW), ox.NamedNode(v)) for x in added_x]
+        return {"result": result, "edits": edits, "removed": removed, "added": added, "viewCheck": {"views": [v]}}
+
+    return build
+
+
+def model_update_view_members(cfg, view, add=None, remove=None, dryRun=False, repo=None, **extra):
+    _no_extra(extra)
+    return writer.transaction(cfg, repo, update_view_members_build(view, add, remove), dryRun)

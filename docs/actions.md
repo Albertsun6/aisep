@@ -32,7 +32,8 @@
 - 改元素类型：不支持。
 - 改关系类型或端点：删掉旧关系（`model_remove`），再新建一条（`model_add_relationship`），IRI 跟着变。
 - 新建模型目录和 `arch:Model` 声明：手写。
-- 新建视图、布局：没有写工具。视图成员关系 `arch:inView` 也不能经 `model_set_attributes` 改（`INVALID_ARGUMENT`），要手写。
+- 新建视图、增删视图成员：用 `model_add_view`、`model_update_view_members`（接口文档 §5.18、§5.19，只在编码代理画像 agent）；视图写不经动作（基本动作集合是封闭的）。`arch:inView` 不能经 `model_set_attributes` 或 `model_add_element` 的 `attributes` 写（`INVALID_ARGUMENT`）。改视图的视点仍用 `model_set_attributes`，删视图用 `model_remove`。
+- 布局：没有写工具。
 
 ## 2. 属性值怎么写
 

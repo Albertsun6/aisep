@@ -644,7 +644,7 @@ def model_apply_action(cfg, action, params=None, dryRun=False, planDigest=None, 
             return m
 
         cur_ws, cur_ctx = ws, ctx
-        edits, added, removed, steps_out, iris, cascade = {}, {}, {}, [], {}, []
+        edits, added, removed, steps_out, iris, cascade, view_check = {}, {}, {}, [], {}, [], set()
         for n, step in enumerate(d["steps"]):
             op = OPS[step["op"]]
             args = _args(step, iri_params, params, iris, model_of)
@@ -677,6 +677,7 @@ def model_apply_action(cfg, action, params=None, dryRun=False, planDigest=None, 
             if not plan["edits"]:
                 continue
             edits.update(plan["edits"])
+            view_check.update((plan.get("viewCheck") or {}).get("views", ()))  # else a step could skip it (ADR-032 P2)
             for f, rs in (plan.get("removed") or {}).items():
                 if f in added:  # a triple added by an earlier step and removed again nets out
                     added[f] = [t for t in added[f] if (t.subject.value, t.predicate.value, t.object) not in rs]
@@ -719,7 +720,10 @@ def model_apply_action(cfg, action, params=None, dryRun=False, planDigest=None, 
         if destructive and not dryRun and planDigest is None:
             raise AisepError("PLAN_REQUIRED", f"动作 {d['id']} 含删除步骤，必须先 dryRun 再带 planDigest 执行",
                              hint="看过 details 里的计划与影响摘要后，带 details.planDigest 重新调用", details=details)
-        return {"result": result, "edits": edits, "removed": removed, "added": added}
+        plan = {"result": result, "edits": edits, "removed": removed, "added": added}
+        if view_check:
+            plan["viewCheck"] = {"views": sorted(view_check)}
+        return plan
 
     try:
         res = writer.transaction(cfg, repo, build, dryRun)

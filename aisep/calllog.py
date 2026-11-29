@@ -17,10 +17,12 @@ from aisep.errors import AisepError
 
 VERSION = 1
 AUDITED = frozenset({"model_add_element", "model_add_relationship", "model_set_labels", "model_set_attributes",
-                     "model_remove", "model_apply_action", "governance_record_approval"})
+                     "model_remove", "model_apply_action", "model_add_view", "model_update_view_members",
+                     "governance_record_approval"})
 DRY_RUN_TOOLS = AUDITED - {"governance_record_approval"}        # the tools whose inputSchema has dryRun
 PLAN_TOOLS = frozenset({"model_remove", "model_apply_action"})  # ... and planDigest
-IRI_ARGS = ("iri", "source", "target", "approvedBy")             # string arguments that are IRIs (plus `approves`)
+IRI_ARGS = ("iri", "source", "target", "approvedBy", "view")     # string arguments that are IRIs (plus IRI_LIST_ARGS)
+IRI_LIST_ARGS = ("approves", "members", "add", "remove")          # array arguments whose items are IRIs
 UNKNOWN_TOOL = "UNKNOWN_TOOL"  # a log-only outcome (an audited name the profile does not list), not an error code
 LOG, LOCK = "calls.jsonl", "calls.lock"
 PAGE_MAX, PAGE_DEFAULT = 200, 50
@@ -42,6 +44,14 @@ def note(**kw):
     notes = getattr(_local, "notes", None)
     if notes is not None:
         notes.update(kw)
+
+
+def note_iris(iris):
+    """Add IRIs to the call's measured IRI list without dropping those noted before (note() replaces the key)."""
+    notes = getattr(_local, "notes", None)
+    if notes is not None:
+        have = list(notes.get("iris", []))
+        notes["iris"] = have + [x for x in iris if x not in have]
 
 
 def begin():
@@ -119,8 +129,9 @@ def _request(name, args, notes, result, known):
                 "definitionDigest": None, "dryRun": None, "planDigestGiven": None, "repoArg": None}
     from aisep import actions, core  # late: aisep.actions imports this module
     iris = [args[k] for k in IRI_ARGS if isinstance(args.get(k), str)]
-    iris += [x for x in args.get("approves") or [] if isinstance(x, str)] if isinstance(args.get("approves"), list) else []
-    iris += notes.get("iris", [])                                   # model_apply_action: values of its iriParams
+    for k in IRI_LIST_ARGS:  # read from the arguments, so a call refused before its build still logs them
+        iris += [x for x in args[k] if isinstance(x, str)] if isinstance(args.get(k), list) else []
+    iris += notes.get("iris", [])                                   # model_apply_action: its iriParams; cascaded members
     made = result.get("iri") if isinstance(result, dict) and isinstance(result.get("iri"), str) else None
     if made and made not in iris:                                   # the IRI an add tool minted
         iris.append(made)

@@ -75,7 +75,8 @@ EXPECTED_ANNOTATIONS = {  # §4 table: (readOnly, destructive, idempotent, openW
     "governance_record_approval": (False, False, True, True),
     "model_list_actions": (True, None, True, False), "model_apply_action": (False, True, True, False),
     "model_list_views": (True, None, True, False), "model_render_view": (True, None, True, False),
-    "model_call_log": (True, None, True, False)}
+    "model_call_log": (True, None, True, False),
+    "model_add_view": (False, False, False, False), "model_update_view_members": (False, True, True, False)}
 EXPECTED_PROFILES = {"agent": set(EXPECTED_ANNOTATIONS) - {"governance_record_approval", "model_branches", "model_call_log"},
                      "workbench": {"model_query", "model_findings", "model_gate", "model_impact", "model_diff",
                                    "model_branches", "model_call_log", "governance_record_approval", "model_list_views",

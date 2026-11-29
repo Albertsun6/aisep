@@ -16,8 +16,9 @@ drawn only when the two drawn elements have no direct c4:Using in that direction
 are merged into one line that lists every c4:Using it stands for. arch:Refines (C4 → am4) is never drawn; containment,
 arch:HasPart and structurizr:Deployment are drawn as nesting, not as lines.
 
-Shapes and colours follow the `c4node` renderer of the AISEP architecture document. c4_viewpoints.ttl is not loaded:
-the four viewpoint IRIs are only named here (c4vp:SystemContext, ContainerDiagram, ComponentDiagram, C4Deployment).
+Shapes and colours follow the `c4node` renderer of the AISEP architecture document. The c4 module loads
+c4_viewpoints.ttl (for L3 and the view write tools, ADR-032 P2); this renderer still only names the four viewpoint IRIs
+(c4vp:SystemContext, ContainerDiagram, ComponentDiagram, C4Deployment) and reads nothing from that file.
 """
 from html import escape
 
