@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from fixtures.topology import Topo
+from fixtures.topology import M, Topo
 
 from aisep import mergecheck
 
@@ -100,6 +100,18 @@ def test_record_approving_a_blank_node_fails_the_merge_check_without_crashing(t,
     c, _, iri = t.approve(gate, ["newThing"], evidence=h, local=local, extra_ttl=f"\n:{local} aisep:approves [] .\n")
     gates = [p["message"] for p in problems(t, c) if p["reason"] == "merge-result-gate-failed"]
     assert len(gates) == 1 and "EG14" in gates[0], gates
+
+
+@pytest.mark.parametrize("obj", ['"abc"', "像 IRI"], ids=["text", "iri-like"])
+@pytest.mark.parametrize("gate", ["GateArchitecture", "GateRelease"])
+def test_record_approving_a_literal_fails_the_merge_check_without_crashing(t, gate, obj):
+    """字面量同样：纯文字以前抛 ValueError；像 IRI 的以前只有 L3 EG14 报，现在 L1 也报，且这条记录不合法。"""
+    h = feature(t)
+    local = f"approval-20261120110000-x-{h[:7]}"
+    obj = obj if obj[0] == '"' else f'"{M}newThing"'
+    c, _, iri = t.approve(gate, ["newThing"], evidence=h, local=local, extra_ttl=f"\n:{local} aisep:approves {obj} .\n")
+    gates = [p["message"] for p in problems(t, c) if p["reason"] == "merge-result-gate-failed"]
+    assert len(gates) == 1 and f"aisep:approves {obj} is not an IRI (EG14" in gates[0], gates  # the L1 message, not only L3's
 
 
 # ------------------------------------------------------------------ 正例：无空白节点的批准提交

@@ -69,6 +69,47 @@ def test_ignored_blank_target_record_does_not_touch_other_records():  # the vali
     assert list(c.approval_problems()) == [M + "new"] and states == {M + "x": T.ARCH + "Approved"}
 
 
+# ------------------------------------------------------------------ a literal among the aisep:approves targets
+
+IRI_LIKE = [f'"{M}x"', f'"{M}x"@en', f'"{M}x"^^xsd:anyURI', f'"{M}x"^^:dt', f'"{GHOST}"', f'"{META_TERM}"', f'"{M}t"']
+TEXT = ['"abc"', '""', '"abc"@en', "1", '"a b>"', '"a\\nb"']
+
+
+@pytest.mark.parametrize("obj", TEXT + IRI_LIKE)
+def test_record_approving_a_literal_is_reported_and_ignored(obj):
+    """Text raised ValueError in the derivation; a literal reading like an IRI approved that IRI, unreported by L1."""
+    c, states = build(record("r", "urn:t").replace("<urn:t>", obj))
+    assert list(c.approval_problems()) == [M + "r"]
+    assert sorted((s, l) for s, l, t in c.problems if "EG14" in t) == [("Violation", "L1"), ("Warning", "build")]
+    assert states == {M + "x": T.ARCH + "Proposed"}  # nothing else either: no state for the model, a metamodel term, a ghost
+
+
+@pytest.mark.parametrize("obj", [f':x , "{M}x"', f'"{M}x" , :x', ':x , "abc"', f':x , "{GHOST}"', ':x , "abc" , []'])
+def test_a_literal_beside_an_iri_invalidates_the_whole_record(obj):
+    c, states = build(record("r", "urn:t").replace("<urn:t>", obj))
+    assert list(c.approval_problems()) == [M + "r"] and states == {M + "x": T.ARCH + "Proposed"}
+
+
+def test_each_non_iri_target_is_one_violation():  # literals that differ only in language or datatype, and a blank node
+    c, _ = build(record("r", "urn:t").replace("<urn:t>", f'"a" , "a"@en , "a"^^:dt , "{M}x" , :x , [] , "a"'))
+    msgs = [t for s, l, t in c.problems if l == "L1" and "EG14" in t]
+    assert len(msgs) == len(set(msgs)) == 5
+    assert [t for t in msgs if f'approves "{M}x" is not an IRI' in t]  # as written, not as the prefixed name of :x
+
+
+def test_literal_target_in_a_record_of_a_model_declared_subclass():
+    sub = ":Rec <http://www.w3.org/2000/01/rdf-schema#subClassOf> aisep:ApprovalRecord .\n"
+    c, states = build(sub + record("r", "urn:t").replace("<urn:t>", f'"{M}x"').replace("a aisep:ApprovalRecord", "a :Rec"))
+    assert list(c.approval_problems()) == [M + "r"] and states == {M + "x": T.ARCH + "Proposed"}
+
+
+def test_ignored_literal_target_record_does_not_touch_other_records():  # as for a blank node; the gate still FAILs
+    c, states = build(record("old", M + "x") + record("new", "urn:t", "2026-11-20T13:00:00Z").replace("<urn:t>", f'"{M}x" , :x')
+                      .replace("DecisionApproved", "DecisionRejected"))
+    assert list(c.approval_problems()) == [M + "new"] and states == {M + "x": T.ARCH + "Approved"}
+    assert [l for s, l, t in c.problems if s == "Violation"] == ["L1"]
+
+
 # ------------------------------------------------------------------ OWN-1
 
 def test_own1_metamodel_term_is_typed_in_ontology_not_in_sources():
