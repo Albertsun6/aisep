@@ -89,6 +89,11 @@ jobs:
           name: shard-pytest-${{ matrix.shard }}
           path: shard-manifest.json
           retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: census-pytest-${{ matrix.shard }}
+          path: /tmp/qb-census
   # querybox.py 的 x86_64 断网规则（seccomp）：测试分片在 arm 上跑，碰不到它，这里在 x86 上点名跑断网用例。不参与分片，
   # 不上传 shard-manifest。文件名或用例名改了而这里没跟，pytest 会以「找不到」失败，不会静默少跑。
   no-network-x86:
@@ -115,6 +120,19 @@ jobs:
             test_actions.py::test_B8_guard_meaning_survives_hostile_iri \
             test_actions.py::test_B8_literal_bound_guard_cannot_be_injected \
             test_actions.py::test_slow_guard_times_out_without_writing
+      - if: ${{ !cancelled() }}
+        run: |
+          cat > /tmp/x32.py <<'E'
+          import sys; sys.path.insert(0, ".")
+          import ctypes
+          from aisep import querybox as q
+          if sys.argv[1] == "on": q._confine_linux()
+          libc = ctypes.CDLL(None, use_errno=True)
+          r = libc.syscall(ctypes.c_long(0x40000000 | 39))
+          print("ret", r, "errno", ctypes.get_errno())
+          E
+          for m in off on; do python /tmp/x32.py $m; echo "x32 filter=$m exit=$?"; done
+          true
   # 必需检查 `pytest`（分支保护里的名字不变）：汇总夹具、各分片和 x86 断网用例。必须 if: !cancelled() 并逐个判 success：
   # 只靠默认的 success()，依赖失败时本 job 会被跳过，而被跳过的必需检查 GitHub 当作通过；用 !cancelled() 而不是 always()，
   # 运行被取消（concurrency 换新提交）时本 job 记 cancelled，而不是跑起来判出 failure。
@@ -179,6 +197,11 @@ jobs:
           name: shard-negatives-${{ matrix.shard }}
           path: shard-manifest.json
           retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: census-negatives-${{ matrix.shard }}
+          path: /tmp/qb-census
   # 检查名 negatives 由这个汇总 job 产生（每个 sha 恰好一条）。同 pytest：if: !cancelled() 并判 success，三片全过、
   # 清单比对通过才 success。
   negatives:
