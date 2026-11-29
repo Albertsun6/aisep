@@ -228,27 +228,42 @@ def test_4_repository_manifests_keep_tooling_loads_in_their_own_module():
             assert os.path.realpath(f).startswith(os.path.realpath(m.dir) + os.sep), (m.name, f)
 
 
-@pytest.mark.parametrize("prop", ["loads", "toolingLoads", "shapesFile", "alignmentFile", "impactFile"])
+FILE_PROPS = {"loads": "loads", "toolingLoads": "tooling", "shapesFile": "shapes", "alignmentFile": "align",
+              "impactFile": "impact"}
+
+
+@pytest.mark.parametrize("prop", sorted(FILE_PROPS))
 def test_4_manifest_file_references_must_be_relative(tmp_path, prop):
-    """G3 #203 follow-up: an absolute path is refused even when it lies inside the module directory."""
+    """G3 #203 follow-up: an absolute path is refused even when it lies inside the module directory, and a relative
+    path may not climb out of the repository root with ../ (either would put local directory layout in the manifest)."""
+    root = tmp_path / "repo"
     for d in ("modules/foo", "vendor"):
-        (tmp_path / d).mkdir(parents=True, exist_ok=True)
-    (tmp_path / "modules" / "foo" / "a.ttl").write_text("")
-    mk = lambda p: core.Module("foo", str(tmp_path / "modules" / "foo"), "urn:test:foo", {AI + prop: [p]}, str(tmp_path))
-    assert [os.path.relpath(f, tmp_path) for f in getattr(mk("a.ttl"), {"loads": "loads", "toolingLoads": "tooling",
-            "shapesFile": "shapes", "alignmentFile": "align", "impactFile": "impact"}[prop])] == ["modules/foo/a.ttl"]
+        (root / d).mkdir(parents=True, exist_ok=True)
+    (root / "modules" / "foo" / "a.ttl").write_text("")
+    (tmp_path / "out.ttl").write_text("")
+    mk = lambda p: core.Module("foo", str(root / "modules" / "foo"), "urn:test:foo", {AI + prop: [p]}, str(root))
+    assert [os.path.relpath(f, root) for f in getattr(mk("a.ttl"), FILE_PROPS[prop])] == ["modules/foo/a.ttl"]
+    assert [os.path.relpath(f, root) for f in getattr(mk("../foo/a.ttl"), FILE_PROPS[prop])] == ["modules/foo/a.ttl"]
     with pytest.raises(AisepError) as e:
-        mk(str(tmp_path / "modules" / "foo" / "a.ttl"))
+        mk(str(root / "modules" / "foo" / "a.ttl"))
     assert e.value.code == "PARSE_FAILED" and "must be a relative path" in e.value.message, e.value.message
     assert e.value.details == {"file": "modules/foo/a.ttl"}, e.value.details
+    for p in ("../../../out.ttl", "vendor/../../out.ttl"):
+        with pytest.raises(AisepError) as e:
+            mk(p)
+        assert e.value.code == "PARSE_FAILED" and "outside the repository root" in e.value.message, e.value.message
+        assert e.value.details == {"file": "../out.ttl"}, e.value.details
 
 
 def test_4_repository_manifests_use_relative_file_references():
+    """Read the manifests as RDF (not by text matching) so each file-reference literal is checked exactly."""
+    import pyoxigraph as ox
+    preds = {AI + p for p in FILE_PROPS}
     seen = 0
     for mf in glob.glob(os.path.join(core.ROOT, "modules", "*", "metamodel.ttl")):
-        for m in re.finditer(r'aisep:(?:loads|toolingLoads|shapesFile|alignmentFile|impactFile)\s+([^;]*)',
-                             open(mf, encoding="utf-8").read()):
-            for v in re.findall(r'"([^"]*)"', m.group(1)):
+        for q in ox.parse(path=mf, format=ox.RdfFormat.TURTLE):
+            if q.predicate.value in preds:
+                v = q.object.value
                 assert not os.path.isabs(v), (mf, v)
                 seen += 1
     assert seen > 20, seen  # the scan actually reads manifest file references

@@ -156,6 +156,9 @@ class Module:
                              f"relative path (module files or vendor/, modules/, models/ paths)",
                              details={"file": rel(p, self.root)})
         full = os.path.join(self.root if p.split("/")[0] in ("vendor", "modules", "models") else self.dir, p)
+        if not os.path.normpath(full).startswith(os.path.normpath(self.root) + os.sep):  # ../ out of the repository
+            raise AisepError("PARSE_FAILED", f"[Violation] module {self.name}: manifest file reference {p} resolves "
+                             f"outside the repository root", details={"file": rel(full, self.root)})
         if not os.path.isfile(full):
             raise AisepError("PARSE_FAILED", f"[Violation] module {self.name}: manifest references missing file {p}",
                              details={"file": rel(full, self.root)})
