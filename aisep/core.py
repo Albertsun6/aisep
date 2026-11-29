@@ -565,7 +565,7 @@ class Ctx:
         gate, one evidence = 40-hex commit id or sha256:<64 hex>, approves/approvedBy present; v0.4: at most one
         aisep:activity, an aisep:AgentActivity, and a 40-hex evidence equals its aisep:headCommit — EG25/EG26) plus the
         checks ext-governance L3 states as EG11/EG13/EG14/EG15: the gate is one of the aisep:Gates declared in a MODULE file (G2), every approvedBy is an
-        arch:Stakeholder instance and not an aisep:AIAgent (Q4=C), no approves is a blank node, and the time's lexical form parses (parse_xsd_datetime)."""
+        arch:Stakeholder instance and not an aisep:AIAgent (Q4=C), every approves is an IRI, and the time's lexical form parses (parse_xsd_datetime)."""
         if getattr(self, "_approval_problems", None) is not None:
             return self._approval_problems
         bad = {}
@@ -594,10 +594,13 @@ class Ctx:
                     self._problem(
                         bad, q.subject.value, f"AISEP: prov:generatedAtTime {self.lexical(q.object)} is not a well-formed xsd:dateTime "
                         "(YYYY-MM-DDThh:mm:ss[.s][Z|±hh:mm], a real calendar instant, hour < 24) (EG15, spec §6.6).", q.object)
-        # a blank node cannot be approved (EG14) and has no approvalState triple to derive: only an IRI can be its subject
+        # only an IRI can be approved (EG14): a blank node or literal has no approvalState triple, and the derivation would
+        # read a literal that looks like an IRI as that IRI
         for rec, x in self.rows(f"""SELECT DISTINCT ?rec ?x WHERE {{ GRAPH ?g {{ ?rec aisep:approves ?x }} {self.src_graph_filter()}
-                ?rec a/rdfs:subClassOf* aisep:ApprovalRecord FILTER(isBlank(?x)) }}""", raw=True):
-            self._problem(bad, rec.value, f"AISEP: aisep:approves {self.display(x)} is not an IRI (EG14, spec §6.6).", x)
+                ?rec a/rdfs:subClassOf* aisep:ApprovalRecord FILTER(!isIRI(?x)) }}""", raw=True):
+            # a literal in full ("a" and "a"@en stay two messages, "https://…" is not shown as the prefixed name)
+            self._problem(bad, rec.value, f"AISEP: aisep:approves {x if isinstance(x, ox.Literal) else self.display(x)} "
+                          "is not an IRI (EG14, spec §6.6).", x)
         # 第四轮 R4-5 (ADR-016): an existing approves target must be an element (not a record, an activity or a
         # Stakeholder; relationships and views are not elements), an arch:Model or an ADR. A target that is not a
         # subject of any source is judged as before (the merge-time check reports it against the evidence snapshot).
