@@ -23,7 +23,7 @@ jobs:
       - run: python tools/aisep.py gate
   # 元模型夹具（modules/*/tests）+ tests/acceptance/*.py；aisep-mcp/tests 由下面的分片跑，这里 --no-pytest 跳过
   fixtures:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
       # 诊断：同一套用例在不同 runner 上快慢差 2 倍多，打印核数与 CPU 型号以便对照耗时
@@ -51,7 +51,7 @@ jobs:
   # （AISEP_SHARD_MANIFEST，conftest.py），上传为 shard-pytest-<i>；汇总 job 用 tools/check_shards.py 比对。
   pytest-shard:
     name: pytest-shard (${{ matrix.shard }}/5)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -119,7 +119,7 @@ jobs:
   # 负例按同一 AISEP_SHARD 机制分 3 片跑；分片 job 不能叫 negatives：AGENTS.md 按 check_name=negatives 取结论，要求恰好一条。
   negatives-shard:
     name: negatives-shard (${{ matrix.shard }}/3)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     strategy:
       fail-fast: false
