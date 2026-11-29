@@ -190,6 +190,17 @@ def test_orphan_key_container_key_and_incomplete_are_warnings(repo):
     assert rc == 0
 
 
+def test_a_relationship_key_is_an_orphan_warning_that_says_it_is_a_relationship(repo):
+    rel = P + "rel-procurementSystem-assigned-quoteApprovalAppRole"
+    put(repo, UREL, layout_bytes(USAGE, {**USAGE_AUTO, rel: (0, 0, 10, 10)}))
+    ws, ref, (rc, _) = gate_both(repo)
+    for g in (ws, ref):
+        assert g["result"] == "PASS"
+        orphan = [f for f in layout_findings(g) if f["rule"] == "layout-orphan"]
+        assert [f["focus"] for f in orphan] == [rel] and "is a relationship of the view" in orphan[0]["message"]
+    assert rc == 0
+
+
 def test_layout_of_a_removed_view_is_an_orphan_file_warning(repo):
     put(repo, "models/procurement/views/gone.layout.json", layout_bytes(P + "view-gone", {P + "quotation": (0, 0, 1, 1)}))
     ws, ref, (rc, _) = gate_both(repo)

@@ -453,10 +453,14 @@ def _check_view(ctx, add, path, obj):
             f"<{view}> is not a declared ArchiMate or C4 view the renderers can lay out; the file is unused", focus=view)
         return
     stored = obj["nodes"]
+    rel_iris = {i for key, _, _ in sc["edges"] for i in key.split(" ")}
     for k in sorted(stored):
         if k in sc["containers"]:
             add("Warning", "layout-container-key", path, f"<{k}> is a boundary: its box is derived from its children, "
                                                         f"the stored one is ignored", focus=k)
+        elif k in rel_iris:
+            add("Warning", "layout-orphan", path, f"<{k}> is a relationship of the view: it is drawn between its ends "
+                                                  f"and has no box of its own; ignored", focus=k)
         elif k not in sc["leaves"]:
             add("Warning", "layout-orphan", path, f"<{k}> is not a member of the view; ignored", focus=k)
     missing = sorted(set(sc["leaves"]) - set(stored))

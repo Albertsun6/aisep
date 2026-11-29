@@ -17,6 +17,8 @@ def test_route_vertical_and_horizontal_by_hand():
     assert L.route((0, 0, 160, 80), (100, 300, 160, 80)) == [(80.0, 80), (80.0, 190.0), (180.0, 190.0), (180.0, 300)]
     # straight below: no bend
     assert L.route((0, 0, 160, 80), (0, 200, 160, 80)) == [(80.0, 80), (80.0, 200)]
+    # a tie (|dy| == |dx| == 200) goes vertical first; the renderers and the gate must agree on this branch
+    assert L.route((0, 0, 100, 100), (200, 200, 100, 100)) == [(50.0, 100), (50.0, 150.0), (250.0, 150.0), (250.0, 200)]
 
 
 def test_visible_length_subtracts_union_of_covers_once():
