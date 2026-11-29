@@ -226,6 +226,8 @@ for k, why in NOT_EXPECTED.items():
 # 报价审批应用角色 -> 报价审批). On the spike part depends gives 5; the spike's 7-element answer is the ripple set
 # (= the undirected 3-hop neighbourhood, there is no Association in am4.ttl). The role chain adds the role (Assignment
 # both, depth 2) to both sets and brings 采购系统 into depends (Assignment both from the role, depth 3).
+# "brings into depends" holds for this spike subset only: in the full model's depends 采购系统 already appears at
+# depth 3 via the bounded context's Composition chain, so there the chain adds just the role (14 -> 15 elements).
 SPIKE_DEPENDS = {"quoteApproval": 1, "submitQuotation": 1, "supplier": 2, "procurementManager": 2, "reqTwoLevelApproval": 2}
 SPIKE_RIPPLE = dict(SPIKE_DEPENDS, quoteManagementService=2, procurementSystem=3)
 R6_CHAIN = {"quoteApprovalAppRole": 2, "procurementSystem": 3}
