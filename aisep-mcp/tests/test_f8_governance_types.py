@@ -3,7 +3,7 @@
 refused by path (it is the default file for ordinary elements), so the guard sits on the type, in writer.transaction,
 the one door every write tool and action goes through. Also: a write through a symlink into governance/ is refused,
 and refusals say why in details.reason (error codes unchanged)."""
-import hashlib, os
+import hashlib, os, re
 
 import pyoxigraph as ox
 import pytest
@@ -103,6 +103,109 @@ def test_ordinary_writes_to_governance_ttl_still_work(repo):
     assert r["changed"] and r["file"] == GOVTTL
     r = W.model_set_labels(cfg(repo), M + "buyer", prefLabel="采购主管", repo=str(repo))
     assert r["changed"]
+
+
+# ------------------------------------------------------------------ records already written as a blank node
+
+IN = f"arch:inModel <{M}>"
+RECORD = f'a aisep:ApprovalRecord ; {IN} ; skos:prefLabel "记录"@zh ; aisep:approves :quoteApproval'
+ACTIVITY = f'a aisep:AgentActivity ; {IN} ; skos:prefLabel "活动"@zh'
+AGENT = f'a aisep:AIAgent ; {IN} ; skos:prefLabel "代理"@zh'
+KINDS = {"aisep:ApprovalRecord": "记录", "aisep:AgentActivity": "活动", "aisep:AIAgent": "代理"}
+RANDOM_ID = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{24,32}(?![0-9a-fA-F])")  # a pyoxigraph blank node label
+ANON = {  # every write is refused while one of these is in the workspace: turtle, types of the node
+    "record": (f"[] {RECORD} .", "aisep:ApprovalRecord"),
+    "activity": (f"[] {ACTIVITY} .", "aisep:AgentActivity"),
+    "agent": (f"[] {AGENT} .", "aisep:AIAgent"),
+    "nested": (f":supplier skos:note [ {AGENT} ] .", "aisep:AIAgent"),
+    "subclass": (f"[] a :CodingAgent ; {IN} ; skos:prefLabel \"代理\"@zh .{SUBCLASS}", "aisep:AIAgent"),
+}
+FREE = {  # no refusal: the node compares equal before and after, or is not a model member
+    "named-record": f":rec {RECORD} .",
+    "named-activity": f":act {ACTIVITY} .",
+    "named-agent": f":bot {AGENT} .",
+    "fixed-label": f"_:b {RECORD} .",
+    "no-inModel": '[] a aisep:AIAgent ; skos:prefLabel "代理"@zh .',
+}
+
+
+def blocked(repo, fn=W.model_set_labels, *a, **kw):
+    """An unrelated write, refused twice with the same report and no random label in it."""
+    a, kw = a or (M + "supplier",), kw or {"prefLabel": "改名"}
+    e, again = (refused("PROTECTED_RESOURCE", fn, repo, *a, **kw) for _ in (0, 1))
+    for k in ("message", "hint", "details"):
+        assert getattr(e, k) == getattr(again, k), k
+        assert not RANDOM_ID.search(str(getattr(e, k))), (k, getattr(e, k))
+    assert e.details["reason"] == "governance-type"
+    return e
+
+
+@pytest.mark.parametrize("case", ANON)
+def test_anonymous_record_refusal_names_file_and_content(repo, case):
+    ttl, kind = ANON[case]
+    append_commit(repo, GOVTTL, "\n" + ttl + "\n")
+    e = blocked(repo)
+    node = e.details["iri"]
+    assert node.startswith(f"{GOVTTL}: blank node [ ") and f"skos:prefLabel '{KINDS[kind]}'" in node
+    assert f"arch:inModel {M} ; " in node and ("aisep:approves procurement:quoteApproval" in node) == (case == "record")
+    assert e.message.startswith(f"{node} 是用空白节点写的治理记录（{kind}）") and "无法比对" in e.message, e.message
+    for part in (GOVTTL, "命名 IRI", "删掉", "governance_record_approval"):
+        assert part in e.hint, e.hint
+    assert e.details["types"] == [kind] and e.details["iris"] == [node]
+    assert e.details["blankNodes"] == [{"file": GOVTTL, "node": node, "types": [kind]}]
+
+
+@pytest.mark.parametrize("case", FREE)
+def test_named_fixed_or_non_member_record_does_not_block(repo, case):
+    append_commit(repo, GOVTTL, "\n" + FREE[case] + "\n")
+    r = W.model_set_labels(cfg(repo), M + "supplier", prefLabel="改名", repo=str(repo), dryRun=True)
+    assert r["changed"]
+
+
+def test_several_anonymous_records_all_listed_in_a_stable_order(repo):
+    """Six different ones (order must not come from the random labels) and one written twice word for word (two nodes)."""
+    append_commit(repo, GOVTTL, "".join(f'\n[] a aisep:AIAgent ; {IN} ; skos:prefLabel "代理{c}"@zh .' for c in "fbadcea") + "\n")
+    e = blocked(repo)
+    nodes = [n["node"] for n in e.details["blankNodes"]]
+    assert [n.split("'代理")[1][0] for n in nodes] == list("aabcdef")
+    assert e.details["iris"] == nodes[1:] and "另有 6 处" in e.message and e.details["iri"] == nodes[0]
+
+
+def test_write_that_also_touches_a_named_record(repo):
+    """The anonymous record comes first; the record this very write would add is listed too, by its IRI."""
+    append_commit(repo, GOVTTL, "\n" + ANON["agent"][0] + "\n")
+    e = blocked(repo, W.model_add_element, "procurement", "aisep:AIAgent", "代理", slug="bot")
+    assert e.details["iris"] == [e.details["iri"], M + "bot"] and len(e.details["blankNodes"]) == 1
+
+
+@pytest.mark.parametrize("into", ["added", "removed"])
+def test_anonymous_record_the_write_itself_adds_or_removes(repo, into):
+    """Really added or removed by the plan: shown the same way, without the reason about nodes that cannot be compared."""
+    with_it = {GOVTTL: ((repo / GOVTTL).read_text(encoding="utf-8") + f"\n[] {AGENT} .\n").encode("utf-8")}
+    ws = writer.Workspace(str(repo))
+    base, cand = (ws.ctx(), ws.ctx(with_it)) if into == "added" else (ws.ctx(with_it), ws.ctx())
+    with pytest.raises(AisepError) as ei:
+        writer.check_governance(base, cand, {}, {})
+    e = ei.value
+    assert e.details["iri"].startswith(f"{GOVTTL}: blank node [ ") and e.details["types"] == ["aisep:AIAgent"]
+    assert "无法比对" not in e.message and len(e.details["blankNodes"]) == 1
+
+
+def test_changing_a_fixed_label_record_is_not_called_anonymous(repo):
+    """A write whose plan really edits a record written `_:b`: shown by file and content, without the reason that only
+    holds for anonymous nodes."""
+    append_commit(repo, GOVTTL, f"\n_:b {AGENT} .\n")
+    text = (repo / GOVTTL).read_text(encoding="utf-8")
+    old, new = ox.Literal("代理", language="zh"), ox.Literal("改过", language="zh")
+
+    base = writer.Workspace(str(repo)).ctx()
+    cand = writer.Workspace(str(repo)).ctx({GOVTTL: text.replace('"代理"@zh', '"改过"@zh').encode("utf-8")})
+    with pytest.raises(AisepError) as ei:
+        writer.check_governance(base, cand, {GOVTTL: {("b", PREF, old)}},
+                                {GOVTTL: [ox.Triple(ox.BlankNode("b"), ox.NamedNode(PREF), new)]})
+    e = ei.value
+    assert e.details["iri"].startswith(f"{GOVTTL}: blank node [ ") and "skos:prefLabel '代理'" in e.details["iri"]
+    assert "无法比对" not in e.message and len(e.details["blankNodes"]) == 1
 
 
 # ------------------------------------------------------------------ readable reasons on path refusals
