@@ -148,7 +148,9 @@ def test_anonymous_record_refusal_names_file_and_content(repo, case):
     node = e.details["iri"]
     assert node.startswith(f"{GOVTTL}: blank node [ ") and f"skos:prefLabel '{KINDS[kind]}'" in node
     assert f"arch:inModel {M} ; " in node and ("aisep:approves procurement:quoteApproval" in node) == (case == "record")
-    assert e.message.startswith(f"{node} 是用空白节点写的治理记录（{kind}）") and "无法比对" in e.message, e.message
+    assert e.message.startswith(f"{node} 是用空白节点写的治理记录（{kind}）"), e.message
+    for part in ("写入前后无法比对", "判断不了这次写入有没有动到它", "所以它在工作区里时 model_* 写工具与动作的改动一律拒绝"):
+        assert part in e.message, e.message
     for part in (GOVTTL, "命名 IRI", "删掉", "governance_record_approval"):
         assert part in e.hint, e.hint
     assert e.details["types"] == [kind] and e.details["iris"] == [node]
