@@ -325,7 +325,7 @@ spike 里 AI 试验用的 7 元素标准答案，其实是无向的 3 跳邻域�
 ### 10.2 对齐公理和校验范围
 - **L3 跑 am4 shapes 时**，数据图里放入：枢纽和核心模块、`inheritsHubRules=true` 的 Language 模块、**所有 Extension 模块**（例如 `Deployable ⊑ Artifact` 必须常驻，否则 Deployable 会逃过矩阵）的对齐公理。不放入 `inheritsHubRules=false` 的 Language 对齐。
 - 其他每个模块的 shapes，在"源文件 + 构建出的直连三元组 + 本模块依赖"上单独运行。
-- 工具区文件（`aisep:toolingLoads`，ADR-030）不进上面任何一轮领域数据图；只有声明它的模块那一轮，数据图是领域区文件 + 本模块工具区文件 + 模型。ext-actions 那一轮因此校验 `catalog.ttl`（动作目录），`catalog.ttl` 写坏会让 L3 报 EA1–EA11（ADR-026）。工具区文件只能在本模块目录下（§5 `aisep:toolingLoads`），不会把别的模块拉进依赖闭包，这一轮的依赖只来自 `aisep:loads` 等其余清单路径（#203 起；ADR-030 补记，#204）。
+- 工具区文件（`aisep:toolingLoads`，ADR-030）不进上面任何一轮领域数据图；只有声明它的模块那一轮，数据图是领域区文件 + 本模块工具区文件 + 模型。ext-actions 那一轮因此校验 `catalog.ttl`（动作目录），`catalog.ttl` 写坏会让 L3 报 EA1–EA11（ADR-026）。工具区文件只能在本模块目录下（§5 `aisep:toolingLoads`），不会把别的模块拉进依赖闭包，这一轮的依赖只来自枢纽模块和 `aisep:loads`、`aisep:shapesFile`、`aisep:alignmentFile`、`aisep:impactFile` 这些清单路径（#203 起；ADR-030 补记，#204）。
 - 查询和影响分析加载全部对齐公理。
 
 ## 11. 版本与 vendoring
