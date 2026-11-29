@@ -452,6 +452,71 @@ def test_an_earlier_identical_save_on_another_branch_is_never_taken_back(feat, m
     assert git(feat, "for-each-ref") == refs
 
 
+def test_a_commit_of_another_worktree_is_never_taken_back(feat, tmp_path, monkeypatch):
+    """A commit with the same file, content, subject and trailers appears on a branch checked out elsewhere, after this
+    call's `git commit`; ours is lost from sight. Theirs must not be mistaken for it."""
+    wt = tmp_path / "wt"
+    git(feat, "worktree", "add", "-q", "-b", "other", str(wt))
+    git(wt, "commit", "-q", "--allow-empty", "-m", "another parent")
+    real, refs = LW._layout_landed, []
+
+    def lost(*a):
+        git(wt, "cherry-pick", rev(feat))
+        git(feat, "switch", "-q", "--detach", "main")
+        refs.append(git(feat, "for-each-ref"))
+        return real(*a)
+    monkeypatch.setattr(LW, "_before_commit", lambda w: git(feat, "switch", "-q", "--detach"))
+    monkeypatch.setattr(LW, "_layout_landed", lost)
+    e = err(feat)
+    assert (e["code"], e["details"]["reason"], e["details"]["landedOn"]) == ("CONFLICT", "commit-not-found", [])
+    assert git(feat, "for-each-ref") == refs[0] and disk(wt) == text(TWO)
+
+
+def _stack_before_update_ref(monkeypatch, repo):
+    """Someone else commits on the branch between finding our commit and moving the branch back."""
+    real, stacked = gitio.git, []
+
+    def racing(cwd, *args, **kw):
+        if args[0] == "update-ref":
+            stacked.append(git(repo, "commit-tree", "-p", args[1], "-m", "stacked", args[1] + "^{tree}"))
+            git(repo, "update-ref", args[1], stacked[-1])
+        return real(cwd, *args, **kw)
+    monkeypatch.setattr(gitio, "git", racing)
+    return stacked
+
+
+def test_commit_stacked_on_a_misplaced_one_survives_the_take_back(feat, monkeypatch):
+    monkeypatch.setattr(LW, "_before_commit", lambda w: git(feat, "switch", "-q", "main"))
+    tip, stacked = rev(feat), _stack_before_update_ref(monkeypatch, feat)
+    e = err(feat)
+    assert (e["code"], e["details"]["reason"], e["retryable"]) == ("CONFLICT", "worktree-switched", False), e
+    assert e["details"]["stuckOn"] == ["refs/heads/main"] and stacked == [rev(feat, "main")]
+    assert rev(feat, "main^") == e["details"]["commit"] and rev(feat, "feat") == tip
+
+
+def test_commit_stacked_after_a_concurrent_one_survives_the_take_back(feat, monkeypatch):
+    monkeypatch.setattr(LW, "_before_commit", lambda w: git(feat, "commit", "-q", "--allow-empty", "-m", "agent", "--only"))
+    tip, stacked = rev(feat), _stack_before_update_ref(monkeypatch, feat)
+    e = err(feat)
+    assert (e["code"], e["details"]["reason"], e["retryable"]) == ("CONFLICT", "commit-stacked", False), e
+    assert stacked == [rev(feat, "feat")] and rev(feat, "feat^") == e["details"]["commit"] and rev(feat, "feat~3") == tip
+
+
+@pytest.mark.parametrize("trailer", ["AISEP-Tool", "AISEP-View"])
+def test_hook_dropping_a_trailer_is_not_reported_as_saved(feat, trailer):
+    hook(feat, f'grep -v "^{trailer}:" "$1" > "$1.new"; mv "$1.new" "$1"\n', "commit-msg")
+    e = err(feat)
+    assert (e["code"], e["details"]["reason"], e["retryable"]) == ("CONFLICT", "commit-not-found", False), e
+
+
+@pytest.mark.parametrize("key, value", [("ifmissing", "doNothing"), ("separators", "="), ("separators", "=:")])
+def test_trailer_config_of_the_repository_is_ignored(feat, key, value):
+    git(feat, "config", f"trailer.{key}", value)
+    r = ok(feat)
+    assert r["commit"] == rev(feat, "feat") and git(feat, "log", "-1", "--format=%B").splitlines()[2:] == [
+        "AISEP-Tool: view_set_layout", f"AISEP-View: {VIEW}"]
+
+
 def test_post_commit_hook_stacking_a_commit_is_left_for_a_human(feat):
     hook(feat, 'rm -f "$0"; git commit -q --allow-empty -m stacked\n', "post-commit")
     tip = rev(feat)

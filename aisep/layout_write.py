@@ -320,7 +320,7 @@ def _layout_only(root, c, rel, status, blob, msg, view):
     f = meta.split()
     if len(f) != 5 or path != rel or f[4] != status or (status != "D" and (f[1], f[3]) != ("100644", blob)):
         return False
-    rc, out, _ = gitio.git(root, "log", "-1", "--no-show-signature",
+    rc, out, _ = gitio.git(root, "-c", "trailer.separators=:", "log", "-1", "--no-show-signature",
                            "--format=%s%n%(trailers:key=AISEP-Tool,valueonly)%x01%(trailers:key=AISEP-View,valueonly)", c)
     subject, _, rest = out.partition("\n")
     tool, _, views = rest.partition("\x01")
@@ -455,7 +455,8 @@ def view_set_layout(cfg, view, branch, layout, ifMatch, repo=None):
         if not same:
             raise _undone(w, rel, old, new, "CONFLICT", f"{rel} 在提交前又被改动", retryable=True, reason="changed-before-commit")
         before = sorted({*_tips(root), tip2})
-        p = subprocess.run([*gitio.GIT, "-C", w, "-c", "trailer.ifexists=add", "commit", "-q", "--only", "-m", msg,
+        p = subprocess.run([*gitio.GIT, "-C", w, "-c", "trailer.ifexists=add", "-c", "trailer.ifmissing=add",
+                            "-c", "trailer.separators=:", "commit", "-q", "--only", "-m", msg,
                             "--trailer", "AISEP-Tool: view_set_layout", "--trailer", f"AISEP-View: {view}", "--", rel],
                            capture_output=True, text=True, errors="replace")
         if p.returncode != 0:
