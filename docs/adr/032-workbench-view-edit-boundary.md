@@ -133,7 +133,7 @@
      - 这是 Q1 与 Q3 两个拍板叠加的结果，定的时候没有看到这组数。怎么处理**待 Albert 定**，本补记不替他定；定之前第 6 项四条照旧，这类 PR 走合并前评审。
   6. **新铸 IRI：0 个。**
 - **补记（2026-11-29，连线穿框只提醒）：布局文件类的条件④放过 `edge-crosses-node` Warning（Albert 2026-11-29 定）。** 了结上一条补记第 5 项「待 Albert 定」，修订 2026-11-29（拍板第 33 条）补记第 6 项条件④；上文原文不改，不一致处以本补记为准。
-  1. **条件④改为**：PR 头上 gate 的布局校验零 Violation，且除 `edge-crosses-node` 以外零 Warning。布局校验的规则范围不变（以 `layout-` 开头的，以及 `edge-crosses-node`、`layer-band-overlap`），「PR 头上的 gate 还没有布局校验，或问题无法按规则名区分时，④不成立」不变；①②③、混了别的路径就从严、三步合并都不变。只放过这一条规则的 Warning：`edge-crosses-node` 若报 Violation 照挡，以后新增的布局规则默认照挡。
+  1. **条件④改为**：PR 头上 gate 的布局校验零 Violation，且除 `edge-crosses-node` 以外零 Warning。布局校验的规则范围不变（以 `layout-` 开头的，以及 `edge-crosses-node`、`layer-band-overlap`），「PR 头上的 gate 还没有布局校验，或问题无法按规则名区分时，④不成立」不变；①②③、混了别的路径就从严、三步合并都不变。只放过这一条规则的 Warning：`edge-crosses-node` 若报 Violation 照挡，以后新增的以 `layout-` 开头的规则默认照挡；新增不带该前缀的布局规则时，要同时补进条件④的规则范围与巡检核对命令。
   2. **`edge-crosses-node` 照常报出**：gate 的判据、级别（Warning）、出图与 `view_set_layout` 的 `warnings` 都不改，只是不再让 PR 落到合并前评审。
   3. **其余 Warning 仍挡**：成员被盖住（`layout-overlap`、`layout-occluded`）、关系看不见（`layout-relationship-hidden`）、稀释（`layout-sparse`）、归属误导（`layout-foreign-in-container`）、层带交叠（`layer-band-overlap`）、有成员缺坐标（`layout-incomplete`），以及孤儿键与孤儿文件、外框键、未规范化、记法不支持。
   4. **理由**：有布局时连线是服务端画的、不避障的直角折线（Q3 A），不是保存的人选的；连自动布局的位置原样存下都会穿框（上一条补记第 5 项：`quote-approval-app-usage` 4 条），按原条件这张图保存自动位置走不了这条通道，条件拦下的是画线方式，不是摆放方式。
