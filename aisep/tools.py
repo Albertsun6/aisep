@@ -20,6 +20,7 @@ class Config:
     allow_roots: tuple = ()
     repo: str | None = None
     main_branch: str = "main"
+    strict_links: bool = False  # not a start-up parameter: refuse a commit with links leaving the snapshot (merge verdicts)
 
 
 # ---------------------------------------------------------------- loading: workspace or a commit's snapshot (§3.3)
@@ -40,7 +41,7 @@ def loaded(cfg, repo=None, ref=None, model=None, check=False):
             base, files, commit = root, gitio.model_files(root), None
         else:
             commit = gitio.resolve_commit(root, ref)
-            base, files = stack.enter_context(gitio.snapshot(root, commit))
+            base, files = stack.enter_context(gitio.snapshot(root, commit, inert_links=not cfg.strict_links))
             stack.callback(core.forget_paths, base)
         if slug is not None:
             files = [f for f in files if f.startswith(f"models/{slug}/")]
