@@ -40,24 +40,26 @@
 | 待批准关口：Proposed 元素、已有批准记录 | ✔ | — | `model_query` | `model.query` |
 | AI 进行中：每个会话按分支算改动元素数（含未提交改动） | ✔ `head:{worktree: branch}`、`detail:"summary"` | — | `model_diff`（worktree 模式） | `model.diff` |
 | 关口页：差异图 | ✔ `head:<commit>`、`detail:"items"`（只认已提交） | — | `model_diff`（Git 引用模式） | `model.diff` |
-| 关口页：校验结论 | ✔ `ref=headCommit` | — | `model_gate` | **新增**（G10） |
+| 关口页：校验结论 | ✔ `ref=headCommit` | — | `model_gate` | `model.gate`（**新增**，G10） |
 | 关口页：影响面 | ✔ `ref=headCommit` | ✔ 改之前评估 | `model_impact` | `model.impact` |
 | 触发批准（写操作之一） | ✔ | ✘ 不列出（D1） | `governance_record_approval` | `governance.record_approval` |
 | 新增元素、关系 | 一期不做 | ✔ | `model_add_element`、`model_add_relationship` | 同名 |
 | 删除 | 一期不做 | ✔（先 `dryRun`） | `model_remove` | `model.remove` |
-| 改名称、英文名、定义（IRI 不变） | 一期不做 | ✔ | `model_set_labels`（§5.10） | **新增**（§3"改名只改标签"的写入口） |
-| 改其他属性（IRI、类型、端点不变；含改视图的视点） | 一期不做 | ✔ | `model_set_attributes`（§5.12） | **新增** |
+| 改名称、英文名、定义（IRI 不变） | 一期不做 | ✔ | `model_set_labels`（§5.10） | `model.set_labels`（**新增**，§3"改名只改标签"的写入口） |
+| 改其他属性（IRI、类型、端点不变；含改视图的视点） | 一期不做 | ✔ | `model_set_attributes`（§5.12） | `model.set_attributes`（**新增**） |
+| 看视图：列声明视图与可出图的投影 | ✔ 只读 | ✔ | `model_list_views`（§5.15） | 无（规范外） |
+| 看视图：画一张视图 | ✔ 只读 | ✔ | `model_render_view`（§5.16） | 无（规范外） |
 | 新建视图 | ✘ | ✔ | `model_add_view`（§5.18） | 无（规范外，ADR-032 P2） |
 | 增删视图成员 | ✘ | ✔ | `model_update_view_members`（§5.19） | 无（规范外，ADR-032 P2） |
 | 保存、删除视图布局（不进语义模型） | ✔ 非默认分支 | ✔ | `view_set_layout`（§5.20） | 无（规范外，ADR-032 P3） |
 | 写完快速自查 | — | ✔ | `model_check`（L0–L2） | `model.check` |
 | L3、L4 单层诊断 | — | ✔ | `model_validate`、`model_findings` | `model.validate`、`model.findings` |
 | 遗留违规清单（写前判定放过的旧违规） | ✔ "架构全景"违规计数徽标 | ✔ | `model_findings` 的 `openViolations`（§5.4） | `model.findings` |
-| 提交前统一结论 | — | ✔ | `model_gate` | 新增 |
+| 提交前统一结论 | — | ✔ | `model_gate` | `model.gate`（**新增**） |
 | 调用日志：被审计的写调用与动作调用（诊断用、不防篡改） | ✔ | ✘ 不列出 | `model_call_log`（§5.17） | 无（规范外，ADR-031） |
 | 看自己分支改了什么（含未提交） | — | ✔ | `model_diff`（worktree 模式） | `model.diff` |
-| 查看动作目录（参数 schema、步骤、前置检查提示） | ✔ 只读 | ✔ | `model_list_actions`（§5.13） | 无（规范外） |
-| 执行动作 | ✘ 不列出 | ✔ | `model_apply_action`（§5.14） | 无（规范外） |
+| 查看动作目录（参数 schema、步骤、前置检查提示） | ✔ 只读 | ✔ | `model_list_actions`（§5.13） | `model.list_actions`（**新增**，ADR-026） |
+| 执行动作 | ✘ 不列出 | ✔ | `model_apply_action`（§5.14） | `model.apply_action`（**新增**，ADR-026） |
 
 **工作台：只读 + 2 个写操作（批准、保存视图布局）。编码代理：读写模型，不碰治理。**
 
@@ -130,7 +132,7 @@
 - **`repo` 指向检出里伪造的仓库目录**（SEC-3）：形似 git 目录的普通目录（有 `HEAD`、`objects/`、`refs/`、`config`）不会被当成仓库（每次 git 调用都带 `-c safe.bareRepository=explicit`）：只读工具 → `NOT_A_GIT_REPO`，写工具 → `NOT_A_WORKTREE`。启动带 `--allow-root` 时，定位出的工作区顶层还必须是它所在仓库**登记过的工作区**：主工作区，或 `git worktree list` 列出的某个 linked worktree（realpath 比较）；主工作区又不能落在 `--allow-root` 之下另一个仓库的工作区里。否则 `NOT_A_GIT_REPO`（`details.reason`：`unregistered-worktree` 或 `nested-repository`）。这样挡住的有：检出里伪造的 `.git` 目录（嵌套仓库）、指回伪仓库的 `gitdir:` 文件（多层嵌套）、伪造的 linked worktree 管理目录（`commondir` 指向真 `.git`）、子模块。被拒之前，服务器在它里面只跑过 `rev-parse` 和 `worktree list`，这两条命令不执行任何配置里的命令。放在主检出里、登记过的 linked worktree（如 `.claude/worktrees/*`）照常可用。`--allow-root` 设成更大的外层仓库时，里面的仓库都会被当成嵌套仓库拒绝，应把它收窄到要用的仓库。不带 `--allow-root` 时不做这项检查（同根目录校验）。另外每次 git 调用都带 `-c core.fsmonitor=false`，作第二道防线。被接受的仓库自己配置的过滤器、钩子照常生效（`git archive` 快照、`model_diff` 的 `git status`、`governance_record_approval` 的提交）。
 - 多 worktree 不需要额外机制：同一仓库的 worktree 共享对象库和 refs，从哪个 worktree 调 `model_diff`（两种模式）、带 `ref` 的读取，结果都一样。
 - **按分支名定位出的 worktree 也要过根目录校验**（第二轮评审 R2-2、R2-19）：Git 允许 linked worktree 放在 `--allow-root` 之外，有仓库写权限的进程还能改 `.git/worktrees/<n>/gitdir` 让登记路径指向任意目录。所以 `model_diff` 的 worktree 模式（§5.8 第 0 步）和 `record_approval`（§5.9 第 7 步）定位出 W 后再做两项校验：`realpath(W)` 必须落在某个 `--allow-root` 之下，否则 `PATH_OUTSIDE_ROOT`；`git -C W rev-parse --git-common-dir` 的真实路径必须等于 `repo` 的 common dir，否则 `WORKTREE_NOT_FOUND`。
-- **工作区文件集合只有一个口径**（R2-16）：凡读工作区模型文件的地方（`model_check`/`validate`/`findings`/`gate` 不带 `ref` 时、写工具的基线、`model_diff` 的 worktree 模式、§5.9 的脏检查、仓库 pre-commit 钩子），文件集合一律 = `git ls-files -z -- models/`（已跟踪）∪ `git ls-files -z --others --exclude-standard -- models/`（未跟踪且未被忽略），只留 `.ttl`，含子目录里的文件（如每条批准记录一个文件的 `models/<slug>/governance/*.ttl`，§5.9 第 5 步，U2）；被忽略的文件和嵌套仓库里的文件不进入。原型缺省的 `glob(models/**/*.ttl, recursive=True)`（`aisep.py` 第 937 行）会读进被忽略文件、嵌套仓库，还会跟随目录链接，服务器不用它；钩子随之改用同一函数，否则 gate 校验的是一份不会被提交的内容。index 只用来确定文件集合，内容一律以磁盘为准。
+- **工作区文件集合只有一个口径**（R2-16）：凡读工作区模型文件的地方（`model_check`/`validate`/`findings`/`gate` 不带 `ref` 时、写工具的基线、`model_diff` 的 worktree 模式、§5.9 的脏检查、仓库 pre-commit 钩子），文件集合一律 = `git ls-files -z -- models/`（已跟踪）∪ `git ls-files -z --others --exclude-standard -- models/`（未跟踪且未被忽略），只留 `.ttl`，含子目录里的文件（如每条批准记录一个文件的 `models/<slug>/governance/*.ttl`，§5.9 第 5 步，U2）；被忽略的文件和嵌套仓库里的文件不进入。服务器、`tools/aisep.py`（不带文件参数时）和钩子共用同一函数 `aisep/gitio.py` 的 `model_files`，否则 gate 校验的是一份不会被提交的内容；只有不在 Git 检出里（如导出的压缩包）时，CLI 才退回 `glob(models/**/*.ttl, recursive=True)`，它会读进被忽略文件、嵌套仓库，还会跟随目录链接，服务器不用它。index 只用来确定文件集合，内容一律以磁盘为准。
 - **安全打开**（R2-10、R2-12）：工作区里的每个模型文件都从 `realpath` 后的 worktree 根目录描述符出发，逐级 `openat(…, O_NOFOLLOW)` 打开（Python：`os.open(name, flags | os.O_NOFOLLOW, dir_fd=…)`），**任何一级**是符号链接都不跟随；打开后 `fstat` 必须是普通文件。读侧不满足 → 该文件记入解析失败（`error: "symlink"` 或 `"not-regular"`，FIFO、设备文件不会把读阻塞住）；写侧（写工具、`record_approval` 新建 `governance/` 下的记录文件）不满足 → `PATH_OUTSIDE_ROOT`。只检查最后一级不够：把 `models/<slug>` 目录换成指向外部的链接，`ls-files` 照样从 index 列出其中的路径，普通 `open()` 会顺着上级目录读写到工作区外（评审实测）。
 
 ### 3.4 并发
@@ -196,14 +198,14 @@
 | `model_gate` | `model.gate`（**新增**） | true | — | true | `gate` | 复用 |
 | `model_impact` | `model.impact` | true | — | true | `impact` | 复用；路径结构化；未知元素报错（有意变更） |
 | `model_diff` | `model.diff` | true | — | true（Git 引用模式结果只随 commit 变；worktree 模式结果随工作区内容变，但调用本身不改任何东西） | 无 | **新实现**；`head` 可为 Git 引用或 `{worktree: <分支名>}`（§5.8） |
-| `model_branches` | 无（工作台专用，不对应规范 §8.3 的操作） | true | — | true（结果只随引用变；调用本身不改任何东西，不 fetch） | 无 | **新实现**：列本地分支及其 Git 事实，供工作台进关口页（§5.11） |
+| `model_branches` | 无（规范外，工作台专用） | true | — | true（结果只随引用变；调用本身不改任何东西，不 fetch） | 无 | **新实现**：列本地分支及其 Git 事实，供工作台进关口页（§5.11） |
 | `model_add_element` | `model.add_element` | false | false | true（同参数重放 = 无变化） | 无 | **新实现**（校验复用 `check`） |
 | `model_add_relationship` | `model.add_relationship` | false | false | true（同类型同端点 = 返回已有） | 无 | **新实现**（校验复用 `check`） |
 | `model_remove` | `model.remove` | false | **true** | true（带 `planDigest` 重放、目标已不在 → 成功，`changed:false, alreadyAbsent:true`，同 add 的 `changed:false`） | 无（§8.2 未原型化） | **新实现** |
 | `model_set_labels` | `model.set_labels`（**新增**） | false | **true**（覆盖原值，不是追加；原值留在 Git 历史里） | true（同参数重放 = 无变化） | 无 | **新实现**（校验复用 `check`） |
 | `model_set_attributes` | `model.set_attributes`（**新增**） | false | **true**（按谓词整体替换原值；原值留在 Git 历史里） | true（同参数重放 = 无变化） | 无 | **新实现**（校验复用 `check`，§5.12） |
-| `model_list_actions` | 无（规范外） | true | — | true | 无 | **新实现**：列动作目录（§5.13） |
-| `model_apply_action` | 无（规范外） | false | **true**（目录里有含删除步骤的动作；按目录内容逐个变就会让 `tools/list` 随数据变，所以固定按最坏情形标） | true（各步互不覆盖的动作同参数重放 = 无变化，边界见 §5.14） | 无 | **新实现**：把现有写工具的计划函数按目录组合，交给一次 §5.1 写入（§5.14） |
+| `model_list_actions` | `model.list_actions`（**新增**） | true | — | true | 无 | **新实现**：列动作目录（§5.13） |
+| `model_apply_action` | `model.apply_action`（**新增**） | false | **true**（目录里有含删除步骤的动作；按目录内容逐个变就会让 `tools/list` 随数据变，所以固定按最坏情形标） | true（各步互不覆盖的动作同参数重放 = 无变化，边界见 §5.14） | 无 | **新实现**：把现有写工具的计划函数按目录组合，交给一次 §5.1 写入（§5.14） |
 | `model_list_views` | 无（规范外） | true | — | true | `diagram`（选视图部分） | **新实现**：列声明视图与可出图的投影（ArchiMate、C4、BPMN、UML、DDD），每项带出图参数（§5.15） |
 | `model_render_view` | 无（规范外） | true | — | true（同一模型字节相同） | `diagram` | 复用 `aisep/diagram.py`、`diagram_c4.py`、`diagram_uml.py`、`diagram_ddd.py` 出 SVG，`diagram_bpmn.py` 出 BPMN 2.0 XML（§5.16） |
 | `model_call_log` | 无（规范外，ADR-031） | true | — | true（结果随日志文件增长而变；调用本身不改任何东西，也不记日志） | 无 | **新实现**：分页读调用日志（§5.17） |
@@ -220,9 +222,23 @@
 | `workbench` | `model_query`、`model_findings`、`model_gate`、`model_impact`、`model_diff`、`model_branches`、`model_call_log`、`governance_record_approval`、`model_list_views`、`model_render_view`、`model_list_actions`（只读；不列 `model_apply_action`，Albert 2026-11-27 定）、`view_set_layout`（ADR-032 第 1 款） |
 | `all` | 全部（测试用） |
 
-画像**不是安全边界**：代理可以直接手写 Turtle 伪造批准记录，真正的约束是代码评审和分支保护。画像只防"顺手调用"。
+画像**不是安全边界**：代理可以直接手写 Turtle 伪造批准记录，形状合法的伪造机械上没有人拦，批准是否出自批准人本人靠流程约定（`AGENTS.md`「分支与合并」：AI 不得以 Albert 的名义新增批准记录）与事后提醒（#218）。画像只防"顺手调用"。
 
-**加了十一个规范外的工具**：`model_gate`、`model_set_labels`、`model_set_attributes`、`model_list_actions`、`model_apply_action`、`model_list_views`、`model_render_view`、`model_call_log`、`model_add_view`、`model_update_view_members`、`view_set_layout`。`model_gate` 的理由：G10 规定提交和 CI 只认 gate，关口页和代理提交前自检都要这个结论；§8.3 漏列了它。`model_set_labels`：规范 §3 规定"改名只改标签"，§8.3 却没有对应的写工具；用户在另一会话拍板加入（2026-11-20，合并时并入，§5.10）。其他辅助工具（列元素、查词汇）一期不加，见 D4。`model_set_attributes`：补上非标签属性的修改入口（Albert 2026-11-25 放行阶段 A 时随之加入，§5.12）。`model_list_actions`、`model_apply_action`：动作目录的两个固定入口，把几次写工具调用合成一次写入（§5.13、§5.14）。`model_list_views`、`model_render_view`：工作台「能看视图」的第一阶段（2026-11-27），只读（§5.15、§5.16）。`model_add_view`、`model_update_view_members`：ADR-032 P2 的视图语义写，只进 `agent` 画像；新建视图要铸 `{model}view-{slug}` 并写进 `models/<slug>/views/`，现有写工具的 `slug` 与落点都不允许，且视图要按 ADR-032 第 4 款做写入拒绝，所以单立两个工具（§5.18、§5.19）；改视点仍用 `model_set_attributes`，删视图仍用 `model_remove`。`model_call_log`：只读，给工作台读服务端调用日志（ADR-031，Albert 2026-11-27 拍板第 14 条，§3.6、§5.17）。
+**原 §8.3 之外加的工具**，按规范 §8.3 现状分两组（表中「**新增**」与「规范外」同此口径）：
+
+- **规范内新增**（本设计加入，规范 §8.3 已列）：
+  - `model_gate`：G10 规定提交和 CI 只认 gate，关口页和代理提交前自检都要这个结论；原 §8.3 漏列了它。
+  - `model_set_labels`：规范 §3 规定"改名只改标签"，原 §8.3 没有对应的写工具；用户在另一会话拍板加入（2026-11-20，合并时并入，§5.10）。
+  - `model_set_attributes`：补上非标签属性的修改入口（Albert 2026-11-25 放行阶段 A 时随之加入，§5.12）。
+  - `model_list_actions`、`model_apply_action`：动作目录的两个固定入口，把几次写工具调用合成一次写入（ADR-026，§5.13、§5.14）。
+- **规范外**（规范 §8.3 没有）：
+  - `model_branches`：只读，工作台专用，列本地分支供进关口页（§5.11）。
+  - `model_list_views`、`model_render_view`：工作台「能看视图」的第一阶段（2026-11-27），只读（§5.15、§5.16）。
+  - `model_add_view`、`model_update_view_members`：ADR-032 P2 的视图语义写，只进 `agent` 画像；新建视图要铸 `{model}view-{slug}` 并写进 `models/<slug>/views/`，现有写工具的 `slug` 与落点都不允许，且视图要按 ADR-032 第 4 款做写入拒绝，所以单立两个工具（§5.18、§5.19）；改视点仍用 `model_set_attributes`，删视图仍用 `model_remove`。
+  - `view_set_layout`：ADR-032 P3，保存视图布局，不进语义模型（§5.20）。
+  - `model_call_log`：只读，给工作台读服务端调用日志（ADR-031，Albert 2026-11-27 拍板第 14 条，§3.6、§5.17）。
+
+其他辅助工具（列元素、查词汇）一期不加，见 D4。
 
 ---
 
@@ -481,7 +497,7 @@
 
 - `direction`：`forward`（原型 `→`）、`backward`（`←`）、`related`（`~`，只出现在第 1 跳）。
 - `items` 最多 500 条，超了带 `truncated: true`（§3.5）。
-- 结果条目集合与原型 CLI 相同（采购例子 depends 14 个、ripple 16 个，F3）。
+- 结果条目集合与原型 CLI 相同（采购例子 depends 15 个、ripple 17 个；F3 的 14、16 是 2026-11-20 原型时的实测值）。
 
 ### 5.8 `model_diff`（重点）
 
@@ -753,7 +769,7 @@ CI 设为受保护分支的必需检查，PR 每次更新都跑；合并前由�
 
 批准专用 PR **只免"再过 AISEP 关口"**：上面"合并时校验"的全部检查项、合并前重算和下文的发布标签检查照跑。第三轮 I（只能批准与主线当前内容一致的版本，内容已变须重新选 R）已并入检查项 7：批准专用 PR 的 M 只比 T 多记录文件，"evidence 快照与 M 一致"即被批准对象在 `evidence..T` 之间未被修改或删除（核对轮 5）。不满足判定条件的按普通 PR 处理。判定由 CI 执行，负例见 T39。
 
-批准专用 PR 按 ADR-021 第 1 款合并：协调会话机械核对它只含一个从被批准提交拉出的合法批准提交、`mergecheck` 通过后即合并，不需要独立评审（原为「仍须人工 PR 批准」，U4②）。信任模型同 §4：判据只验证提交的形状，不验证批准是否真由工作台和真人做出；有写权限的人或代理照样能手写一个合法形状的批准提交，挡住它的是「AI 不得新增批准记录」的硬规则与分支保护。不引入签名或托管平台审批证明（第三轮 A 部分接受）。
+批准专用 PR 按 ADR-021 第 1 款合并：协调会话机械核对它只含一个从被批准提交拉出的合法批准提交、`mergecheck` 通过后即合并，不需要独立评审（原为「仍须人工 PR 批准」，U4②）。信任模型同 §4：判据只验证提交的形状，不验证批准是否真由工作台和真人做出；有写权限的人或代理照样能手写一个合法形状的批准提交，机械上没有人拦。批准是否出自批准人本人，靠流程约定（`AGENTS.md`「分支与合并」：AI 不得以 Albert 的名义新增批准记录）与事后提醒。当前不引入签名或托管平台审批证明（第三轮 A 部分接受）；签名方案已备，触发条件见 #218。
 
 **发布关口**（R2-15 已拍板：短命批准分支 + PR，受保护分支不开例外；第三轮 J、K、L、N 修订）
 
@@ -779,7 +795,7 @@ CI 设为受保护分支的必需检查，PR 每次更新都跑；合并前由�
 
 **错误**：`MODEL_NOT_FOUND`、`GATE_UNKNOWN`、`APPROVER_NOT_ALLOWED`、`AGENT_NOT_ALLOWED`、`ELEMENT_NOT_FOUND`（approves 目标在 headCommit 上不存在）、`INVALID_ARGUMENT`、`REF_NOT_FOUND`、`STALE_HEAD`、`STALE_BASE`、`AMBIGUOUS_MERGE_BASE`、`NO_MERGE_BASE`、`INVALID_DATETIME`、`ACTIVITY_TIME_ORDER`、`GATE_FAILED`、`WRITE_REJECTED`、`BRANCH_NOT_CHECKED_OUT`、`WORKTREE_NOT_FOUND`、`PATH_OUTSIDE_ROOT`、`DETACHED_HEAD`、`DIRTY_WORKTREE`、`CONFLICT`、`COMMIT_FAILED`、`LOCKED`、`MODULES_NOT_IN_REF`。
 
-### 5.10 `model_set_labels`（对 §8.3 的扩展）
+### 5.10 `model_set_labels`（规范内新增，§8.3 已列）
 
 用户在另一会话拍板加入（2026-11-20），合并时并入，原草案名 `model.set_labels`。规范 §3"slug 一经创建不改：改名只改标签"的唯一写入口：只改名称、英文名和定义，不动 IRI、类型和关系。改类型仍是"不在本版"（§1）。
 
@@ -813,7 +829,7 @@ CI 设为受保护分支的必需检查，PR 每次更新都跑；合并前由�
 
 **对 diff 的影响**：改名后 `model_diff` 报该元素 `modified`，`changedPredicates` 只含被改的标签谓词（T15 已覆盖"只改 prefLabel"）。
 
-### 5.11 `model_branches`（工作台入口）
+### 5.11 `model_branches`（工作台入口，规范外）
 
 2026-11-21 加入（L7）。工作台首页「待批准关口」区据此列出有模型改动的分支，整行链接到该分支的关口页。只返回 Git 事实，不算差异、不跑 gate；进度阶段由工作台自己推导。实现在 `aisep/branches.py`，契约测试 `aisep-mcp/tests/test_l7_model_branches.py`。
 
@@ -835,7 +851,7 @@ CI 设为受保护分支的必需检查，PR 每次更新都跑；合并前由�
 
 **错误**：`NOT_A_GIT_REPO`、`PATH_OUTSIDE_ROOT`、`REF_NOT_FOUND`（找不到主分支）。
 
-### 5.12 `model_set_attributes`（对 §8.3 的扩展）
+### 5.12 `model_set_attributes`（规范内新增，§8.3 已列）
 
 Albert 2026-11-25 放行动作机制阶段 A，本工具随之加入：新增为独立工具，不改 `model_set_labels` 的契约，多值谓词按整体替换（这几点是调研报告的推荐，Albert 尚未逐条复核）。改已存在元素、关系或视图的非标签属性（如 `aisep:priority`、`aisep:gherkin`、`aisep:path`）的写入口，是 `model_set_labels` 模式的平移。不动 IRI、类型、所属模型和关系端点；改类型仍是"不在本版"（§1）。用法与组合见 `docs/actions.md`。
 
@@ -878,7 +894,7 @@ Albert 2026-11-25 放行动作机制阶段 A，本工具随之加入：新增为
 
 **对 diff 的影响**：`model_diff` 报该元素 `modified`，`changedPredicates` 只含值有变化的谓词。
 
-### 5.13 `model_list_actions`（动作目录，规范外）
+### 5.13 `model_list_actions`（动作目录，规范内新增，§8.3 已列）
 
 出处：Albert 2026-11-25 确认动作机制走「薄封装」方向，2026-11-26 放行阶段 C 时改选：动作定义建进元模型（新模块 `modules/ext-actions/`，参照 Palantir Foundry 的 Action type，只建定义、不建执行记录），目录从 RDF 读。本节与 §5.14 随之加入。字段名、错误码名、词汇细节是实现时的取舍，Albert 没有逐条定过。用法见 `docs/actions.md`「动作目录」一节。
 
@@ -920,7 +936,7 @@ Albert 2026-11-25 放行动作机制阶段 A，本工具随之加入：新增为
 
 **错误**：`INVALID_ARGUMENT`（多传了参数）、`PARSE_FAILED`（`catalog.ttl` 不能解析），以及定位工作区的 `NOT_A_GIT_REPO`、`PATH_OUTSIDE_ROOT`。
 
-### 5.14 `model_apply_action`（执行一个动作，规范外）
+### 5.14 `model_apply_action`（执行一个动作，规范内新增，§8.3 已列）
 
 出处同 §5.13。
 
@@ -1031,7 +1047,7 @@ C4 范围：每个内部软件系统（`c4:SoftwareSystem`，不含外部系统�
 |---|---|---|
 | `limit` | 整数 1–200，缺省 50 | 单页条数上限 |
 | `cursor` | 字符串 | 上一页返回的 `nextCursor`，原样传回；续页时其他参数应与第一页相同 |
-| `tools` | 字符串数组，取值限于七个被审计的工具名 | 按 `measured.tool` 过滤 |
+| `tools` | 字符串数组，取值限于 §3.6 审计集合里的工具名 | 按 `measured.tool` 过滤 |
 | `outcome` | `"ok"`、`"rejected"`（结果不是 `ok` 的都算）、§7.2 的某个错误码或 `"UNKNOWN_TOOL"` | 按 `measured.outcome` 过滤 |
 | `model` | 字符串 | 按 `measured.request.model` 精确匹配 |
 | `actionId` | 字符串 | 按 `measured.request.actionId` 精确匹配 |

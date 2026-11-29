@@ -133,10 +133,13 @@ aisep.py impact <element IRI or prefixed name> [--mode depends|ripple] [--depth 
                                      -> runs L0+L1+L2 first; any Violation -> refuses (exit 1, "fix the violations or pass
                                         --allow-invalid"); with --allow-invalid prints the result plus a warning banner (G9)
 aisep.py diagram (--view IRI | --viewpoint NAME (--model SLUG | --of SCOPE [--model SLUG]) | --uml ClassDiagram --model SLUG |
-                  --uml list | --process IRI | --list-processes | --ddd list --model SLUG) [-o OUT] [model files...]
+                  --process IRI) [-o OUT] [model files...]
                                      -> ArchiMate, C4, UML or DDD view as SVG, or one BPMN process as BPMN 2.0 XML; read-only,
                                         not part of gate; options in full: the docstring of `tools/aisep.py`; layout by elkjs
                                         (Node and `npm ci --prefix tools/elk --ignore-scripts`)
+aisep.py diagram (--uml list [--model SLUG] | --list-processes | --ddd list --model SLUG) [model files...]
+                                     -> lists what can be drawn, draws nothing, so no -o (--list-processes and --ddd list
+                                        refuse it, --uml list ignores it)
 aisep.py adm [<phase> --model <slug> [--check FILE.rq]... [--deliverable] [--out FILE]]
                                      -> ADM wizard (`docs/specs/adm-wizard.md`): per phase, what the model already has and the
                                         gaps; gaps do not fail
