@@ -71,3 +71,7 @@
   | 查询面 | 位置 | 读哪一区 | 说明 |
   |---|---|---|---|
   | `model_list_views`、`model_render_view` | `views.py` | 领域区 | 只读 `ctx` 的领域区（`ctx.store` 及其上的 `rows`、`is_a`、`label` 等，出图代码同样如此），不读 `ctx.tool_store` |
+- **补记（2026-11-29，`aisep:toolingLoads` 只能列本模块目录）**：#203 合入后，`aisep:toolingLoads` 只能列声明它的模块自己目录（`modules/<本模块>/`）下的文件；按解析符号链接后的真实路径判断，越界（别的模块、`vendor/`、`../`、同名前缀的兄弟目录如 `modules/foobar/`）→ 发现模块时报 `PARSE_FAILED`，`details.file` 是该文件的仓库相对路径（实现见 `aisep/core.py` 的 `Module.tool_path`；规范已写进 `docs/metamodel-spec.md` §5、`docs/module-contract.md` 清单段与 `docs/mcp-interface.md` §5.4）。上文原文不改，读第 1 款时连同本条。
+  - 出处：PR #203（G3 小后续）。它让工具区文件不再能把别的模块拉进本模块那一轮 L3 的依赖闭包（`dependencies()` 照旧遍历 `toolingLoads`，但列出的文件都在本模块目录内）。
+  - 与第 1 款的关系：本条收紧的是清单里 `aisep:toolingLoads` 的合法写法（能列哪些路径），不是按路径推断归区。一个文件属于工具区仍只由清单声明决定；本模块目录下没被 `aisep:toolingLoads` 列出的文件不会因为路径而进工具区。第 1 款「不在代码里写死路径，也不按命名空间或内容推断」不受影响。
+  - 新铸 IRI：0（#203 只加了路径检查，没有新增清单属性或术语）。
