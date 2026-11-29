@@ -383,7 +383,7 @@ def cmd_diagram(args):
                 sel = diagram_c4.select(ctx, vps[0], None, view=view)
             except ValueError as e:
                 print(f"[Violation] diagram: {e}"); return 1
-            return _write_c4(sel, model, name, opts)
+            return _write_c4(sel, model, name, opts, _view_layout(view))
         if vps and vps[0].startswith(diagram_uml.UMLVP):
             kind = vps[0][len(diagram_uml.UMLVP):]
             if kind not in diagram_uml.DIAGRAMS:
@@ -429,6 +429,8 @@ def cmd_diagram(args):
                                                               viewpoint=opts.get("--viewpoint"))
     except ValueError as e:
         print(f"[Violation] {e}"); return 1
+    stored, notes = _view_layout(view) if "--view" in opts else (None, [])
+    warnings = warnings + notes
     for w in warnings:
         print(f"[Warning] diagram {w}")
     if not elements:
@@ -436,10 +438,13 @@ def cmd_diagram(args):
     slug = model.rstrip("/").rsplit("/", 1)[-1]
     out = opts.get("-o") or os.path.join(ROOT, "build", "views", slug, name + ".svg")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    meta = {}
     try:
-        svg = diagram.render(title, sub, elements, rels)
+        svg = diagram.render(title, sub, elements, rels, stored, meta)
     except (RuntimeError, diagram.TextNotXml) as e:  # no layout, or model text XML cannot carry
         print(f"[Violation] diagram: {e}"); return 1
+    for rule, _, msg in meta["warnings"]:
+        print(f"[Warning] diagram [{rule}] {msg}")
     with open(out, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(svg)
     print(f"SUMMARY diagram model={slug} view={name} elements={len(elements)} relationships={len(rels)} "
@@ -497,9 +502,25 @@ def _diagram_bpmn(args):
     return 0
 
 
-def _write_c4(sel, model, name, opts):
+def _view_layout(view):
+    """(stored nodes or None, warnings) of a declared view's layout file in this checkout's workspace (the file set of
+    gate and the MCP server: tracked + untracked-not-ignored, lstat'd, a symlink never followed). None outside a Git
+    checkout and for a view whose IRI has no layout path (not view-<lowercase stem>)."""
+    rc, top, _ = gitio.git(ROOT, "rev-parse", "--show-toplevel")
+    if rc != 0 or os.path.realpath(top.strip()) != os.path.realpath(ROOT):
+        return None, []
+    try:
+        _, nodes, notes = layout.load(gitio.layout_files(ROOT), view)
+    except ValueError:
+        return None, []
+    return nodes, notes
+
+
+def _write_c4(sel, model, name, opts, lay=(None, [])):
     from aisep import diagram, diagram_c4
     title, sub, boxes, edges, warnings = sel[:5]
+    stored, notes = lay
+    warnings = warnings + notes
     for w in warnings:
         print(f"[Warning] diagram {w}")
     n = sum(1 for b in boxes.values() if not b["compound"])
@@ -508,10 +529,13 @@ def _write_c4(sel, model, name, opts):
     slug = model.rstrip("/").rsplit("/", 1)[-1]
     out = opts.get("-o") or os.path.join(ROOT, "build", "views", slug, name + ".svg")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    meta = {}
     try:
-        svg = diagram_c4.render(title, sub, boxes, edges)
+        svg = diagram_c4.render(title, sub, boxes, edges, stored, meta)
     except (RuntimeError, diagram.TextNotXml) as e:  # no layout, or model text XML cannot carry
         print(f"[Violation] diagram: {e}"); return 1
+    for rule, _, msg in meta["warnings"]:
+        print(f"[Warning] diagram [{rule}] {msg}")
     with open(out, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(svg)
     print(f"SUMMARY diagram model={slug} view={name} elements={n} relationships={len(edges)} "

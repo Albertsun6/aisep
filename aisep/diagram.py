@@ -1,4 +1,4 @@
-"""ArchiMate 4 views → SVG, generated from the model (no coordinates are stored anywhere).
+"""ArchiMate 4 views → SVG, generated from the model and, for a declared view, its optional layout file.
 
 A view is either
   * declared: an `arch:Diagram` member of the model (`{model}view-{slug}`, spec §3); its elements and relationships are
@@ -8,11 +8,16 @@ A view is either
 
 Layout is ELK layered (elkjs, pinned in tools/elk/package-lock.json, run with Node) with fixed options and seed;
 each ArchiMate domain band is an ELK partition, so bands stack top to bottom. Shapes, icons and colours follow the `amnode` renderer
-of the AISEP architecture document. The output is a pure function of the model: same model, same bytes.
+of the AISEP architecture document. The output is a pure function of (the model, the optional layout file of a
+declared view, ADR-032 point 6): same input, same bytes. With a layout (aisep/layout.py compose), stored boxes keep
+their x, y and grow to the label's size, members without one are placed clear of the stored ones in their layer, and
+relationships are drawn as orthogonal polylines between the final boxes (not obstacle-avoiding); without one the
+drawing is ELK's, unchanged.
 """
 import json, os, re, subprocess
 from html import escape
 
+from aisep import layout as lay
 from aisep.core import ARCH, NS
 
 AM4 = NS["am4"]
@@ -357,12 +362,25 @@ def _icon(name, ox, oy):
     return out
 
 
-def render(title, sub, elements, rels):
+def render(title, sub, elements, rels, stored=None, meta=None):
+    """The SVG of a view. stored: the "nodes" of the view's layout file, or None (no layout: ELK's drawing, unchanged).
+    meta: a dict that, when given, gets "origin" (where graph / layout coordinates (0, 0) are in the SVG: a hit box
+    minus origin is the stored x, y) and "warnings" (the layout's [(rule, focus, message)], empty without one)."""
     check_xml_text(title, sub, elements, rels)
     by = {e["iri"]: e for e in elements}
     lines = {e["iri"]: wrap(e["label"], NODE_W - 48, 12) for e in elements}
     box, route, gw, gh = layout(elements, rels, lines) if elements else ({}, {}, 0, 0)
     top = MARGIN + 46 + BAND_PAD  # graph origin
+    order, notes, origin = sorted(box), [], (MARGIN, top)
+    if stored is not None:
+        c = lay.compose("archimate", box, stored, [(r["iri"], r["source"], r["target"]) for r in rels],
+                        band={e["iri"]: e["band"] for e in elements}, bands=[k for k, _, _ in BANDS],
+                        reserve=(LABEL_W + BAND_PAD, 0))
+        box, order, notes = c["boxes"], c["order"], c["warnings"]
+        route = {r["iri"]: lay.route(box[r["source"]], box[r["target"]]) for r in rels}
+        gw = max((x + w for x, _, w, _ in box.values()), default=0) + BAND_PAD
+        gh = max((y_ + h for _, y_, _, h in box.values()), default=0)
+        origin = (MARGIN + c["shift"][0], top + c["shift"][1])
     width = max(MARGIN * 2 + gw, 560)
     # bands: vertical extent of each band's nodes (ELK partitions do not interleave)
     bands = []
@@ -395,7 +413,7 @@ def render(title, sub, elements, rels):
         out.append(f'<path data-kind="relationship" data-iri="{escape(r["iri"])}" data-type="am4:{escape(r["type"])}" '
                    f'data-source="{escape(r["source"])}" data-target="{escape(r["target"])}" '
                    f'd="{d}" class="{cls}"{mk}><title>{escape(tip)}</title></path>')
-    for n in sorted(box):
+    for n in order:
         e = by[n]
         x, y0, w, h = MARGIN + box[n][0], top + box[n][1], box[n][2], box[n][3]
         shape, icon = SHAPES.get(e["type"], ("rect", None))
@@ -424,4 +442,6 @@ def render(title, sub, elements, rels):
         out.append(f'<path d="M{f(lx + 2)},{f(yy)} L{f(lx + 32)},{f(yy)}" class="{cls}"{mk}/>')
         out.append(f'<text class="lg-t" x="{f(lx + 40)}" y="{f(yy + 4)}">{escape(ZH.get(t, t))}</text>')
     out.append("</svg>")
+    if meta is not None:
+        meta.update(origin=origin, warnings=notes)
     return "\n".join(out) + "\n"

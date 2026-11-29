@@ -3,11 +3,14 @@
 They only pick what to draw and call the renderers of `tools/aisep.py diagram` (aisep/diagram.py for ArchiMate 4,
 aisep/diagram_c4.py for C4, aisep/diagram_uml.py for UML class diagrams, aisep/diagram_ddd.py for DDD, aisep/diagram_bpmn.py
 for BPMN processes); selection, layout and output are theirs, unchanged. BPMN comes back as BPMN 2.0 XML (format
-"bpmn-xml", for a BPMN viewer such as bpmn-js), everything else as SVG (format "svg"). No view is written (§1)."""
+"bpmn-xml", for a BPMN viewer such as bpmn-js), everything else as SVG (format "svg"). Nothing is written. A declared
+ArchiMate or C4 view is drawn with its layout file `models/<slug>/views/<stem>.layout.json` when there is one (ADR-032
+point 6), read from the same workspace or commit as the model, its mode taken from lstat or the git tree (a symlink is
+never followed); the result says which file and its sha256 (`layout`) and where graph coordinates start (`origin`)."""
 import re
 from xml.etree import ElementTree
 
-from aisep import core, diagram, diagram_bpmn, diagram_c4, diagram_ddd, diagram_uml, tools
+from aisep import core, diagram, diagram_bpmn, diagram_c4, diagram_ddd, diagram_uml, gitio, layout, tools
 from aisep.errors import AisepError
 
 PLAIN = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")  # spliced into SPARQL text by the renderers: plain names only
@@ -241,11 +244,30 @@ def _result(notation, title, n, r, warnings, source, svg=None, bpmn=None):
             "warnings": warnings + ([] if n else ["视图里没有元素"]), "source": source}
 
 
-def _c4_result(field, sel, source):
+def _drawn(out, meta, lay):
+    """The fields of an ArchiMate / C4 SVG result: origin, and layout for a declared view (lay = (info, nodes,
+    warnings) from layout.load, or None)."""
+    out["origin"] = {"x": meta["origin"][0], "y": meta["origin"][1]}
+    if lay is not None:
+        out["layout"] = lay[0]
+        out["warnings"] = out["warnings"] + lay[2] + [f"[{rule}] {msg}" for rule, _, msg in meta["warnings"]]
+    return out
+
+
+def _layout_of(source, view):
+    """(info, nodes, warnings) of a declared view's layout file, or None when its IRI has no layout path (Q5)."""
+    try:
+        return layout.load(gitio.layout_files(source["repo"], source["commit"]), view)
+    except ValueError:
+        return None
+
+
+def _c4_result(field, sel, source, lay=None):
     title, sub, boxes, edges, warnings = sel[:5]
     n, r = _counts_c4(sel)
-    svg = _render(field, diagram_c4.render, title, sub, boxes, edges)
-    return _result("c4", title, n, r, warnings, source, svg=svg)
+    meta = {}
+    svg = _render(field, diagram_c4.render, title, sub, boxes, edges, lay and lay[1], meta)
+    return _drawn(_result("c4", title, n, r, warnings, source, svg=svg), meta, lay)
 
 
 def _uml_kind(view, vp):
@@ -263,7 +285,7 @@ def model_render_view(cfg, view=None, viewpoint=None, model=None, c4viewpoint=No
              "umldiagram" if umldiagram is not None else "dddviewpoint" if dddviewpoint is not None else "process")
     with tools.loaded(cfg, repo, ref, model) as (ctx, source):
         _parse_ok(ctx)
-        c4sel = uml = ddd = bpmn = None
+        c4sel = uml = ddd = bpmn = lay = None
         try:  # selection only; rendering (and its failures) is outside, in _render
             if c4viewpoint is not None:
                 if c4viewpoint == "C4Deployment":
@@ -281,10 +303,12 @@ def model_render_view(cfg, view=None, viewpoint=None, model=None, c4viewpoint=No
                 vps = sorted(x for (x,) in ctx.rows(f"SELECT ?x WHERE {{ <{v}> arch:viewConformsToViewpoint ?x }}"))
                 if vps and vps[0].startswith(diagram_c4.C4VP):
                     c4sel = diagram_c4.select(ctx, vps[0], None, view=v)
+                    lay = _layout_of(source, v)
                 elif vps and vps[0].startswith(diagram_uml.UMLVP):
                     uml = diagram_uml.select(ctx, m, view=v, diagram=_uml_kind(v, vps[0]))
                 else:
                     title, sub, elements, rels, warnings = diagram.select(ctx, m, view=v)
+                    lay = _layout_of(source, v)
             elif umldiagram is not None:
                 uml = diagram_uml.select(ctx, f"{core.MODEL_BASE}{core.model_slug(model)}/", diagram=umldiagram)
             elif dddviewpoint is not None:
@@ -309,7 +333,7 @@ def model_render_view(cfg, view=None, viewpoint=None, model=None, c4viewpoint=No
         except ValueError as e:  # the selection's own refusals (wrong kind of scope, unknown environment, …)
             raise AisepError("INVALID_ARGUMENT", f"无法出图：{e}", details={"rejectedFields": [field]}) from None
         if c4sel is not None:
-            return _c4_result(field, c4sel, source)
+            return _c4_result(field, c4sel, source, lay)
         if uml is not None:
             title, sub, nodes, packages, edges, warnings = uml
             svg = _render(field, diagram_uml.render, title, sub, nodes, packages, edges)
@@ -323,5 +347,6 @@ def model_render_view(cfg, view=None, viewpoint=None, model=None, c4viewpoint=No
             xml = _render(field, diagram_bpmn.render, sel)
             return _result("bpmn", sel["label"] or diagram.local(sel["process"]), len(sel["nodes"]), len(sel["flows"]),
                            warnings, source, bpmn=xml)
-        svg = _render(field, diagram.render, title, sub, elements, rels)
-        return _result("archimate", title, len(elements), len(rels), warnings, source, svg=svg)
+        meta = {}
+        svg = _render(field, diagram.render, title, sub, elements, rels, lay and lay[1], meta)
+        return _drawn(_result("archimate", title, len(elements), len(rels), warnings, source, svg=svg), meta, lay)
