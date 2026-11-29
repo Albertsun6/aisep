@@ -82,7 +82,7 @@ warning 文案一律中文。
 
 ## 可证伪验收
 
-`tests/acceptance/test_diagram_uml.py` 由 `aisep.py test` 运行，每条断言打印 CONFIRMED / REFUTED 与证据。期望集合一律由独立的 SPARQL（经 `aisep.py query`）算出，不取自 `aisep/diagram_uml.py`。输入：P = `models/procurement`；C0 = `modules/uml/tests/valid/order-class-diagram.ttl`；C1 = 测试时在临时目录由 C0 追加生成（包、特性、DataType / Enumeration / PrimitiveType、其余各类关系、自关联、自泛化、不支持的 InformationFlow、关联上的 `uml:lower`），不入库。
+`tests/acceptance/test_diagram_uml.py` 由 `aisep.py test` 运行，每条断言打印 CONFIRMED / REFUTED 与证据。期望集合一律由独立的 SPARQL（经 `aisep.py query`）算出，不取自 `aisep/diagram_uml.py`。输入：P = `models/procurement` 的冻结副本（`aisep-mcp/tests/data/procurement-frozen/`，说明见 `aisep-mcp/tests/data/README.md`）；C0 = `modules/uml/tests/valid/order-class-diagram.ttl`；C1 = 测试时在临时目录由 C0 追加生成（包、特性、DataType / Enumeration / PrimitiveType、其余各类关系、自关联、自泛化、不支持的 InformationFlow、关联上的 `uml:lower`），不入库。
 
 1. **能出图**：P 恰好 1 个类元、0 条关系、0 条 warning；C0 恰好 4 个节点、3 条关系；不支持的图种（`--uml` 与 `--view` 两条入口）退出码 1。
 2. **确定性**：同一模型生成两次字节相同。
