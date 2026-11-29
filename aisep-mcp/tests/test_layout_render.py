@@ -406,7 +406,7 @@ def test_random_c4_layouts_keep_the_placement_guarantees(seed):
               for n in leaves if rnd.random() < .5}
     r = layout.compose("c4", auto, stored, [], parent=parent, containers=set(cs), container_min={})
     b, (sx, sy) = r["boxes"], r["shift"]
-    assert set(b) == set(leaves) and sx == int(sx) and sy == int(sy)
+    assert set(b) == set(leaves) and type(sx) is int and type(sy) is int  # origin is whole units
     for n, s in stored.items():
         assert b[n] == (s["x"] + sx, s["y"] + sy, max(s["w"], auto[n][2]), max(s["h"], auto[n][3]))
 
