@@ -564,8 +564,8 @@ class Ctx:
         record -> [messages]. aisep-core ApprovalRecordShape (SPARQL: one decision, one xsd:dateTime-typed time, one
         gate, one evidence = 40-hex commit id or sha256:<64 hex>, approves/approvedBy present; v0.4: at most one
         aisep:activity, an aisep:AgentActivity, and a 40-hex evidence equals its aisep:headCommit — EG25/EG26) plus the
-        checks ext-governance L3 states as EG11/EG13/EG15: the gate is one of the aisep:Gates declared in a MODULE file (G2), every approvedBy is an
-        arch:Stakeholder instance and not an aisep:AIAgent (Q4=C), and the time's lexical form parses (parse_xsd_datetime)."""
+        checks ext-governance L3 states as EG11/EG13/EG14/EG15: the gate is one of the aisep:Gates declared in a MODULE file (G2), every approvedBy is an
+        arch:Stakeholder instance and not an aisep:AIAgent (Q4=C), no approves is a blank node, and the time's lexical form parses (parse_xsd_datetime)."""
         if getattr(self, "_approval_problems", None) is not None:
             return self._approval_problems
         bad = {}
@@ -594,6 +594,10 @@ class Ctx:
                     self._problem(
                         bad, q.subject.value, f"AISEP: prov:generatedAtTime {self.lexical(q.object)} is not a well-formed xsd:dateTime "
                         "(YYYY-MM-DDThh:mm:ss[.s][Z|±hh:mm], a real calendar instant, hour < 24) (EG15, spec §6.6).", q.object)
+        # a blank node cannot be approved (EG14) and has no approvalState triple to derive: only an IRI can be its subject
+        for rec, x in self.rows(f"""SELECT DISTINCT ?rec ?x WHERE {{ GRAPH ?g {{ ?rec aisep:approves ?x }} {self.src_graph_filter()}
+                ?rec a/rdfs:subClassOf* aisep:ApprovalRecord FILTER(isBlank(?x)) }}""", raw=True):
+            self._problem(bad, rec.value, f"AISEP: aisep:approves {self.display(x)} is not an IRI (EG14, spec §6.6).", x)
         # 第四轮 R4-5 (ADR-016): an existing approves target must be an element (not a record, an activity or a
         # Stakeholder; relationships and views are not elements), an arch:Model or an ADR. A target that is not a
         # subject of any source is judged as before (the merge-time check reports it against the evidence snapshot).
@@ -1185,7 +1189,7 @@ def l4(ctx):
                                 ?v2 a/rdfs:subClassOf* aisep:Verification ; arch:target ?ac } }"""):
         ctx.add("Warning", "L4", f"{short(x)} ({ctx.label(x)}): trace gap — Must requirement/acceptance criterion has no "
                 "verifying test case (aisep:Verification), directly or via an aggregated acceptance criterion")
-    # spec §6.2 (D4): a node of a non-hub notation (BPMN, UML) that is verified or implemented must reach the hub
+    # spec §6.2 (D4): a node of a non-hub notation (BPMN, UML, C4) that is verified or implemented must reach the hub
     # (a module with inheritsHubRules=true) through arch:Refines
     refines = {}
     for s, t in ctx.rows("SELECT ?s ?t WHERE { ?r a/rdfs:subClassOf* arch:Refines ; arch:source ?s ; arch:target ?t }"):

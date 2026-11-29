@@ -88,6 +88,7 @@ CASES = {  # name: (turtle, text that some L1-L2 finding of the case must contai
                "prov:generatedAtTime [] .", "aisep:gate models/"),
     "record-approver": (":rec a aisep:ApprovalRecord ; aisep:approvedBy [] .", "aisep:approvedBy models/"),
     "record-time": (":rec a aisep:ApprovalRecord ; prov:generatedAtTime [] .", "prov:generatedAtTime models/"),
+    "record-approves": (":rec a aisep:ApprovalRecord ; aisep:approves [ skos:note \"x\" ] .", "aisep:approves models/"),
     "activity-agent": (":act a aisep:AgentActivity ; prov:wasAssociatedWith [] .", "prov:wasAssociatedWith models/"),
     "activity-time": (":act a aisep:AgentActivity ; prov:startedAtTime [] .", "prov:startedAtTime models/"),
 }
@@ -176,7 +177,7 @@ REC, ACT = ":rec a aisep:ApprovalRecord", ":act a aisep:AgentActivity"
 
 
 @pytest.mark.parametrize("head,pred", [
-    (REC, "aisep:gate"), (REC, "aisep:approvedBy"), (REC, "prov:generatedAtTime"),
+    (REC, "aisep:gate"), (REC, "aisep:approvedBy"), (REC, "aisep:approves"), (REC, "prov:generatedAtTime"),
     (ACT, "prov:wasAssociatedWith"), (ACT, "prov:startedAtTime"), (ACT, "prov:endedAtTime"),
 ])
 def test_identical_blank_values_of_one_record_or_activity_are_counted_one_by_one(repo, head, pred):
@@ -189,6 +190,9 @@ def test_identical_blank_values_of_one_record_or_activity_are_counted_one_by_one
     for a, b in zip(ctxs, ctxs[1:]):
         assert len(own(f["message"] for f in writer.judge(a, b)[1])) == 1  # one more is new
         assert writer.judge(b, a)[1] == []                                # one fewer is not
+    if head == REC:  # the build warning about the ignored record joins all its messages, identical ones included
+        warned = [[t for s, l, t in ctx.problems if l == "build" and "approval record ignored" in t] for ctx in ctxs]
+        assert [[t.count(f"AISEP: {pred} models/") for t in ws_] for ws_ in warned] == [[1], [2], [3]]
 
 
 @pytest.mark.parametrize("value", ["_:same", '"bad"'])

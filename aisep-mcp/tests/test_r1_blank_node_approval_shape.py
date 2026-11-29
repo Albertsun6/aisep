@@ -92,6 +92,16 @@ def test_activity_with_blank_node_object_is_not_approval_commit(t, bnode):
     assert shape(t, c) is not None, f"活动的宾语里有空白节点 {bnode}，不应判为批准提交"
 
 
+@pytest.mark.parametrize("gate", ["GateArchitecture", "GateRelease"])
+def test_record_approving_a_blank_node_fails_the_merge_check_without_crashing(t, gate):
+    """其余字段都合法的记录多写一个 aisep:approves []：以前合并检查抛 ValueError，现在报不通过，且不认这条批准。"""
+    h = feature(t)
+    local = f"approval-20261120110000-x-{h[:7]}"
+    c, _, iri = t.approve(gate, ["newThing"], evidence=h, local=local, extra_ttl=f"\n:{local} aisep:approves [] .\n")
+    gates = [p["message"] for p in problems(t, c) if p["reason"] == "merge-result-gate-failed"]
+    assert len(gates) == 1 and "EG14" in gates[0], gates
+
+
 # ------------------------------------------------------------------ 正例：无空白节点的批准提交
 
 
