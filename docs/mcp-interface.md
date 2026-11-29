@@ -1511,8 +1511,8 @@ export interface SetLayoutResult {
 	unchanged: boolean; dropped: Iri[]; warnings: string[]; // "[<规则>] <说明>"
 }
 
-/** 写模型的 5 个工具（model_add_element、model_add_relationship、model_remove、
- *  model_set_labels、model_set_attributes）不进工作台（一期），所以这里没有对应方法。 */
+/** 写语义模型的 model_* 写工具（含动作与视图语义写）都不列在 workbench 画像（一期），
+ *  所以这里没有对应方法。 */
 export interface AisepModelClient {
 	query(sparql: string, target?: Target & { limit?: number }): Promise<QueryResult>;
 	gate(target?: Target & { model?: string }): Promise<GateResult>;
