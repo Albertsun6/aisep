@@ -39,9 +39,10 @@ def layout_bytes(view, nodes):
 
 
 # the auto layout of quote-approval-app-usage, in graph coordinates (SVG hit minus origin (20, 84)), rounded
-USAGE_AUTO = {P + "reqTwoLevelApproval": (82, 0, 168, 54), P + "quotation": (181, 100, 168, 54),
-              P + "procurementManager": (280, 200, 168, 54), P + "quoteManagementService": (476, 200, 168, 54),
-              P + "quoteApproval": (198, 300, 168, 54), P + "procurementSystem": (504, 400, 168, 54)}
+USAGE_AUTO = {P + "reqTwoLevelApproval": (377, 0, 168, 54), P + "quotation": (180, 100, 168, 54),
+              P + "procurementManager": (279, 200, 168, 54), P + "quoteApprovalAppRole": (82, 200, 168, 54),
+              P + "quoteManagementService": (476, 200, 168, 54), P + "quoteApproval": (279, 300, 168, 54),
+              P + "procurementSystem": (82, 400, 168, 54)}
 
 
 def layout_findings(g):

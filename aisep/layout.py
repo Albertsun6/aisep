@@ -20,8 +20,9 @@ FORMAT = "aisep-layout/1"
 SUFFIX = ".layout.json"
 MAX_COORD, MAX_SIZE, MAX_NODES, MAX_IRI = 20000, 4000, 2000, 512
 # Thresholds of §4.2 steps 7 and 9, calibrated in S0 on the two procurement views (each auto layout is at least 3x
-# away from every threshold; the numbers are in the PR of P3 S0+S1).
-MIN_EDGE_VISIBLE = 16   # graph units of a relationship's polyline no leaf box covers
+# away from every threshold; the numbers are in the PR of P3 S0+S1). MIN_EDGE_VISIBLE is 15, not the design's initial
+# 16: the shortest auto edge is a straight line between two ArchiMate layers, ELK's layer spacing of 46 units.
+MIN_EDGE_VISIBLE = 15   # graph units of a relationship's polyline no leaf box covers
 OCCLUDED_RATIO = 0.5    # intersection / smaller box area
 SPARSE_GAP = 1200       # rectangle distance from a leaf to its nearest other leaf
 SPARSE_RATIO = 40       # bounding-box area / sum of leaf areas
