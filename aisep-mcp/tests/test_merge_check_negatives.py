@@ -718,7 +718,9 @@ def test_T39_release_branch_is_approval_only_and_clean(t):
 
 def test_T39_forged_release_commit_passes_ci_not_a_security_guarantee(t):
     """U4②: a hand-written, correctly shaped GateRelease commit (borrowing an existing Stakeholder) is classified
-    approval-only and passes. The criterion checks shape, not provenance; the human PR approval is the guard."""
+    approval-only and passes. The criterion checks shape, not provenance, and no one approves the PR by hand (ADR-021);
+    provenance rests on process: AI must not add approval records (AGENTS.md), and the approver is reminded of new
+    records after the fact (issue #218)."""
     r = t.rev(MAIN)
     name = release_branch(t, r)
     a, _, _ = t.approve("GateRelease", ["quoteApproval"], evidence=r, local="approval-20261120110000-release-handwritten")
