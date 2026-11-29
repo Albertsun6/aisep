@@ -1,5 +1,5 @@
-"""model_impact follows arch:DependsOn (core 0.7.0), arch:HasPart, the C4 relationships, the UML relationships and
-ad:IncludesConcept (spec §9; directions are data in modules/aisep-core/impact.ttl, modules/c4/impact.ttl,
+"""model_impact follows arch:DependsOn (core 0.7.0), arch:HasPart, the C4 relationships, the UML relationships and the
+declared ad: relationships (spec §9; directions are data in modules/aisep-core/impact.ttl, modules/c4/impact.ttl,
 modules/uml/impact.ttl and modules/ext-governance/impact.ttl).
 
 Model: modules/c4/tests/valid/dual-model-ok.ttl (a valid C4 + am4 dual model, with one arch:HasPart) plus one
@@ -56,6 +56,15 @@ DECISION = """@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
 @prefix :     <https://aisep.example/model/t/> .
 :optLedger a ad:Option ; arch:inModel :t ; skos:prefLabel "沿用总账"@zh .
 :inc-optLedger-ledger a ad:IncludesConcept ; arch:inModel :t ; arch:source :optLedger ; arch:target :ledger .
+:adrLedger a ad:Decision ; arch:inModel :t ; skos:prefLabel "总账选型"@zh ; ad:decisionState ad:Accepted .
+:optOwnLedger a ad:Option ; arch:inModel :t ; skos:prefLabel "自建总账"@zh .
+:forceCost a ad:Force ; arch:inModel :t ; skos:prefLabel "成本"@zh .
+:forceControl a ad:Force ; arch:inModel :t ; skos:prefLabel "自主可控"@zh .
+:sel-adrLedger-optLedger a ad:HasSelectedOption ; arch:inModel :t ; arch:source :adrLedger ; arch:target :optLedger .
+:alt-adrLedger-optOwnLedger a ad:HasAlternative ; arch:inModel :t ; arch:source :adrLedger ; arch:target :optOwnLedger .
+:addr-optLedger-forceCost a ad:AddressesForce ; arch:inModel :t ; arch:source :optLedger ; arch:target :forceCost .
+:addr-optOwnLedger-forceControl a ad:AddressesForce ; arch:inModel :t ; arch:source :optOwnLedger ; arch:target :forceControl .
+:relc-adrLedger-billing a ad:RelatedConcept ; arch:inModel :t ; arch:source :adrLedger ; arch:target :billing .
 """
 
 
@@ -177,6 +186,28 @@ def test_decision_includes_concept_backward(repo):
     assert traversed(hits(repo, "optLedger", "ripple"), "ledger", 1, "IncludesConcept")
 
 
+def test_decision_options_and_forces_backward(repo):
+    _model(repo)
+    for force, opt, via in (("forceCost", "optLedger", "HasSelectedOption"), ("forceControl", "optOwnLedger", "HasAlternative")):
+        h = hits(repo, force)                                                # a changed Force reaches the Decision
+        assert traversed(h, opt, 1, "AddressesForce") and traversed(h, "adrLedger", 2, via)
+        assert force not in hits(repo, opt) and opt not in hits(repo, "adrLedger")
+        assert traversed(hits(repo, opt), "adrLedger", 1, via)
+        rip = hits(repo, "adrLedger", "ripple")
+        assert traversed(rip, opt, 1, via) and traversed(rip, force, 2, "AddressesForce")
+
+
+def test_decision_relatedconcept_none(repo):
+    """RelatedConcept is listed at hop 1 as related from either end and carries nothing further, in both modes: ripple from
+    billing (billing -DependsOn-> ledger <- optLedger <- adrLedger) reaches the Decision only the long way round."""
+    _model(repo)
+    adr, bill = hits(repo, "adrLedger"), hits(repo, "billing")
+    assert adr["billing"] == (1, True, "RelatedConcept") and bill["adrLedger"] == (1, True, "RelatedConcept")
+    assert set(adr) == {"billing"} and "optLedger" not in bill
+    assert traversed(hits(repo, "billing", "ripple"), "adrLedger", 3, "HasSelectedOption")
+    assert traversed(hits(repo, "adrLedger", "ripple"), "billing", 3, "DependsOn")
+
+
 def test_declared_direction_agrees_with_core_dependency_property():
     """A qualified class whose unqualified form is a subproperty of arch:dependsOn (source depends on target) must not
     be declared Forward, nor one under arch:dependencyOf (target depends on source) Backward: e.g. am4:Serving
@@ -203,4 +234,7 @@ def test_declared_direction_agrees_with_core_dependency_property():
     assert uml == {"Association": "None", "Aggregation": "Backward", "Composition": "Both", "Include": "Backward",
                    "Extend": "Backward", "InformationFlow": "Forward", "ControlFlow": "Forward", "ObjectFlow": "Forward",
                    "PackageImport": "Backward", "PackageMerge": "Backward"}, uml
-    assert (ctx.nearest("https://meta.linked.archi/arch-decision#IncludesConcept", dep) or "").endswith("Backward")
+    ad = {c: (dep.get("https://meta.linked.archi/arch-decision#" + c) or "").replace(core.AISEP, "")
+          for c in ("IncludesConcept", "HasSelectedOption", "HasAlternative", "AddressesForce", "RelatedConcept")}
+    assert ad == {"IncludesConcept": "Backward", "HasSelectedOption": "Backward", "HasAlternative": "Backward",
+                  "AddressesForce": "Backward", "RelatedConcept": "None"}, ad  # RelatedConcept: None, not undeclared

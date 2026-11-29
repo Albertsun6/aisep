@@ -11,7 +11,7 @@ $PY tools/aisep.py diagram --viewpoint AggregateDiagram --of procurement:quotati
                                                                            # -> build/views/procurement/AggregateDiagram-quotationBC.svg
 ```
 
-`-o OUT.svg` 指定输出路径；末尾可以给模型文件，默认读 `models/**/*.ttl`。`ContextMap`、`AggregateDiagram` 只是命令行里的视图名，不对应视点 IRI。`AggregateDiagram` 的模型取自 `--of` 所在的模型；同时给了 `--model` 而 `--of` 不在该模型里时报用法错误（退出码 2），不静默忽略。
+`-o OUT.svg` 指定输出路径；末尾可以给模型文件，默认读工作区文件集合（`docs/mcp-interface.md` §3.3）。`ContextMap`、`AggregateDiagram` 只是命令行里的视图名，不对应视点 IRI。`AggregateDiagram` 的模型取自 `--of` 所在的模型；同时给了 `--model` 而 `--of` 不在该模型里时报用法错误（退出码 2），不静默忽略。
 
 `--ddd list` 只列视图、不出图，同时给 `--view`、`--viewpoint`、`--of` 或 `-o` 时报用法错误（退出码 2），不静默忽略。列表开关写成「记法名 + list」，和 UML 的 `--uml list` 同一写法；BPMN 那边是 `--list-processes`。几个出图 PR 都合并后，再统一成一个列出全部视图的写法，届时另开 PR。
 
