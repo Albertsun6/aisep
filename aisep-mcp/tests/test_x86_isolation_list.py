@@ -3,8 +3,9 @@
 要么命中的每个顶层定义都按用例名在清单里，要么登记在 EXCEPTIONS 里并写明理由。反方向（清单里的名字已不存在）由 pytest 自己报错。
 限度：只认这些词（SPARQL 写成 service ex:p {}、或字符串里用转义换行隔开的小写 service 也不认）。源码里没有它们、经 model_query 等间接断言
 隔离的新用例查不到；已知的这类用例写在 REQUIRED 里，从清单删掉会红。
-另核对这个 job 真能起作用（weakened）：命令只是 pytest 加清单、没有 continue-on-error 等键、汇总 job `pytest` 要它 success。
-限度：不核对前面几步（装依赖等）、conftest.py、pytest.ini 与用例自身的 skip，也不核对 tools/check_shards.py。"""
+另核对这个 job 真能起作用（weakened）：命令只是 pytest 加清单、没有 continue-on-error 等键、汇总 job `pytest` 要它 success（末步整步核对）。
+限度：两个 job 都不核对末步之前的步骤（装依赖等）；不核对 on:、concurrency 等工作流级的键（只查 env、defaults）、同名 job 写两遍、conftest.py、pytest.ini 与用例自身的 skip，
+也不核对 tools/check_shards.py。"""
 import ast, glob, os, re
 
 from conftest import ROOT
@@ -45,6 +46,12 @@ def dropped(yml, required):
     return sorted(r for r in required if r not in words and r.split("::")[0] not in words)
 
 
+TOTAL_HEAD = """\
+          echo "fixtures=$FIXTURES pytest-shard=$SHARDS no-network-x86=$X86"
+          ok=0; python3 tools/check_shards.py 5 manifests || ok=$?
+"""  # 汇总末步 run 的前两行：前面多一行赋值、exit、trap 或重定义 test 都能让末行白判，所以逐字固定
+
+
 def weakened(yml):
     """no-network-x86 或汇总 job 被改得挡不住失败的地方（按行文本核对，写法换样也算，要同步改这里）。"""
     def keys(code, indent):
@@ -66,12 +73,14 @@ def weakened(yml):
     needs = re.search(r"^    needs: \[(.*)\]$", total, re.M)
     if not needs or "no-network-x86" not in needs.group(1).split(", "):
         out.append("pytest 的 needs 里没有 no-network-x86")
-    if "    if: ${{ !cancelled() }}\n" not in total or set(keys(total, 4)) - {"if", "needs", "runs-on", "timeout-minutes", "steps"}:
+    if "    if: ${{ !cancelled() }}\n" not in total or keys(total, 4) != ["if", "needs", "runs-on", "timeout-minutes", "steps"]:
         out.append("pytest 的 if 或 job 级的键")
-    last = total[total.rindex("\n      - "):].lstrip("\n")
-    test = last.splitlines()[-1].strip()
-    if keys(last, 8) != ["env", "run"] or "\n          X86: ${{ needs.no-network-x86.result }}\n" not in last \
-            or not re.fullmatch(r'test "\$\w+" = \w+(?: && test "\$\w+" = \w+)*', test) or 'test "$X86" = success' not in test:
+    # 末步整步核对：env 只取 needs 结果且不重名，run 的前两行逐字固定，最后一行只是用 && 连起来的 test
+    step = re.search(r"^      - env:\n((?: {10}\w+: \$\{\{ needs\.[\w-]+\.result \}\}\n)+)        run: \|\n" + re.escape(TOTAL_HEAD)
+                     + r' {10}(test "\$\w+" = \w+(?: && test "\$\w+" = \w+)*)\Z', total, re.M)
+    names = re.findall(r"^ +(\w+):", step.group(1), re.M) if step else []
+    if not step or len(names) != len(set(names)) or "          X86: ${{ needs.no-network-x86.result }}\n" not in step.group(1) \
+            or 'test "$X86" = success' not in step.group(2).split(" && "):
         out.append("pytest 最后一步不判 no-network-x86 是否 success")
     return out
 
@@ -144,6 +153,7 @@ def test_the_guard_reports_unlisted_tests():
 
 TAIL = "test_actions.py::test_slow_guard_times_out_without_writing\n"  # 清单最后一条，也是命令的结尾
 DURATIONS = "--durations=15 \\\n            test_query_no_network.py"
+ECHO = "          echo \"fixtures="
 STEP = "      - run: |\n          test \"$(uname -m)\" = x86_64\n"
 BYPASSES = {  # 名字: (原文, 改成)
     "|| true": (TAIL, TAIL[:-1] + " || true\n"),
@@ -172,6 +182,17 @@ BYPASSES = {  # 名字: (原文, 改成)
     "汇总用 ||": ('&& test "$X86" = success', '|| test "$X86" = success'),
     "汇总后再加一条命令": ('&& test "$ok" = 0\n  # 合并检查负例', '&& test "$ok" = 0\n          true\n  # 合并检查负例'),
     "汇总取别的结果": ("needs.no-network-x86.result", "needs.fixtures.result"),
+    "汇总末步先赋值 X86": (ECHO, "          X86=success\n" + ECHO),
+    "汇总末步先 exit 0": (ECHO, "          exit 0\n" + ECHO),
+    "汇总末步先重定义 test": (ECHO, "          test() { true; }\n" + ECHO),
+    "汇总末步先 trap": (ECHO, "          trap 'exit 0' EXIT\n" + ECHO),
+    "汇总末步前两行之间插一行": ("          ok=0; python3 tools/check_shards.py 5", "          X86=success\n          ok=0; python3 tools/check_shards.py 5"),
+    "汇总末步 echo 行尾接赋值": ("no-network-x86=$X86\"\n", "no-network-x86=$X86\"; X86=success\n"),
+    "汇总末步 run 折行": ("        run: |\n" + ECHO, "        run: >\n" + ECHO),
+    "汇总末步 X86 写两遍": ("          X86: ", "          X86: ${{ needs.fixtures.result }}\n          X86: "),
+    "汇总 if 写两遍": ("    needs: [fixtures, pytest-shard, no", "    if: false\n    needs: [fixtures, pytest-shard, no"),
+    "汇总末步 BASH_ENV": ("          X86: ", "          BASH_ENV: /tmp/x\n          X86: "),
+    "汇总判 X86 带后缀": ('test "$X86" = success &&', 'test "$X86" = successful &&'),
     "汇总去掉 if": ("  pytest:\n    if: ${{ !cancelled() }}\n", "  pytest:\n"),
     "汇总 continue-on-error": ("  pytest:\n", "  pytest:\n    continue-on-error: true\n"),
     "汇总末步 continue-on-error": ("      - env:\n          FIXTURES", "      - continue-on-error: true\n        env:\n          FIXTURES"),
