@@ -19,8 +19,8 @@ from mcp.shared.exceptions import MCPError
 from mcp_types import CLIENT_INFO_META_KEY
 from mcp_types.jsonrpc import INVALID_PARAMS
 
-from aisep import actions, approval, branches, calllog, diagram_c4, diagram_ddd, diagram_uml, diff, tools, views, write_tools
-from aisep.errors import ACTION_CODES, CODES, VIEW_CODES, AisepError
+from aisep import actions, approval, branches, calllog, diagram_c4, diagram_ddd, diagram_uml, diff, layout_write, tools, views, write_tools
+from aisep.errors import ACTION_CODES, CODES, LAYOUT_CODES, VIEW_CODES, AisepError
 
 MAX_TEXT_LINES = 200
 QUERY_TIMEOUT_MAX = 60000  # ms; a query thread that times out is not killed, so the wait is bounded here
@@ -67,6 +67,8 @@ ANN_DESTRUCTIVE = dict(read_only_hint=False, destructive_hint=True, idempotent_h
 ANN_ADD_VIEW = dict(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False)
 # §4: it runs the repository's own pre-commit hook, which may reach outside
 ANN_APPROVAL = dict(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True)
+# view_set_layout: null deletes the file; it commits, so the repository's hooks run
+ANN_LAYOUT = dict(read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=True)
 
 TOOLS = {  # name: (function, description, inputSchema, outputSchema, annotations, profiles)
     "model_check": (tools.model_check, "L0–L2 快速诊断（不是门禁结论）", READ_IN,
@@ -164,6 +166,18 @@ TOOLS = {  # name: (function, description, inputSchema, outputSchema, annotation
                                "repo": REPO, "ref": REF}),
                           out("format", "title", "notation", "elementCount", "relationshipCount", "warnings", "source",
                               codes=BASE_CODES | VIEW_CODES), ANN_READ, {"agent", "workbench"}),
+    # view layout (§5.20, ADR-032 P3): both profiles; the workbench's only write besides the approval
+    "view_set_layout": (layout_write.view_set_layout,
+                        "保存一张声明视图（ArchiMate、C4）的布局：在 branch 检出的工作区提交一次，只改这张视图的布局文件；"
+                        "layout 为 null 时删掉文件、回到自动布局；ifMatch 取 model_render_view 的 layout.etag",
+                        obj({"view": S(maxLength=2048, description="视图的完整 IRI"),
+                             "branch": S(description="分支短名，不能是默认分支"),
+                             "layout": {"type": ["object", "null"], "description": "aisep-layout/1 对象，或 null"},
+                             "ifMatch": S(maxLength=64, description="64 位小写十六进制 sha256，或 absent"),
+                             "repo": S(description="服务器 --repo 那个仓库内的任意路径；缺省取 --repo")},
+                            ["view", "branch", "layout", "ifMatch"]),
+                        out("view", "branch", "file", "etag", "etagBefore", "commit", "unchanged", "dropped", "warnings",
+                            codes=LAYOUT_CODES), ANN_LAYOUT, {"agent", "workbench"}),
     # ADR-031 as amended: the call log, read-only, workbench only (the profile is no security boundary, §4)
     "model_call_log": (calllog.model_call_log,
                        "读本机服务端调用日志（只读，新的在前；只含哈希与标识符；诊断用、不防篡改）",
@@ -248,6 +262,8 @@ def summary_text(name, res):
             "model_call_log": lambda r: f"调用日志 {len(r['items'])} 条" + ("，还有更早的" if r["nextCursor"] else "")
                                         + (f"，跳过坏行 {r['skipped']['malformed']}、未知版本 {r['skipped']['unknownVersion']}"
                                            if any(r["skipped"].values()) else ""),
+            "view_set_layout": lambda r: f"布局 {r['file']}" + ("（无变化）" if r["unchanged"] else f" 已提交 {r['commit'][:7]}")
+                                         + (f"，警告 {len(r['warnings'])}" if r["warnings"] else ""),
             "model_branches": lambda r: f"分支 {len(r['branches'])} 个，改了模型且未合入 "
                                         f"{sum(b['hasModelChanges'] and not b['mergedIntoMain'] for b in r['branches'])} 个"}.get(name)
     if head is None:
