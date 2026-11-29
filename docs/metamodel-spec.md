@@ -303,11 +303,16 @@
 | UML `uml:InformationFlow`、`uml:ActivityEdge`（ControlFlow、ObjectFlow 继承） | Forward | 同 Flow：信息项、控制令牌、对象令牌从源流向目标，下游依赖上游（§20.2、§15.2） |
 | UML `uml:PackageImport`、`uml:PackageMerge` | Backward | 导入方按名字引用被导入包的成员；接收包并入被合并包的内容；都是源依赖目标（§12.2） |
 | 决策 `ad:IncludesConcept` | Backward | 同 `arch:HasPart`：从方案画向它包含的模型概念（`ad:includesConcept` ⊑ `arch:hasPart`），方案依赖这些概念 |
+| 决策 `ad:HasSelectedOption`、`ad:HasAlternative` | Backward | 从决策画向选中的方案、考虑过的候选方案：决策依赖它权衡过的方案，方案变了要重看决策 |
+| 决策 `ad:AddressesForce` | Backward | 从方案画向它应对的驱动力或约束（`ad:Force`）：方案依赖它；与上一行相接，约束变了能走到决策 |
+| 决策 `ad:RelatedConcept` | None | 上游定义「相关或受影响」没有给出方向，不传播；在第 1 跳两头都列出，标为"相关" |
 | `aisep:verifies`、`aisep:implements` | Backward | 测试、代码依赖设计 |
 
 **两种模式**：
 - **`depends`（默认）**：沿上表的依赖方向找，默认深度 3。回答"谁会被改坏"。
-- **`ripple`**：除 Association 外一律双向，默认深度 3。回答"谁可能要一起改"，范围更大。
+- **`ripple`**：声明为 Forward、Backward、Both 的关系类一律双向，默认深度 3。回答"谁可能要一起改"，范围更大。
+
+两种模式下，声明为 None 和没有声明方向的关系类都不遍历，只在第 1 跳列为"相关"。没有声明方向的类由测试 `aisep-mcp/tests/test_impact_undeclared.py` 逐个列明（#181）：上游多出新类，或 `models/` 用到其中的类，测试就变红，要先定方向。
 
 **模型有 L1/L2 违规时，impact 拒绝输出**（脏数据会污染影响结论），除非显式加 `--allow-invalid`，此时会在结果顶部打印警告。
 
