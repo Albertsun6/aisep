@@ -93,7 +93,7 @@ jobs:
           retention-days: 30
   # querybox.py 的 x86_64 断网规则（seccomp）：测试分片在 arm 上跑，碰不到它，这里在 x86 上点名跑断网用例。不参与分片，
   # 不上传 shard-manifest。文件名或用例名改了而这里没跟，pytest 会以「找不到」失败，不会静默少跑；
-  # 新增的断网隔离用例没列进来，test_x86_isolation_list.py 会红。
+  # 新增的断网隔离用例没列进来，只有源码里提到断网机制词（见 test_x86_isolation_list.py）的会让该测试红；间接的要自己列。
   no-network-x86:
     runs-on: ubuntu-latest
     timeout-minutes: 10
