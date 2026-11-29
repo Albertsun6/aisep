@@ -1,7 +1,7 @@
 """Server-side call log (ADR-031 layer A; docs/mcp-interface.md §3.6 调用日志) and its read-only reader
 model_call_log (§5.17, workbench profile only).
 
-One JSON line per audited call (the write tools, model_apply_action, governance_record_approval; success and refusal
+One JSON line per audited call (the write tools, model_apply_action, view_set_layout, governance_record_approval; success and refusal
 alike) appended to <git-common-dir>/aisep/calls.jsonl. The location comes from the start-up parameters only: the first
 --allow-root when it lies in a Git repository, else --repo; neither -> no log, a warning on stderr. Appends take a
 repository-wide flock (<git-common-dir>/aisep/calls.lock) and write one whole line with O_APPEND. Fields are split by
@@ -18,8 +18,8 @@ from aisep.errors import AisepError
 VERSION = 1
 AUDITED = frozenset({"model_add_element", "model_add_relationship", "model_set_labels", "model_set_attributes",
                      "model_remove", "model_apply_action", "model_add_view", "model_update_view_members",
-                     "governance_record_approval"})
-DRY_RUN_TOOLS = AUDITED - {"governance_record_approval"}        # the tools whose inputSchema has dryRun
+                     "governance_record_approval", "view_set_layout"})
+DRY_RUN_TOOLS = AUDITED - {"governance_record_approval", "view_set_layout"}  # the tools whose inputSchema has dryRun
 PLAN_TOOLS = frozenset({"model_remove", "model_apply_action"})  # ... and planDigest
 IRI_ARGS = ("iri", "source", "target", "approvedBy", "view")     # string arguments that are IRIs (plus IRI_LIST_ARGS)
 IRI_LIST_ARGS = ("approves", "members", "add", "remove")          # array arguments whose items are IRIs
