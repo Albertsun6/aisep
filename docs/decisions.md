@@ -40,4 +40,4 @@
 | [ADR-032](adr/032-workbench-view-edit-boundary.md) | 2026-11-27 | 工作台视图的查看与编辑边界 | 已采纳 |
 | [ADR-033](adr/033-auto-merge-and-cadence.md) | 2026-11-27 | 自动合并与合并节奏 | 已采纳 |
 | [ADR-034](adr/034-one-file-per-adr.md) | 2026-11-27 | 一个 ADR 一个文件 | 已采纳 |
-| [ADR-035](adr/035-project-status-outside-model.md) | 2026-11-29 | 项目状态可写，存在项目系统里，不进模型 | 提案 |
+| [ADR-035](adr/035-project-status-outside-model.md) | 2026-11-29 | 项目管理信息放项目系统，状态由证据推导，不进模型 | 提案 |
