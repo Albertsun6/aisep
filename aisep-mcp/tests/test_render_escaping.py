@@ -177,3 +177,118 @@ def test_view_text_from_model_add_view_is_listed_raw(erepo):
     views = {v["iri"]: v for v in m["views"]}
     assert views[P + "view-evilAm4"]["label"] == h("am4-view"), views[P + "view-evilAm4"]
     assert views[P + "view-evilC4"]["label"] == h("c4-view"), views[P + "view-evilC4"]
+
+
+# ── IRIs are data too ──────────────────────────────────────────────────────────────────────────────────────────────
+# A Turtle IRIREF may hold & and ' (it excludes only <>"{}|^`\ and space), so a local name can carry them into the
+# data-iri, data-source, data-target and data-parent attributes. The tail mixes a bare & (unescaped, the SVG no longer
+# parses), an &amp; (unescaped, it parses but reads back as a different IRI) and a ' (would end a single-quoted
+# attribute). The model is self-contained: it draws no element of the procurement example.
+Q = "&amp;'&x"
+
+
+def q(name):
+    return f"{P}{name}{Q}"
+
+
+def iri(name):
+    return f"<{q(name)}>"
+
+
+IRI_TTL = PREFIXES + f"""
+{iri("qRole")} a am4:Role ; {IN} ; skos:prefLabel "q role"@en ; arch:inView {iri("view-qAm4")} .
+{iri("qProcess")} a am4:Process ; {IN} ; skos:prefLabel "q process"@en ; arch:inView {iri("view-qAm4")} .
+{iri("rel-qRole-assigned-qProcess")} a am4:Assignment ; {IN} ; arch:source {iri("qRole")} ; arch:target {iri("qProcess")} ;
+    arch:inView {iri("view-qAm4")} .
+{iri("view-qAm4")} a arch:Diagram ; {IN} ; skos:prefLabel "q am4 view"@en ;
+    arch:viewConformsToViewpoint <https://meta.linked.archi/archimate4/viewpoints#LayeredViewpoint> .
+
+{iri("qSystem")} a c4:SoftwareSystem ; {IN} ; skos:prefLabel "q system"@en .
+{iri("qContainer")} a c4:Container ; {IN} ; skos:prefLabel "q container"@en .
+{iri("qComponent")} a c4:Component ; {IN} ; skos:prefLabel "q component"@en .
+{iri("qPerson")} a c4:Person ; {IN} ; skos:prefLabel "q person"@en .
+{iri("rel-qSystem-hasContainer-qContainer")} a c4:ContainerContainment ; {IN} ;
+    arch:source {iri("qSystem")} ; arch:target {iri("qContainer")} .
+{iri("rel-qContainer-hasComponent-qComponent")} a c4:ComponentContainment ; {IN} ;
+    arch:source {iri("qContainer")} ; arch:target {iri("qComponent")} .
+{iri("rel-qPerson-uses-qContainer")} a c4:Using ; {IN} ; arch:source {iri("qPerson")} ; arch:target {iri("qContainer")} ;
+    skos:prefLabel "q uses"@en .
+
+{iri("QPackage")} a uml:Package ; {IN} ; skos:prefLabel "q package"@en .
+{iri("QClass")} a uml:Class ; {IN} ; skos:prefLabel "q class"@en ; arch:inView {iri("view-qUml")} .
+{iri("QOther")} a uml:Class ; {IN} ; skos:prefLabel "q other"@en ; arch:inView {iri("view-qUml")} .
+{iri("QClass-attr")} a uml:Property ; {IN} ; skos:prefLabel "q attr"@en .
+{iri("has-QPackage-QClass")} a arch:HasPart ; {IN} ; arch:source {iri("QPackage")} ; arch:target {iri("QClass")} .
+{iri("has-QClass-attr")} a arch:HasPart ; {IN} ; arch:source {iri("QClass")} ; arch:target {iri("QClass-attr")} .
+{iri("rel-QClass-assoc-QOther")} a uml:Association ; {IN} ; arch:source {iri("QClass")} ; arch:target {iri("QOther")} .
+{iri("view-qUml")} a arch:Diagram ; {IN} ; skos:prefLabel "q uml view"@en ;
+    arch:viewConformsToViewpoint <https://meta.linked.archi/uml/viewpoints#ClassDiagram> .
+
+{iri("qBC")} a ddd:BoundedContext ; {IN} ; skos:prefLabel "q context"@en .
+{iri("qOtherBC")} a ddd:BoundedContext ; {IN} ; skos:prefLabel "q other context"@en .
+{iri("qAggregate")} a ddd:Aggregate ; {IN} ; skos:prefLabel "q aggregate"@en .
+{iri("rel-qBC-owns-qAggregate")} a ddd:Ownership ; {IN} ; arch:source {iri("qBC")} ; arch:target {iri("qAggregate")} .
+{iri("rel-qBC-partner-qOtherBC")} a ddd:Partnership ; {IN} ; arch:source {iri("qBC")} ; arch:target {iri("qOtherBC")} .
+
+{iri("qBpmn")} a bpmn:Process ; {IN} ; skos:prefLabel "q process"@en ;
+    bpmn:flowElements {iri("qStart")} , {iri("qTask")} , {iri("qSf")} .
+{iri("qStart")} a bpmn:StartEvent ; {IN} ; skos:prefLabel "q start"@en .
+{iri("qTask")} a bpmn:UserTask ; {IN} ; skos:prefLabel "q task"@en .
+{iri("qSf")} a bpmn:SequenceFlow ; {IN} ; arch:source {iri("qStart")} ; arch:target {iri("qTask")} .
+"""
+
+
+@pytest.fixture
+def qrepo(repo):
+    with open(repo / "models" / "procurement" / "iri.ttl", "w", encoding="utf-8") as fh:
+        fh.write(IRI_TTL)
+    commit_all(repo, "IRIs with & and '")
+    return repo
+
+
+def attrs(svg):
+    """(data-kind, attribute, value) for every data-iri / -source / -target / -parent / -for, read by a strict parse."""
+    root = ElementTree.fromstring(svg.encode("utf-8"))
+    return {(el.get("data-kind"), k, v) for el in root.iter() for k, v in el.attrib.items()
+            if k in ("data-iri", "data-source", "data-target", "data-parent", "data-for")}
+
+
+E, R = "element", "relationship"
+IRI_CASES = [
+    ("archimate", {"view": q("view-qAm4")},
+     {(E, "data-iri", q("qRole")), (E, "data-iri", q("qProcess")), (R, "data-iri", q("rel-qRole-assigned-qProcess")),
+      (R, "data-source", q("qRole")), (R, "data-target", q("qProcess"))}),
+    ("c4-container", {"c4viewpoint": "ContainerDiagram", "of": q("qSystem")},
+     {(E, "data-iri", q("qContainer")), (E, "data-iri", q("qPerson")), (R, "data-iri", q("rel-qPerson-uses-qContainer")),
+      (R, "data-source", q("qPerson")), (R, "data-target", q("qContainer"))}),
+    ("c4-component", {"c4viewpoint": "ComponentDiagram", "of": q("qContainer")},
+     {(E, "data-iri", q("qComponent")), (E, "data-parent", q("qContainer"))}),
+    ("uml", {"view": q("view-qUml")},
+     {(E, "data-iri", q("QClass")), (E, "data-parent", q("QPackage")), ("package", "data-iri", q("QPackage")),
+      ("feature", "data-iri", q("QClass-attr")), (R, "data-iri", q("rel-QClass-assoc-QOther")),
+      (R, "data-source", q("QClass")), (R, "data-target", q("QOther"))}),
+    ("ddd-map", {"dddviewpoint": "ContextMap", "model": "procurement"},
+     {(E, "data-iri", q("qBC")), (E, "data-iri", q("qOtherBC")), (R, "data-iri", q("rel-qBC-partner-qOtherBC")),
+      (R, "data-source", q("qBC")), (R, "data-target", q("qOtherBC"))}),
+    ("ddd-aggregate", {"dddviewpoint": "AggregateDiagram", "of": q("qBC")},
+     {("aggregate", "data-iri", q("qAggregate")), ("aggregate", "data-parent", q("qBC"))}),
+]
+
+
+@pytest.mark.parametrize("name, args, expected", IRI_CASES, ids=[c[0] for c in IRI_CASES])
+def test_iris_are_escaped_in_every_svg(qrepo, name, args, expected):
+    svg = render(qrepo, **args)["svg"]
+    assert Q not in svg  # every & of the IRI is written as &amp;
+    got = attrs(svg)  # strict XML: an unescaped & is a parse error
+    missing = expected - got
+    assert not missing, (missing, sorted(v for v in got if Q in v[2]))
+
+
+def test_bpmn_refuses_an_iri_that_is_not_an_id(qrepo):
+    # BPMN element ids are the local names, and an id must be an ASCII NCName bpmn-js can load (docs/specs/bpmn-view.md
+    # §3): a local name with & or ' is refused, not escaped
+    r = S.call(cfg(qrepo), "model_render_view", {"process": q("qBpmn")})
+    assert r.is_error
+    e = r.structured_content["error"]
+    assert e["code"] == "INVALID_ARGUMENT" and e["details"]["rejectedFields"] == ["process"], e
+    assert "NCName" in e["message"] and "qBpmn" in e["message"], e  # refused for its ids, not for anything else
