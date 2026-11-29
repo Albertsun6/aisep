@@ -109,7 +109,7 @@
      - `MIN_EDGE_VISIBLE = 15`，设计稿初值 16。#210 给「报价审批的应用使用」加了角色与两条关系之后，自动布局里最短的连线是两层之间的一条直线，可见 46 个图单位（ELK 层距）：46/16 约 2.9 倍，不到 3 倍；46/15 约 3.07 倍。余量很小：层距低于 45 就又不到 3 倍，届时要重新标定。
      - `SPARSE_GAP = 1200`、`SPARSE_RATIO = 40`、遮挡比例 `OCCLUDED_RATIO = 0.5` 都沿用初值。两张图中离阈值最近的：框到最近邻框的最大距离 199（约 6 倍），外接框与叶子面积之比 4.02（约 10 倍），没有遮挡。
   2. **新增一条 Warning 规则 `layout-notation-unsupported`**（补进上一条补记第 3 项的 Warning 清单）：视图存在，但不是出图器能排的 ArchiMate 或 C4 声明视图（如 UML 视图），它的布局文件不会被使用；gate 仍 PASS。规则名以 `layout-` 开头，所以自动落在第 6 项条件④的「零 Warning」里。
-     - 另有几处对 Violation 判据的落实：`layout-view` 也管路径形状（不是 `models/<slug>/views/<小写主干>.layout.json` 的布局文件）；嵌套过深、解析器放弃的 JSON 报 `layout-json`；绝对 IRI 的字符集比设计稿多排除孤立代理字符。键写成视图里的关系 IRI 仍是 `layout-orphan`（Warning），说明改为关系没有自己的框。CLI gate 只在不带文件参数、且在 Git 检出里时查布局（CI 与 pre-commit 都是这种调用）。
+     - 另有几处对 Violation 判据的落实：`layout-view` 也管路径里的名字：直接放在 `models/<slug>/views/` 下的 `*.layout.json`，主干不是 `[a-z][a-z0-9-]*`（如有大写、下划线）或 slug 不是 `[A-Za-z0-9][A-Za-z0-9_-]*` 时报它，其它位置的 `*.layout.json` 不算布局文件、不检查；嵌套过深、解析器放弃的 JSON 报 `layout-json`；绝对 IRI 的字符集比设计稿多排除孤立代理字符。键写成视图里的关系 IRI 仍是 `layout-orphan`（Warning），说明改为关系没有自己的框。CLI gate 只在不带文件参数、且在 Git 检出里时查布局（CI 与 pre-commit 都是这种调用）。
   3. **出口⑥的对照组（T6b）改了**。设计稿的对照是「布局提交再加一条 `arch:inView`」，预期报 `unapproved-change-to-approved`。按 ADR-017 R3，`arch:inView` 计入视图、不计入元素，视图又不在已批准的模型里，这样的 PR 报不出问题（回填时另行实测：对已批准元素加一条 `arch:inView`，`problems` 为空）。对照组因此改成「布局提交 + 改已批准元素的标签」，报 `unapproved-change-to-approved`，证明探针能证伪。R3 的口径不变。
   4. **影响契约的实现差别**（全部清单在 #222、#216 的 PR 正文）。
      - **干净检查（第 7 款②）**：`git status` 再加 `--ignore-submodules=none`、`--no-renames`；目标文件与分支顶端用逐级不跟随符号链接的读取直接比字节，不用会跟随符号链接目录的 `git hash-object`。写盘前再核对一次 HEAD，工作区这时被切走或有了新提交，就在写盘前拒绝（`worktree-switched` / `concurrent-commit`），不靠事后撤回。
