@@ -12,6 +12,9 @@ confines itself before it reads the query, and any network attempt ends that pro
 - Anything else, or a confinement that fails or cannot be confirmed: the child exits before reading the query, and
   the caller gets an error. Never falls back to running the query unconfined.
 
+The module's own SHACL-SPARQL constraints run in the same kind of child, as a batch (run_batch) or as several batches on
+a growing store (Session).
+
 This file runs as a script in the child (`python -I querybox.py`): stdlib and pyoxigraph only, no aisep imports.
 """
 import json
@@ -19,6 +22,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 
 CONFINE_FAILED = 3  # child exit status: confinement could not be established or confirmed; the query was not read
 _KILLED_BY = {"linux": signal.SIGSYS, "darwin": signal.SIGKILL}
@@ -128,21 +132,24 @@ def _child():
         sys.stderr.write(f"confinement failed: {e!r}\n")
         sys.exit(CONFINE_FAILED)
     import pyoxigraph as ox
-    head = json.loads(sys.stdin.buffer.readline())
-    store = ox.Store()
-    if "batch" in head:  # keep the blank node labels: Ctx.shape_hits callers match bindings against the parent's store
-        store.extend(ox.parse(sys.stdin.buffer.read(), format=ox.RdfFormat.N_QUADS))
-    else:
-        store.load(sys.stdin.buffer.read(), format=ox.RdfFormat.N_QUADS)
-    try:
-        if "batch" in head:  # run_batch: every query, in order, no row limit
-            out = {"result": [run_query(store, q, head["prefixes"], None) for q in head["batch"]]}
+    stdin, store = sys.stdin.buffer, ox.Store()
+    while line := stdin.readline():
+        head = json.loads(line)
+        if "batch" in head:  # one round of a Session: keep the blank node labels, so that a later round's data joins up
+            # with an earlier one's and Ctx.shape_hits callers can match bindings against the parent's store
+            store.extend(ox.parse(stdin.read(head["bytes"]), format=ox.RdfFormat.N_QUADS))
         else:
-            out = {"result": run_query(store, head["sparql"], head["prefixes"], head["limit"], head.get("subs"))}
-    except Exception as e:  # noqa: BLE001 — handed to the parent, which maps it as before
-        kind = next((c.__name__ for c in _ERRORS.values() if isinstance(e, c)), "Exception")
-        out = {"error": {"type": kind, "message": str(e)}}
-    sys.stdout.write(json.dumps(out))
+            store.load(stdin.read(), format=ox.RdfFormat.N_QUADS)
+        try:
+            if "batch" in head:  # every query, in order, no row limit
+                out = {"result": [run_query(store, q, head["prefixes"], None) for q in head["batch"]]}
+            else:
+                out = {"result": run_query(store, head["sparql"], head["prefixes"], head["limit"], head.get("subs"))}
+        except Exception as e:  # noqa: BLE001 — handed to the parent, which maps it as before
+            kind = next((c.__name__ for c in _ERRORS.values() if isinstance(e, c)), "Exception")
+            out = {"error": {"type": kind, "message": str(e)}}
+        sys.stdout.write(json.dumps(out) + "\n")
+        sys.stdout.flush()
 
 
 # ---------------------------------------------------------------- parent
@@ -159,25 +166,124 @@ def run(store, sparql, prefixes, limit, timeout_s, subs=None):
 def run_batch(store, queries, prefixes, timeout_s=None):
     """[run_query(store, q, prefixes, no limit) for q in queries] in ONE network-less child (issue #66: the module's
     SHACL-SPARQL constraints of Ctx.shape_hits). Raises like run(); the first failing query fails the whole batch."""
-    return _spawn({"batch": list(queries), "prefixes": prefixes}, store, timeout_s)
+    with Session(timeout_s) as s:
+        return s.run(store, queries, prefixes, last=True)
+
+
+class Session:
+    """Rounds of run_batch on one growing store in ONE network-less child: the same fresh interpreter as run(), confined
+    before it reads the first round, started by that round. Only ever one store: never shared between contexts. A
+    context manager: the child is gone when the block is left, however it is left. done: no further round can be run
+    (the last one ran, one failed, or the block was left). timeout_s bounds the child's whole life, None: no bound."""
+
+    def __init__(self, timeout_s=None):
+        self.done = False
+        self._timeout_s, self._timed_out, self._p, self._timer, self._drain, self._err = timeout_s, False, None, None, None, []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def run(self, store, queries, prefixes, added=(), last=False):
+        """Like run_batch. The first round sends the whole store, a later one only `added`: every quad added to the
+        store since the first (anything else done to it in between is an error). last: the child exits after the round,
+        and the result is returned only if it exited normally."""
+        import pyoxigraph as ox
+        if self.done:
+            raise RuntimeError("查询会话已结束")
+        try:
+            if self._p is None:
+                self._start()
+                self._store, self._size = store, len(store)
+                data = store.dump(format=ox.RdfFormat.N_QUADS)
+            elif store is not self._store or len(store) != self._size + len(added):
+                raise RuntimeError("查询会话的两轮之间数据有出入")
+            else:
+                data = ox.serialize(added, format=ox.RdfFormat.N_QUADS)
+            p = self._p
+            try:
+                p.stdin.write(json.dumps({"batch": list(queries), "prefixes": prefixes, "bytes": len(data)}).encode() + b"\n")
+                p.stdin.write(data)
+                p.stdin.close() if last else p.stdin.flush()
+            except BrokenPipeError:
+                pass  # the child is gone: its exit status says why
+            line = p.stdout.readline()
+            if last or not line.endswith(b"\n"):
+                p.wait()
+                self._drain.join()
+                if self._timed_out:
+                    raise Timeout()
+                _check_exit(p.returncode, b"".join(self._err))
+            if not line.endswith(b"\n"):
+                raise RuntimeError("查询进程没有给出结果就退出了")
+            out = json.loads(line)
+            if "error" in out:
+                raise _ERRORS.get(out["error"]["type"], Exception)(out["error"]["message"])
+        except BaseException:
+            self.close()
+            raise
+        if last:
+            self.close()
+        return out["result"]
+
+    def _start(self):
+        self._p = p = subprocess.Popen(**_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self._drain = threading.Thread(target=lambda: self._err.append(p.stderr.read()), daemon=True)
+        self._drain.start()  # a full stderr pipe must not block the child while the parent waits for its answer
+        if self._timeout_s is not None:
+            self._timer = threading.Timer(self._timeout_s, self._expire, (p,))
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _expire(self, p):
+        self._timed_out = True
+        p.kill()
+
+    def close(self):
+        self.done = True
+        if self._timer:
+            self._timer.cancel()
+        p, self._p = self._p, None
+        if p is None:
+            return
+        p.kill()  # no-op on a child that has been waited for
+        p.wait()
+        self._drain.join()
+        for f in (p.stdin, p.stdout, p.stderr):
+            try:
+                f.close()
+            except BrokenPipeError:  # unsent input of a child that died
+                pass
+
+
+def _command():
+    """Popen arguments of the child; Unavailable on a platform without one."""
+    if sys.platform not in _KILLED_BY:
+        raise Unavailable(f"平台 {sys.platform} 上没有无网络的查询进程")
+    return {"args": [sys.executable, "-I", os.path.abspath(__file__)], "close_fds": True,
+            "env": {"PATH": os.environ.get("PATH", "")}}
+
+
+def _check_exit(returncode, stderr):
+    if returncode == -_KILLED_BY[sys.platform]:
+        raise NetworkAttempt()
+    if returncode == CONFINE_FAILED:
+        raise Unavailable(stderr.decode(errors="replace").strip())
+    if returncode:
+        raise RuntimeError(f"查询进程异常退出（{returncode}）：{stderr.decode(errors='replace').strip()[-500:]}")
 
 
 def _spawn(head, store, timeout_s):
-    if sys.platform not in _KILLED_BY:
-        raise Unavailable(f"平台 {sys.platform} 上没有无网络的查询进程")
+    command = _command()
     head = json.dumps(head).encode() + b"\n"
     data = head + store.dump(format=__import__("pyoxigraph").RdfFormat.N_QUADS)
     try:
-        p = subprocess.run([sys.executable, "-I", os.path.abspath(__file__)], input=data, capture_output=True,
-                           timeout=timeout_s, close_fds=True, env={"PATH": os.environ.get("PATH", "")})
+        p = subprocess.run(**command, input=data, capture_output=True, timeout=timeout_s)
     except subprocess.TimeoutExpired:
         raise Timeout() from None
-    if p.returncode == -_KILLED_BY[sys.platform]:
-        raise NetworkAttempt()
-    if p.returncode == CONFINE_FAILED:
-        raise Unavailable(p.stderr.decode(errors="replace").strip())
-    if p.returncode:
-        raise RuntimeError(f"查询进程异常退出（{p.returncode}）：{p.stderr.decode(errors='replace').strip()[-500:]}")
+    _check_exit(p.returncode, p.stderr)
     out = json.loads(p.stdout)
     if "error" in out:
         raise _ERRORS.get(out["error"]["type"], Exception)(out["error"]["message"])

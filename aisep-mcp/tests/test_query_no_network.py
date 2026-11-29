@@ -243,16 +243,29 @@ def _is_child(args):
     return list(args[:3]) == [sys.executable, "-I", querybox.__file__]
 
 
+def _spy_popen(monkeypatch, swap=None):
+    """所有查询子进程的启动参数，按先后（subprocess.run 也经 Popen）。swap(第几个) 给出代替子进程的 python 代码，None 不换。
+    同一个 subprocess 模块也给 git 用：只认查询子进程。"""
+    seen, real = [], subprocess.Popen
+
+    def popen(args, *a, **kw):
+        if _is_child(args):
+            seen.append(kw)
+            code = swap and swap(len(seen))
+            args = args[:2] + ["-c", code] if code else args
+        return real(args, *a, **kw)
+    monkeypatch.setattr(querybox.subprocess, "Popen", popen)
+    return seen
+
+
 @pytest.mark.parametrize("child", ["import sys; sys.exit(1)", "pass", "import os, signal; os.kill(os.getpid(), 15)"])
 def test_parent_does_not_misread_a_crash_as_a_result(repo, monkeypatch, child):
     """子进程异常退出、没有输出时报错，不当成空结果。"""
-    real = subprocess.run
-    # 同一个 subprocess 模块也给 git 用：只换查询子进程；加载时 shape_hits 的批量子进程（#66）照常跑
-    monkeypatch.setattr(querybox.subprocess, "run", lambda args, **kw: real(
-        args[:2] + ["-c", child] if _is_child(args) and not kw["input"].startswith(b'{"batch"') else args, **kw))
+    # 加载时 shape_hits 的批量子进程（#66，第 1 个）照常跑，只换调用方查询的那个
+    seen = _spy_popen(monkeypatch, lambda n: child if n == 2 else None)
     with pytest.raises(AisepError) as ei:
         T.model_query(cfg(repo), "ASK {}")
-    assert ei.value.code == "QUERY_FAILED"
+    assert ei.value.code == "QUERY_FAILED" and len(seen) == 2
 
 
 # model_impact 不执行调用方的 SPARQL，focus 先过 IRI 校验再拼进查询；转义也拼不出 SERVICE
@@ -274,14 +287,10 @@ def test_impact_focus_cannot_reach_the_network(repo, i):
 
 def test_query_environment_is_minimal(repo, monkeypatch):
     """子进程不继承调用方的环境变量（PYTHON*、代理等），只给 PATH。"""
-    seen = {}
-    real = subprocess.run
-
-    def spy(args, **kw):
-        if _is_child(args):
-            seen.update(kw)
-        return real(args, **kw)
-    monkeypatch.setattr(querybox.subprocess, "run", spy)
+    seen = _spy_popen(monkeypatch)
     monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
     assert T.model_query(cfg(repo), "ASK { ?s ?p ?o }")["value"] is True
-    assert seen and set(seen["env"]) <= {"PATH"} and seen["close_fds"] is True
+    T.model_check(cfg(repo))
+    assert len(seen) == 3  # model_query：加载时的批量与查询本身；model_check：一个会话
+    assert all(set(kw["env"]) <= {"PATH"} and kw["close_fds"] is True and
+               kw["stdin"] == kw["stdout"] == kw["stderr"] == subprocess.PIPE for kw in seen)

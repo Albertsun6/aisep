@@ -241,10 +241,12 @@ def owner(mods, iri):
 # ------------------------------------------------------------------ context: sources + store + build
 
 class Ctx:
-    def __init__(self, mods, sources, root=None, read=None):
+    def __init__(self, mods, sources, root=None, read=None, session=None):
         """sources: model file paths. read: optional path -> bytes (gitio.read_file for workspace and snapshot files,
-        which refuses symlinks and non-regular files); None parses the paths directly (explicit CLI arguments)."""
-        self.mods, self.sources = mods, sources
+        which refuses symlinks and non-regular files); None parses the paths directly (explicit CLI arguments).
+        session: an open querybox.Session of this context alone, for a caller that will run l1: shape_hits then uses
+        one child for the approval derivation and for l1. The caller closes it."""
+        self.mods, self.sources, self.session = mods, sources, session
         self.root = root or (mods[0].root if mods else ROOT)
         self.problems = []   # (severity, layer, text)
         self.instances = []  # (severity, layer, text, focus, rule, file): one per add(), structured (§7.3)
@@ -290,8 +292,10 @@ class Ctx:
         for x, t in self.rows(f"""SELECT DISTINCT ?x ?t WHERE {{ GRAPH ?g {{ ?x arch:inModel ?m }} {self.src_graph_filter()}
                                   ?x a ?t FILTER(isIRI(?t)) }}"""):
             self.asserted.setdefault(x, []).append(t)
+        self.built_quads = []
         self.built = self.build_triples()
-        self.store.extend(ox.Quad(s, p, o, _built_graph(m)) for s, p, o, m in self.built)
+        self.built_quads = list(dict.fromkeys(ox.Quad(s, p, o, _built_graph(m)) for s, p, o, m in self.built))
+        self.store.extend(self.built_quads)
 
     def rel(self, path):
         return rel(path, self.root)
@@ -357,7 +361,10 @@ class Ctx:
         (shape, severity, message template, bindings). shape= restricts to one sh:NodeShape.
         The constraints come from the checked commit's own modules/ and pyoxigraph really sends HTTP for SERVICE, so
         they all run in one network-less child (querybox.run_batch, issue #66); an attempt to connect, or no such child
-        on this platform, raises instead of returning hits (fail closed: the check cannot pass)."""
+        on this platform, raises instead of returning hits (fail closed: the check cannot pass).
+        With a session the child takes two rounds: the approval shape alone (from the build, before the built triples
+        are in the store), then — only once the parent has derived approvalState from that — all the shapes over the
+        store with the built triples. So no other constraint runs before the derivation is done."""
         core = [m for m in self.mods if m.name == "aisep-core"]
         cons = []
         for sf in (core[0].shapes if core else []):
@@ -371,7 +378,11 @@ class Ctx:
         if not cons:
             return
         try:
-            results = querybox.run_batch(self.store, [q for *_, q in cons], {})
+            queries = [q for *_, q in cons]
+            if self.session is None or self.session.done:
+                results = querybox.run_batch(self.store, queries, {})
+            else:
+                results = self.session.run(self.store, queries, {}, added=self.built_quads, last=shape is None)
         except querybox.NetworkAttempt:
             raise AisepError("QUERY_NOT_READONLY", "aisep-core 的 SHACL-SPARQL 约束试图访问外部端点（SERVICE），"
                              "执行约束的进程已被终止，没有发出请求", hint="去掉 modules/aisep-core 约束里的 SERVICE 子句") from None
