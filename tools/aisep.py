@@ -270,7 +270,7 @@ def run_pytest(tests_dir):
     with tempfile.TemporaryDirectory() as tmp:
         xml = os.path.join(tmp, "junit.xml")
         try:  # the merge-check negatives take most of the time; CI's `negatives` job prints their real timing
-            p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={xml}",
+            p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-n", "auto", "-p", "no:cacheprovider", f"--junitxml={xml}",
                                 tests_dir], cwd=ROOT, capture_output=True, text=True, timeout=7200)
         except subprocess.TimeoutExpired:
             return [("pytest", os.path.relpath(tests_dir, ROOT), "pytest", False, "timed out after 7200 s")]
