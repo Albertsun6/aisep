@@ -52,6 +52,23 @@ def build(body):
     return c, states
 
 
+# ------------------------------------------------------------------ a blank node among the aisep:approves targets
+
+@pytest.mark.parametrize("obj", ["[]", '[ skos:note "x" ]', "[ a am4:ApplicationComponent ; arch:inModel :t ]", "[] , :x"])
+def test_record_approving_a_blank_node_is_reported_and_ignored(obj):
+    """Otherwise valid, so it reached the derivation and ValueError "No scheme found in an absolute IRI" broke the build."""
+    c, states = build(record("r", "urn:t").replace("<urn:t>", obj))
+    assert list(c.approval_problems()) == [M + "r"]
+    assert sorted((s, l) for s, l, t in c.problems if "EG14" in t) == [("Violation", "L1"), ("Warning", "build")]
+    assert states == {M + "x": T.ARCH + "Proposed"}  # the whole record is ignored: :x beside the blank node is not approved
+
+
+def test_ignored_blank_target_record_does_not_touch_other_records():  # the valid record of the same element still counts
+    c, states = build(record("old", M + "x") + record("new", "urn:t", "2026-11-20T13:00:00Z").replace("<urn:t>", "[] , :x")
+                      .replace("DecisionApproved", "DecisionRejected"))
+    assert list(c.approval_problems()) == [M + "new"] and states == {M + "x": T.ARCH + "Approved"}
+
+
 # ------------------------------------------------------------------ OWN-1
 
 def test_own1_metamodel_term_is_typed_in_ontology_not_in_sources():

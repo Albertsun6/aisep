@@ -131,6 +131,18 @@ def test_write_starts_one_child_for_base_and_one_for_candidate(repo, children):
     assert r["changed"] is True and len(children) == 2  # 前提：真走到了候选检查，不是提前返回
 
 
+def test_action_starts_one_child_per_check(repo, children, monkeypatch):
+    """两步动作 dryRun：base、第一步之后的中间结果、cand 各一个会话，共 3 个子进程（不走会话是 6 个；守卫的一次性子进程不算）。"""
+    from aisep import actions
+    started, real = [], querybox.Session._start
+    monkeypatch.setattr(querybox.Session, "_start", lambda self: (started.append(self), real(self)))
+    r = actions.model_apply_action(cfg(repo), "register-acceptance-criterion",
+                                   {"requirement": "https://aisep.example/model/procurement/reqTwoLevelApproval",
+                                    "prefLabel": "探针验收标准", "slug": "acProbe", "gherkin": "Given a"}, dryRun=True)
+    assert r["changed"] is True and [s["changed"] for s in r["steps"]] == [True, True]  # 前提：中间检查真跑了
+    assert len(started) == 3
+
+
 def test_no_child_left_when_l1_never_runs(repo, children):
     """要了会话却没跑到 l1（例如 L0 失败）：离开 with 就收掉，不靠垃圾回收。"""
     with T.loaded(cfg(repo), check=True) as (ctx, _):
