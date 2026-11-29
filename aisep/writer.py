@@ -239,9 +239,9 @@ def rewrite_blocks(text, remove, add_by_subject):
         if not keep and not extra:  # nothing left: drop the statement and its line break
             nxt = s1 + (1 if text[s1:s1 + 1] == "\n" else 0)
             # and the blank line append_block put before it, when a blank line or the end follows (add then remove
-            # gives back the same bytes)
-            cut = s0 - 1 if s0 - 2 >= pos and text[s0 - 2:s0] == "\n\n" and text[nxt:nxt + 1] in ("", "\n") else s0
-            out.append(text[pos:cut])
+            # gives back the same bytes). Judged on the text written so far: the statement before may be dropped too
+            head = "".join(out) + text[pos:s0]
+            out = [head[:-1] if head.endswith("\n\n") and text[nxt:nxt + 1] in ("", "\n") else head]
             pos = nxt
             continue
         out.append(text[pos:s0] + render_block(subj, keep + extra, pfx))

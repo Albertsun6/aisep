@@ -32,7 +32,7 @@
 
 # Cross-notation link into the am4 hub: the C4 system refines the am4 application component (R1).
 # The C4 person deliberately does not refine the am4 role :procurementManager (recommended, not required by R1–R9):
-# that link would grow impact(quotation) beyond the 14/16 sets pinned by spec §15.4 and mcp-interface F3.
+# that link would grow impact(quotation) beyond the 15 (depends) / 17 (ripple) elements of spec §15.4 and mcp-interface §5.7.
 :rel-procurementPlatform-refines-procurementSystem a arch:Refines ;
     arch:inModel <https://aisep.example/model/procurement/> ;
     arch:source :procurementPlatform ; arch:target :procurementSystem .

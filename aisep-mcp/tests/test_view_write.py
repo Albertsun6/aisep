@@ -497,6 +497,34 @@ def test_add_then_remove_gives_back_the_same_bytes(repo):
     assert read(repo, "models/procurement/views/v1.ttl") == before and status(repo) == []
 
 
+@pytest.mark.parametrize("extra", ["", "\n:quotation arch:inView :v1 .\n"], ids=["bare-view", "after-a-member"])
+def test_add_several_then_remove_them_in_one_call_gives_back_the_same_bytes(repo, extra):
+    v, new = hand_view(repo, "v1", extra), [M + "procurementManager", M + "quoteApproval", M + "supplier"]
+    before = read(repo, "models/procurement/views/v1.ttl")
+    upd(repo, v, add=new)
+    upd(repo, v, remove=new)
+    assert read(repo, "models/procurement/views/v1.ttl") == before and status(repo) == []
+
+
+@pytest.mark.parametrize("body, want", [
+    (":supplier arch:inView :v1 .\n\n:quotation arch:inView :v1 .\n", ":quotation arch:inView :v1 .\n"),  # blank line after
+    (":supplier arch:inView :v1 .\n:quotation arch:inView :v1 .\n", ":quotation arch:inView :v1 .\n"),  # a statement after
+    (":supplier arch:inView :v1 .\n# kept\n:quotation arch:inView :v1 .\n", "# kept\n:quotation arch:inView :v1 .\n"),
+    (":supplier arch:inView :v1 .\n\n:quoteApproval arch:inView :v1 .\n:quotation arch:inView :v1 .\n",
+     ":quotation arch:inView :v1 .\n"),  # two dropped, a statement right after
+    (":supplier arch:inView :v1 .\n:quoteApproval arch:inView :v1 .\n\n:quotation arch:inView :v1 .\n",
+     ":quotation arch:inView :v1 .\n"),  # two dropped on adjacent lines
+    (":quotation arch:inView :v1 .\n:supplier arch:inView :v1 .\n\n# kept\n", ":quotation arch:inView :v1 .\n\n# kept\n"),
+], ids=["blank-after", "statement-after", "comment-after", "two-statement-after", "two-adjacent", "no-blank-before"])
+def test_removing_members_keeps_one_blank_line_before_what_follows(repo, body, want):
+    """The blank line before a dropped statement goes only when a blank line (or the end of the file) follows."""
+    v = hand_view(repo, "v1", "\n" + body)
+    head = read(repo, "models/procurement/views/v1.ttl")[:-len(body)]
+    assert head.endswith(" .\n\n")
+    upd(repo, v, remove=[M + "supplier", M + "quoteApproval"])
+    assert read(repo, "models/procurement/views/v1.ttl") == head + want
+
+
 def test_add_view_reports_dangling_members_it_adopts(repo):
     """A `<x> arch:inView <new view>` already in the repo (e.g. left by a merge) is reported in `adopted`."""
     write(repo, "models/procurement/dangling.ttl", f"@prefix arch: <{ARCH}> .\n@prefix : <{M}> .\n\n"

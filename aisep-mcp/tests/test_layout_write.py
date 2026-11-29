@@ -517,6 +517,19 @@ def test_trailer_config_of_the_repository_is_ignored(feat, key, value):
         "AISEP-Tool: view_set_layout", f"AISEP-View: {VIEW}"]
 
 
+@pytest.mark.parametrize("token", ["AISEP-Tool", "AISEP-View"])
+def test_per_token_trailer_config_is_never_reported_as_saved(feat, token):
+    """trailer.<name>.* of one token overrides the global keys the tool fixes, so the commit lacks that trailer. The tool
+    must not say saved nor take the commit back: it stays on the branch for a human (known limit, #222)."""
+    git(feat, "config", "trailer.own.key", token)
+    git(feat, "config", "trailer.own.ifmissing", "doNothing")
+    tip = rev(feat)
+    e = err(feat)
+    assert (e["code"], e["details"]["reason"], e["retryable"]) == ("CONFLICT", "commit-not-found", False), e
+    assert rev(feat, "feat^") == tip and git(feat, "log", "-1", "--format=%B", "feat").count(token + ":") == 0
+    assert git(feat, "diff", "--name-only", "feat^", "feat") == REL and disk(feat) == text(TWO)
+
+
 def test_post_commit_hook_stacking_a_commit_is_left_for_a_human(feat):
     hook(feat, 'rm -f "$0"; git commit -q --allow-empty -m stacked\n', "post-commit")
     tip = rev(feat)

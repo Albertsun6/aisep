@@ -1,6 +1,5 @@
 # Declared view (ADR-032 point 3, spec §3/§4): the containers of the C4 software system 采购平台 and who uses them.
-# The c4 module does not load c4_viewpoints.ttl yet, so L3 reports one "must declare exactly one
-# arch:viewConformsToViewpoint" Warning for this view; it goes away when P2 loads that file.
+# The c4 module loads c4_viewpoints.ttl (ADR-032 P2), so L3 knows its viewpoint and reports no Warning for this view.
 @prefix skos:  <http://www.w3.org/2004/02/skos/core#> .
 @prefix arch:  <https://meta.linked.archi/core#> .
 @prefix c4vp:  <https://meta.linked.archi/c4/viewpoints#> .
