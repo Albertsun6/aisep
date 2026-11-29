@@ -22,5 +22,5 @@ def test_live_models_load_and_every_view_draws():
     for m in models.values():
         for item in m["views"] + m["projections"]:
             r = ok("model_render_view", **item["render"])
-            assert r["elementCount"] > 0, item
+            assert r["elementCount"] > 0 or item.get("memberCount") == 0, item  # a new view may have no member yet
             ElementTree.fromstring((r["svg"] if r["format"] == "svg" else r["content"]).encode())
