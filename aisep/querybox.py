@@ -43,7 +43,7 @@ def _confine_linux():
     import platform
     import resource
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # SIGSYS would otherwise dump core
-    audit, nrs = {"x86_64": (0xC000003E, (53, 425)),  # socket, socketpair, io_uring_setup
+    audit, nrs = {"x86_64": (0xC000003E, (41, 53, 425)),  # socket, socketpair, io_uring_setup
                   "aarch64": (0xC00000B7, (198, 199, 425))}[platform.machine()]
     ld_abs, jeq, jge, ret = 0x20, 0x15, 0x35, 0x06
     kill, allow = 0x80000000, 0x7FFF0000  # SECCOMP_RET_KILL_PROCESS, SECCOMP_RET_ALLOW
@@ -165,9 +165,6 @@ def run_batch(store, queries, prefixes, timeout_s=None):
 def _spawn(head, store, timeout_s):
     if sys.platform not in _KILLED_BY:
         raise Unavailable(f"平台 {sys.platform} 上没有无网络的查询进程")
-    _f = os.open("/tmp/qb-census", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
-    os.write(_f, f"{'batch' if 'batch' in head else 'run'}\t{os.environ.get('PYTEST_CURRENT_TEST', '-')}\n".encode())
-    os.close(_f)
     head = json.dumps(head).encode() + b"\n"
     data = head + store.dump(format=__import__("pyoxigraph").RdfFormat.N_QUADS)
     try:
