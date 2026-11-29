@@ -226,3 +226,29 @@ def test_4_repository_manifests_keep_tooling_loads_in_their_own_module():
     for m in full_mods():
         for f in m.tooling:
             assert os.path.realpath(f).startswith(os.path.realpath(m.dir) + os.sep), (m.name, f)
+
+
+@pytest.mark.parametrize("prop", ["loads", "toolingLoads", "shapesFile", "alignmentFile", "impactFile"])
+def test_4_manifest_file_references_must_be_relative(tmp_path, prop):
+    """G3 #203 follow-up: an absolute path is refused even when it lies inside the module directory."""
+    for d in ("modules/foo", "vendor"):
+        (tmp_path / d).mkdir(parents=True, exist_ok=True)
+    (tmp_path / "modules" / "foo" / "a.ttl").write_text("")
+    mk = lambda p: core.Module("foo", str(tmp_path / "modules" / "foo"), "urn:test:foo", {AI + prop: [p]}, str(tmp_path))
+    assert [os.path.relpath(f, tmp_path) for f in getattr(mk("a.ttl"), {"loads": "loads", "toolingLoads": "tooling",
+            "shapesFile": "shapes", "alignmentFile": "align", "impactFile": "impact"}[prop])] == ["modules/foo/a.ttl"]
+    with pytest.raises(AisepError) as e:
+        mk(str(tmp_path / "modules" / "foo" / "a.ttl"))
+    assert e.value.code == "PARSE_FAILED" and "must be a relative path" in e.value.message, e.value.message
+    assert e.value.details == {"file": "modules/foo/a.ttl"}, e.value.details
+
+
+def test_4_repository_manifests_use_relative_file_references():
+    seen = 0
+    for mf in glob.glob(os.path.join(core.ROOT, "modules", "*", "metamodel.ttl")):
+        for m in re.finditer(r'aisep:(?:loads|toolingLoads|shapesFile|alignmentFile|impactFile)\s+([^;]*)',
+                             open(mf, encoding="utf-8").read()):
+            for v in re.findall(r'"([^"]*)"', m.group(1)):
+                assert not os.path.isabs(v), (mf, v)
+                seen += 1
+    assert seen > 20, seen  # the scan actually reads manifest file references

@@ -150,6 +150,11 @@ class Module:
         self.impact = [f for f in sorted(self.path(p) for p in props.get(AISEP + "impactFile", [])) if f not in self.loads]
 
     def path(self, p):
+        """Manifest file references are relative paths only: an absolute one would put a local path in the manifest."""
+        if os.path.isabs(p):
+            raise AisepError("PARSE_FAILED", f"[Violation] module {self.name}: manifest file reference {p} must be a "
+                             f"relative path (module files or vendor/, modules/, models/ paths)",
+                             details={"file": rel(p, self.root)})
         full = os.path.join(self.root if p.split("/")[0] in ("vendor", "modules", "models") else self.dir, p)
         if not os.path.isfile(full):
             raise AisepError("PARSE_FAILED", f"[Violation] module {self.name}: manifest references missing file {p}",
