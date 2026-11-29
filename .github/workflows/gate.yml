@@ -21,12 +21,14 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - run: python tools/aisep.py gate
+  # 测试 job（fixtures、pytest-shard、negatives-shard）跑在 ubuntu-26.04-arm（ADR-022 2026-11-29 补记）；该标签不随
+  # ubuntu-latest 前移，ubuntu-latest 升到下一版时手动改。其余 job 在 x86 的 ubuntu-latest。
   # 元模型夹具（modules/*/tests）+ tests/acceptance/*.py；aisep-mcp/tests 由下面的分片跑，这里 --no-pytest 跳过
   fixtures:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 15
     steps:
-      # 诊断：同一套用例在不同 runner 上快慢差 2 倍多，打印核数与 CPU 型号以便对照耗时
+      # 诊断：打印核数与 CPU 型号以便对照耗时（arm 机型均匀；x86 的 ubuntu-latest 机型混杂，曾差 2 倍多）
       - run: nproc && lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Core|Socket|L3)' || true
       - uses: actions/checkout@v4
         with:
@@ -51,7 +53,7 @@ jobs:
   # （AISEP_SHARD_MANIFEST，conftest.py），上传为 shard-pytest-<i>；汇总 job 用 tools/check_shards.py 比对。
   pytest-shard:
     name: pytest-shard (${{ matrix.shard }}/5)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -61,7 +63,7 @@ jobs:
       AISEP_SHARD: ${{ matrix.shard }}/5
       AISEP_SHARD_MANIFEST: ${{ github.workspace }}/shard-manifest.json
     steps:
-      # 诊断：同一套用例在不同 runner 上快慢差 2 倍多，打印核数与 CPU 型号以便对照耗时
+      # 诊断：打印核数与 CPU 型号以便对照耗时（arm 机型均匀；x86 的 ubuntu-latest 机型混杂，曾差 2 倍多）
       - run: nproc && lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Core|Socket|L3)' || true
       - uses: actions/checkout@v4
         with:
@@ -89,13 +91,40 @@ jobs:
           name: shard-pytest-${{ matrix.shard }}
           path: shard-manifest.json
           retention-days: 30
-  # 必需检查 `pytest`（分支保护里的名字不变）：汇总夹具和各分片。必须 if: !cancelled() 并逐个判 success：
+  # querybox.py 的 x86_64 断网规则（seccomp）：测试分片在 arm 上跑，碰不到它，这里在 x86 上点名跑断网用例。不参与分片，
+  # 不上传 shard-manifest。文件名或用例名改了而这里没跟，pytest 会以「找不到」失败，不会静默少跑；
+  # 新增的断网隔离用例没列进来，只有源码里提到断网机制词（见 test_x86_isolation_list.py）的会让该测试红；间接的要自己列。
+  no-network-x86:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: uname -m && nproc && lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Core|Socket|L3)' || true
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: |
+          test "$(uname -m)" = x86_64
+          cd aisep-mcp/tests
+          python -m pytest -q -n auto -p no:cacheprovider --durations=15 \
+            test_query_no_network.py test_module_sparql_no_network.py test_shape_session.py test_l4b_extra.py test_l4b_entry_validation.py \
+            test_readtools.py::test_T29_update_and_service_refused test_readtools.py::test_T29_limit_kinds_timeout \
+            test_readtools.py::test_T29_parse_failed_and_allow_partial \
+            "test_actions.py::test_bad_definition_is_isolated[guard-service]" \
+            test_actions.py::test_B8_guard_meaning_survives_hostile_iri \
+            test_actions.py::test_B8_literal_bound_guard_cannot_be_injected \
+            test_actions.py::test_slow_guard_times_out_without_writing
+  # 必需检查 `pytest`（分支保护里的名字不变）：汇总夹具、各分片和 x86 断网用例。必须 if: !cancelled() 并逐个判 success：
   # 只靠默认的 success()，依赖失败时本 job 会被跳过，而被跳过的必需检查 GitHub 当作通过；用 !cancelled() 而不是 always()，
   # 运行被取消（concurrency 换新提交）时本 job 记 cancelled，而不是跑起来判出 failure。
   # 另比对各片清单：全集 sha256 必须相同、各片用例数之和等于全集且恰好分完（tools/check_shards.py），否则 failure。
   pytest:
     if: ${{ !cancelled() }}
-    needs: [fixtures, pytest-shard]
+    needs: [fixtures, pytest-shard, no-network-x86]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -109,17 +138,18 @@ jobs:
       - env:
           FIXTURES: ${{ needs.fixtures.result }}
           SHARDS: ${{ needs.pytest-shard.result }}
+          X86: ${{ needs.no-network-x86.result }}
         run: |
-          echo "fixtures=$FIXTURES pytest-shard=$SHARDS"
+          echo "fixtures=$FIXTURES pytest-shard=$SHARDS no-network-x86=$X86"
           ok=0; python3 tools/check_shards.py 5 manifests || ok=$?
-          test "$FIXTURES" = success && test "$SHARDS" = success && test "$ok" = 0
+          test "$FIXTURES" = success && test "$SHARDS" = success && test "$X86" = success && test "$ok" = 0
   # 合并检查负例（Albert 2026-11-21 定：进 CI，但不是必需检查）。涉及 mergecheck 的 PR 合并前核对 PR 头上本 job 的结论，
   # 合并后核对 push 到 main 的那次（ADR-022，AGENTS.md「分支与合并」）；PR 改了 .github/workflows/** 或 CI 不可用时才在本地跑。
   # PR 和 push 到 main 都跑、不加路径过滤，以后升为必需检查时每个 PR 都有它的结果。--durations 留实测耗时。
   # 负例按同一 AISEP_SHARD 机制分 3 片跑；分片 job 不能叫 negatives：AGENTS.md 按 check_name=negatives 取结论，要求恰好一条。
   negatives-shard:
     name: negatives-shard (${{ matrix.shard }}/3)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -129,7 +159,7 @@ jobs:
       AISEP_SHARD: ${{ matrix.shard }}/3
       AISEP_SHARD_MANIFEST: ${{ github.workspace }}/shard-manifest.json
     steps:
-      # 诊断：同一套用例在不同 runner 上快慢差 2 倍多，打印核数与 CPU 型号以便对照耗时
+      # 诊断：打印核数与 CPU 型号以便对照耗时（arm 机型均匀；x86 的 ubuntu-latest 机型混杂，曾差 2 倍多）
       - run: nproc && lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Core|Socket|L3)' || true
       - uses: actions/checkout@v4
         with:
