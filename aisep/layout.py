@@ -8,11 +8,13 @@ stores where the leaf members of one declared ArchiMate / C4 view are drawn. Nev
   no leaf box covers
 - `derive_containers`: C4 boundary boxes are never stored; they are the padded bounding box of their children
 - `geometry`: the geometry warnings of §4.2 step 9 on final boxes (gate, renderers and the write tool share it)
+- `compose`: the drawing from a stored layout (automatic placement of leaves without a box, reserved zone, drawing order)
+- `load`: a view's layout file for the renderers (info, stored boxes, warnings)
 - `check`: the gate's layout checks (rules `layout-*`, layer L1)
 
 Pure Python: nothing here runs ELK or node.
 """
-import json, re
+import hashlib, json, math, re
 
 from aisep import core
 
@@ -472,3 +474,149 @@ def _check_view(ctx, add, path, obj):
     derived = derive_containers(boxes, sc["parent"], sc["containers"], sc["container_min"])
     for rule, focus, msg in geometry(boxes, sc["edges"], sc["band"], sc["parent"], derived):
         add("Warning", rule, path, msg, focus=focus or view)
+
+
+# ---------------------------------------------------------------- composing a drawing from a layout (§4.2, renderers)
+
+GAP = 40  # space left between an automatically placed group and what it is moved clear of (§4.2 step 3)
+
+
+def _bbox(rs):
+    x0, y0 = min(r[0] for r in rs), min(r[1] for r in rs)
+    return (x0, y0, max(r[0] + r[2] for r in rs) - x0, max(r[1] + r[3] for r in rs) - y0)
+
+
+def _pad(r, minimum=(0, 0)):
+    """A box grown by the C4 container padding, at least `minimum` in size: the outline a container gets around r."""
+    x, y = r[0] - C4_PAD["left"], r[1] - C4_PAD["top"]
+    return (x, y, max(r[2] + C4_PAD["left"] + C4_PAD["right"], minimum[0]),
+            max(r[3] + C4_PAD["top"] + C4_PAD["bottom"], minimum[1]))
+
+
+def compose(notation, auto, stored, edges=(), parent=None, containers=(), container_min=None, band=None, bands=(),
+            reserve=(0, 0)):
+    """The drawing of a view that has a layout file (§4.2 steps 2-10), in graph coordinates.
+
+    auto: {leaf id: (x, y, w, h)} of the plain ELK run (its w, h are the natural sizes; ELK's routes and container boxes
+    are not used: they belong to ELK's coordinates, not the final ones). stored: the layout's "nodes". edges: [(key,
+    source id, target id)]. C4: parent {id: parent id or None}, containers (ids), container_min {id: (w, h)}.
+    ArchiMate: band {leaf id: band key}, bands (band keys, top to bottom). reserve: the smallest x, y the final boxes
+    (leaves and containers) may have; otherwise the whole drawing is moved by `shift` (§4.2 step 8).
+
+    Returns {"boxes": {leaf: (x, y, w, h)}, "containers": {id: (x, y, w, h)}, "shift": (dx, dy), "order": [leaf ids in
+    drawing order], "warnings": [(rule, focus, message)]}. Stored boxes keep x, y (plus the shift) and grow to the
+    natural size; leaves without a stored box keep ELK's arrangement within their group (ArchiMate: a layer; C4: the
+    leaves of one boundary) and the group is put right of the stored leaves in its layer (ArchiMate) or below its
+    stored siblings (C4), then moved down until it overlaps no other leaf and no boundary that is not its own (§4.2
+    step 3). Only geometry fields of the ELK output are read (its `$H` differs from run to run: never hash it)."""
+    parent = parent or {i: None for i in auto}
+    band = band or {}
+    container_min = container_min or {}
+    natural = {i: (r[2], r[3]) for i, r in auto.items()}
+    warnings = []
+    for k in sorted(stored):
+        if k in containers:
+            warnings.append(("layout-container-key", k, f"<{k}> is a boundary: its box is derived from its children, "
+                                                         f"the stored one is ignored"))
+        elif k not in auto:
+            warnings.append(("layout-orphan", k, f"<{k}> is not a drawn member of the view; ignored"))
+    placed = effective({k: v for k, v in stored.items() if k in auto}, natural)
+    stored_boxes = dict(placed)
+    groups = {}
+    for i in sorted(auto):
+        if i not in placed:
+            groups.setdefault(band.get(i) if notation == "archimate" else parent.get(i), []).append(i)
+    if notation == "archimate":
+        rank = {b: n for n, b in enumerate(bands)}
+        keys = sorted(groups, key=lambda g: (rank.get(g, len(rank)), g))
+    else:
+        keys = sorted(g for g in groups if g is not None) + ([None] if None in groups else [])
+
+    def chain(g):  # g, its parent, ... (the containers a C4 group sits in)
+        out = []
+        while g is not None and g not in out:
+            out.append(g); g = parent.get(g)
+        return out
+
+    def descendants(c):
+        return [b for i, b in stored_boxes.items() if c in chain(parent.get(i))]
+
+    for g in keys:
+        members = groups[g]
+        gb = _bbox([auto[i] for i in members])
+        if notation == "archimate":
+            if stored_boxes:
+                layer = [b for i, b in stored_boxes.items() if band.get(i) == g]
+                allb = _bbox(list(stored_boxes.values()))
+                cand = (allb[0] + allb[2] + GAP, min(b[1] for b in layer)) if layer else \
+                       (allb[0], allb[1] + allb[3] + GAP)
+            else:
+                cand = (reserve[0], reserve[1])
+            ancestors = []
+        else:
+            ancestors = chain(g)
+            ref = [b for i, b in stored_boxes.items() if parent.get(i) == g]
+            for c in ancestors:
+                ref = ref or descendants(c)
+            ref = ref or list(stored_boxes.values())
+            if ref:
+                rb = _bbox(ref)
+                cand = (rb[0], rb[1] + rb[3] + GAP)
+            else:
+                cand = (reserve[0], reserve[1])
+        dx, dy = cand[0] - gb[0], cand[1] - gb[1]
+        anc = set(ancestors)
+        obstacles = list(placed.values())
+        if notation == "c4":
+            derived = derive_containers(placed, parent, containers, container_min)
+            obstacles += [r for c, r in sorted(derived.items()) if c not in anc]
+            new = [c for c in ancestors if c not in derived]  # containers this group will create: count their outline
+        else:
+            new = []
+        while True:
+            fp = (gb[0] + dx, gb[1] + dy, gb[2], gb[3])
+            for c in new:
+                fp = _pad(fp, container_min.get(c, (0, 0)))
+            grown = (fp[0] - GAP / 2, fp[1] - GAP / 2, fp[2] + GAP, fp[3] + GAP)
+            hit = [o for o in obstacles if _inter(grown, o)]
+            if not hit:
+                break
+            dy += max(o[1] + o[3] for o in hit) + GAP - fp[1]
+        for i in members:
+            x, y, w, h = auto[i]
+            placed[i] = (x + dx, y + dy, w, h)
+        warnings.append(("layout-incomplete", members[0],
+                         f"{len(members)} 个成员没有已存位置，已自动放置：" + "、".join(f"<{m}>" for m in members[:5])
+                         + (" …" if len(members) > 5 else "")))
+    derived = derive_containers(placed, parent, containers, container_min) if notation == "c4" else {}
+    allr = list(placed.values()) + list(derived.values())
+    # whole units: hit boxes are printed with one decimal, and hit - origin must be the stored integer exactly
+    sx, sy = (max(0, math.ceil(round(reserve[k] - min(r[k] for r in allr), 6))) for k in (0, 1)) if allr else (0, 0)
+    boxes = {i: (r[0] + sx, r[1] + sy, r[2], r[3]) for i, r in placed.items()}
+    derived = {c: (r[0] + sx, r[1] + sy, r[2], r[3]) for c, r in derived.items()}
+    warnings += geometry(boxes, list(edges), band, parent, derived)
+    order = sorted(boxes, key=lambda i: (-_area(boxes[i]), i))  # §4.2 step 10: a smaller box is drawn over a larger one
+    return {"boxes": boxes, "containers": derived, "shift": (sx, sy), "order": order, "warnings": warnings}
+
+
+def load(entries, view):
+    """What the renderers use for a declared view (§3.2): (info, nodes, warnings). entries: gitio.layout_files of the
+    workspace or the commit. info = {path, etag, source}: etag is the sha256 of the file's bytes ("absent": no file;
+    "unsafe": not a regular 100644 file, never read), source "file" | "auto" | "invalid". nodes: the stored boxes, or
+    None (no file, or an invalid one, which is ignored with a warning; the gate reports it as a Violation). Raises
+    ValueError when the view's IRI has no layout path (a local name not `view-<lowercase stem>`, Q5)."""
+    rel = path_for_view(view)
+    e = next((e for e in entries if e["path"] == rel), None)
+    if e is None:
+        return {"path": rel, "etag": "absent", "source": "auto"}, None, []
+    if e["data"] is None:
+        return ({"path": rel, "etag": "unsafe", "source": "invalid"}, None,
+                [f"布局文件无效，已忽略：[layout-file-mode] {rel} 不是普通文件（mode {e['mode']}），没有读取"])
+    info = {"path": rel, "etag": hashlib.sha256(e["data"]).hexdigest(), "source": "invalid"}
+    try:
+        obj = parse(e["data"])
+    except LayoutError as err:
+        return info, None, [f"布局文件无效，已忽略：[{err.rule}] {rel}: {err}"]
+    if obj["view"] != view:
+        return info, None, [f"布局文件无效，已忽略：[layout-view] {rel}: \"view\" 应为 <{view}>"]
+    return {**info, "source": "file"}, obj["nodes"], []

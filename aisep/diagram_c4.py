@@ -1,4 +1,5 @@
-"""C4 views → SVG, generated from the model (no coordinates are stored anywhere). Phase 2 of `aisep.py diagram`.
+"""C4 views → SVG, generated from the model and, for a declared view, its optional layout file. Phase 2 of
+`aisep.py diagram`.
 
 What a view contains follows Structurizr's `include *` (docs.structurizr.com/dsl/language#include):
   * SystemContext (scope: a software system S): S plus every person and software system directly connected to S;
@@ -16,12 +17,19 @@ drawn only when the two drawn elements have no direct c4:Using in that direction
 are merged into one line that lists every c4:Using it stands for. arch:Refines (C4 → am4) is never drawn; containment,
 arch:HasPart and structurizr:Deployment are drawn as nesting, not as lines.
 
+The output is a pure function of (the model, the optional layout file of a declared view, ADR-032 point 6). With a
+layout (aisep/layout.py compose), stored leaf boxes keep their x, y and grow to the label's size, leaves without one are
+placed below their stored siblings clear of every other box, boundaries are the padded bounding box of their children
+(never stored), and relationships are orthogonal polylines between the final boxes (not obstacle-avoiding), the label
+at the middle of the longest segment; without one the drawing is ELK's, unchanged.
+
 Shapes and colours follow the `c4node` renderer of the AISEP architecture document. The c4 module loads
 c4_viewpoints.ttl (for L3 and the view write tools, ADR-032 P2); this renderer still only names the four viewpoint IRIs
 (c4vp:SystemContext, ContainerDiagram, ComponentDiagram, C4Deployment) and reads nothing from that file.
 """
 from html import escape
 
+from aisep import layout as lay
 from aisep.core import ARCH, NS
 from aisep.diagram import MARGIN, check_xml_text, elk_layout, f, local, tw, wrap
 
@@ -381,10 +389,39 @@ def _leaf(b, x, y, w, h):
     return out
 
 
-def render(title, sub, boxes, edges):
+def _with_layout(boxes, edges, pos, stored):
+    """pos, routes, labels, gw, gh, leaf drawing order, shift, warnings of a declared view drawn from its layout."""
+    leaves = {i: pos[i] for i in boxes if not boxes[i]["compound"]}
+    c = lay.compose("c4", leaves, stored, [(" ".join(e["iris"]), e["a"], e["b"]) for e in edges],
+                    parent={i: b["parent"] for i, b in boxes.items()},
+                    containers={i for i in boxes if boxes[i]["compound"]}, container_min=lay._c4_container_min(boxes))
+    pos = {**c["boxes"], **c["containers"]}
+    routes, labs = [], []
+    for e in edges:
+        pts = lay.route(pos[e["a"]], pos[e["b"]])
+        routes.append(pts)
+        ls = _edge_lines(e)
+        if not ls:
+            labs.append(None)
+            continue
+        p, q = max(zip(pts, pts[1:] or pts), key=lambda s: abs(s[1][0] - s[0][0]) + abs(s[1][1] - s[0][1]))
+        lw, lh = round(max(tw(t, px) for t, _, px in ls) + 8, 1), len(ls) * 15 + 4
+        labs.append(((p[0] + q[0]) / 2 - lw / 2, (p[1] + q[1]) / 2 - lh / 2, lw, lh))
+    gw = max((x + w for x, _, w, _ in pos.values()), default=0)
+    gh = max((y + h for _, y, _, h in pos.values()), default=0)
+    return pos, routes, labs, gw, gh, c["order"], c["shift"], c["warnings"]
+
+
+def render(title, sub, boxes, edges, stored=None, meta=None):
+    """The SVG of a view. stored: the "nodes" of the view's layout file, or None (no layout: ELK's drawing, unchanged).
+    meta: a dict that, when given, gets "origin" (where graph / layout coordinates (0, 0) are in the SVG: a hit box
+    minus origin is the stored x, y) and "warnings" (the layout's [(rule, focus, message)], empty without one)."""
     check_xml_text(title, sub, boxes, edges)
     pos, routes, labs, gw, gh = layout(boxes, edges)
     top = MARGIN + 52
+    order, shift, notes = sorted(i for i in boxes if not boxes[i]["compound"]), (0, 0), []
+    if stored is not None:
+        pos, routes, labs, gw, gh, order, shift, notes = _with_layout(boxes, edges, pos, stored)
     kinds = sorted({b["kind"] for b in boxes.values() if not b["compound"]}, key=[k for k, *_ in KINDS].index)
     bnd = any(b["compound"] and b["kind"] != "dnode" for b in boxes.values())
     dn = any(b["kind"] == "dnode" for b in boxes.values())
@@ -439,7 +476,7 @@ def render(title, sub, boxes, edges):
             for j, (s, cls, _) in enumerate(_edge_lines(e)):
                 out.append(f'<text x="{f(lx + lw / 2)}" y="{f(ly + 14 + 15 * j)}" text-anchor="middle" class="{cls}">'
                            f'{escape(s)}</text>')
-    for i in sorted(i for i in boxes if not boxes[i]["compound"]):
+    for i in order:
         b, (x, y, w, h) = boxes[i], pos[i]
         tip = f'{KIND[b["kind"]][1]}：{b["label"]}' + (f'\n{b["definition"]}' if b["definition"] else "")
         out.append(f'<g data-kind="element" {attrs(i)}><title>{escape(tip)}</title>')
@@ -463,4 +500,6 @@ def render(title, sub, boxes, edges):
             name = "使用" if k == "direct" else "隐含关系"
         out.append(f'<text class="lg-t" x="{f(lx + 36)}" y="{f(yy + 13)}">{name}</text>')
     out.append("</svg>")
+    if meta is not None:
+        meta.update(origin=(MARGIN + shift[0], top + shift[1]), warnings=notes)
     return "\n".join(out) + "\n"

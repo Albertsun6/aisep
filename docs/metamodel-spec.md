@@ -399,7 +399,7 @@ Backstage 接入、TOGAF 内容元模型、ArchiMate 派生规则引擎、图形
 - 写入层对工作区文件的"写前哈希核对"不是真正的比较并交换：不遵守写锁的外部编辑器或 Git 命令在核对与替换之间（毫秒级）写入的内容会被覆盖。
 - `model.remove` 只检查本仓库：独立模型仓库里指向被删元素的引用看不到，删除后会在那边悬空。
 - `governance.record_approval` 在"新建记录文件"与"提交完成"之间被杀，会留下未提交的记录文件；下次调用以 DIRTY_WORKTREE 报出，需人工清理。多文件写入同样不是崩溃原子的，由 gate 兜底。
-- `model.remove` 对 BPMN 成员属性以外的引用一律拒绝，放开需要逐条进规范。布局文件出现前，删除不处理布局。
+- `model.remove` 对 BPMN 成员属性以外的引用一律拒绝，放开需要逐条进规范。`model.remove` 不改布局文件：被删元素留下的键是孤儿键，gate 给 Warning，下一次布局写丢弃。
 - `tools/aisep.py` 需要 Python 3.12 及以上。
 - C4 的 R5 只管容器之间（组件按所属容器算）的 `c4:Using`：容器调用外部系统、人使用系统等其他 `c4:Using` 不要求写 `c4:technology`（Albert 2026-11-27 定为不升级，§6.8）。
 - C4 的 `c4:Database` 在 am4 侧按主锚唯一（§7.2）至多 refines 一个节点，R3 又要求这个节点是 `am4:DataObject`：一个独立治理、本身就是 am4 应用组件的数据库，无法同时 refines 该组件和它承载的 DataObject（Albert 2026-11-27 定为等真实用例再处理，§6.8）。
