@@ -80,3 +80,17 @@
 :rel-quoteApproval-realizes-reqTwoLevelApproval a am4:Realization ;
     arch:inModel <https://aisep.example/model/procurement/> ;
     arch:source :quoteApproval ; arch:target :reqTwoLevelApproval .
+
+# C4 R6: the procurement system performs quotation approval through an application role (upstream am4 4.0
+# tables: a component is assigned directly only to a Role; the Role performs the Process).
+:quoteApprovalAppRole a am4:Role ;
+    arch:inModel <https://aisep.example/model/procurement/> ;
+    skos:prefLabel "报价审批应用角色"@zh ; skos:altLabel "Quotation Approval Application Role"@en .
+
+:rel-procurementSystem-assigned-quoteApprovalAppRole a am4:Assignment ;
+    arch:inModel <https://aisep.example/model/procurement/> ;
+    arch:source :procurementSystem ; arch:target :quoteApprovalAppRole .
+
+:rel-quoteApprovalAppRole-assigned-quoteApproval a am4:Assignment ;
+    arch:inModel <https://aisep.example/model/procurement/> ;
+    arch:source :quoteApprovalAppRole ; arch:target :quoteApproval .
