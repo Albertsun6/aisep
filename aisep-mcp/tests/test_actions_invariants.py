@@ -190,6 +190,7 @@ def test_catalogue_actions_write_only_under_models(mk, recorded_writes):
     e, res = call(r, "model_apply_action", action="register-acceptance-criterion",
                   params={"requirement": REQ, "prefLabel": "不变式探针", "altLabel": "Invariant probe"})
     assert not e and res["changed"], res
+    added = tree(r)  # 中途取：接着删掉同一个元素会逐字节还原，最后一刻可能与起点相同
     new = res["result"]["iris"]["criterion"] if "result" in res else res["iris"]["criterion"]
     e, d = call(r, "model_apply_action", action="remove-element", params={"iri": new}, dryRun=True)
     assert not e, d
@@ -200,8 +201,9 @@ def test_catalogue_actions_write_only_under_models(mk, recorded_writes):
     assert all(writer.MODEL_PATH.fullmatch(f) and not frozen(f) for f in recorded_writes), recorded_writes
     assert all(f.startswith("models/workbench/") for f in recorded_writes), recorded_writes  # 父需求所在的模型
     after = tree(r)
-    assert {f for f in set(before) | set(after) if before.get(f) != after.get(f)}, "两次动作都没改任何文件"
-    assert {f: h for f, h in after.items() if frozen(f)} == {f: h for f, h in before.items() if frozen(f)}
+    assert added != before and added != after, "有一次动作没改任何文件"
+    for t in (added, after):
+        assert {f: h for f, h in t.items() if frozen(f)} == {f: h for f, h in before.items() if frozen(f)}
 
 
 # 一律要被拒的落点：冻结路径，加上不规范的路径（..、绝对路径、models/<slug>/ 下的子目录）
