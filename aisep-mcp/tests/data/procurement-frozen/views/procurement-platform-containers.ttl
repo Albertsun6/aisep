@@ -1,0 +1,18 @@
+# Declared view (ADR-032 point 3, spec §3/§4): the containers of the C4 software system 采购平台 and who uses them.
+# The c4 module does not load c4_viewpoints.ttl yet, so L3 reports one "must declare exactly one
+# arch:viewConformsToViewpoint" Warning for this view; it goes away when P2 loads that file.
+@prefix skos:  <http://www.w3.org/2004/02/skos/core#> .
+@prefix arch:  <https://meta.linked.archi/core#> .
+@prefix c4vp:  <https://meta.linked.archi/c4/viewpoints#> .
+@prefix :      <https://aisep.example/model/procurement/> .
+
+:view-procurement-platform-containers a arch:Diagram ;
+    arch:inModel <https://aisep.example/model/procurement/> ;
+    arch:viewConformsToViewpoint c4vp:ContainerDiagram ;
+    skos:prefLabel "采购平台容器图"@zh ; skos:altLabel "Procurement Platform: containers"@en .
+
+:procurementPlatform arch:inView :view-procurement-platform-containers .
+
+:quotationWebApp arch:inView :view-procurement-platform-containers .
+
+:procurementManagerUser arch:inView :view-procurement-platform-containers .
