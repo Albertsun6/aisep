@@ -195,7 +195,7 @@
 ### 6.8 C4（Language，`inheritsHubRules=false`，level=design；第一批之后由 PR #106 加入）
 - 模块 `modules/c4`（`https://aisep.example/module/c4`）。需求与关口 A 的决定见 `docs/specs/c4-archimate4-dual-model.md` 和 `docs/specs/c4-archimate4-verification.md` §9.3，实施说明见 `docs/specs/c4-archimate4-step4.md`。
 - **双模型**：ArchiMate 记录系统对企业意味着什么，C4 记录系统在技术上长什么样。同一事实只在一边记录，两边通过 `arch:refines` 关联（§7）。「同一事实只在一边记录」是建模约定，gate 不检查。C4 不是 ArchiMate 的视图，模块**不声明任何对齐公理**（没有 C4 ⊑ am4）。
-- 词汇只用上游原样文件：`c4/onto`（人、软件系统、容器及其子类 Database/MobileApp/ClientSideWebApp、组件、外部人、外部系统；`c4:Using`、`c4:ContainerContainment`、`c4:ComponentContainment`；`c4:technology`），以及 `c4/structurizr`（部署节点、基础设施节点，`structurizr:Deployment`）。模块拥有这两个命名空间。上游 `c4/shapes`、`c4/structurizr-shapes` 原样运行。
+- 词汇只用上游原样文件：`c4/onto`（人、软件系统、容器及其子类 Database/MobileApp/ClientSideWebApp、组件、外部人、外部系统；`c4:Using`、`c4:ContainerContainment`、`c4:ComponentContainment`；`c4:technology`），以及 `c4/structurizr`（部署节点、基础设施节点，`structurizr:Deployment`）。模块拥有这两个命名空间。另加载 `c4/viewpoints`（视点个体，不是元素或关系的词汇，命名空间不归本模块）：视图写了 `c4vp:` 视点时，供 L3 的视点核对与视图写工具用（ADR-032 P2）。上游 `c4/shapes`、`c4/structurizr-shapes` 原样运行。
 - 跨模型关联：C4 元素 refines am4 元素（design → hub）。规则 R1–R9（`modules/c4/shapes.ttl`）：
   - R1：本方软件系统恰好 refines 一个 `am4:ApplicationComponent`，外部系统除外；一个组件至多被一个 C4 软件系统 refines。
   - R2：容器恰好属于一个软件系统。
@@ -207,13 +207,13 @@
     - R7：这类组件（直接或经 Role）执行的行为所实现的服务，应能追溯到 Capability 或 Requirement。只检查追溯这一半，不检查服务是否被行为实现：没有行为实现的服务连不到 C4 元素，无法限定在 C4 所描述的系统内，所以不报（夹具 `r7-unrealized-service-not-checked-ok.ttl`）。
     - R8：一个 DataObject 至多有一个权威来源（被 ApplicationComponent 分派）。作用于全部 DataObject，不限于 C4 所描述的系统；模型中没有 C4 元素时同样生效（夹具 `r8-no-c4-elements-warns.ttl`）。
     - R9：每个 `c4:Component` 应恰好属于一个容器（一条 `c4:ComponentContainment`）。规范第 7 节没有这一条，是 AISEP 的补充（issue #122）；组件归属不唯一时 R5 会漏报。
-- 不加载 c4 的 viewpoints、notation、deliverable-templates；不加载 core-vis、edgy（§12）。
+- 不加载 c4 的 notation、deliverable-templates；不加载 core-vis、edgy（§12）。
 
 ### 6.9 动作（Extension，ADR-026）
 - 动作是现有写工具的具名组合，参照 Palantir Foundry 的 Action type；只建定义，不在模型里建执行记录（ADR-013）；例外：服务端调用日志按 ADR-031 在模型外另记（接口文档 §3.6）。动作是推荐通道，直接编辑照旧允许；`gate` 与合并核对不知道改动是否经动作做的。
 - `aisep:ActionType` ⊑ `sh:Parameterizable`（只作文档，不加载 SHACL 词汇，不参与推理），**不在 `arch:Element` 之下**：没有 `arch:inModel`，也没有批准状态。个体只在 `modules/ext-actions/catalog.ttl` 里声明才生效，IRI 形如 `aisep:Action<名>`（§3）。字段：`dcterms:identifier`（短 id，恰好一个）、`skos:prefLabel`@zh 恰好一个、`skos:definition`@zh 至多一个、`owl:versionInfo`（semver，恰好一个）、`sh:parameter`（参数）、`aisep:guard`（前置检查）、`aisep:steps`（步骤表，恰好一个、非空）。
 - 参数：`sh:parameter [ sh:path <参数键> ; sh:datatype xsd:string 或 sh:nodeKind sh:IRI ; sh:optional true? ; sh:description @zh? ]`，只认这几个键。参数键在 `ont/ext-actions#`，不声明为属性，G7 照样拒绝模型文件把它们当谓词用。
-- 前置检查：`sh:SPARQLAskValidator`（`sh:ask`、`sh:message`@zh、`dcterms:identifier`），ASK 为 true 即通过，参数以 `$名` 预绑定；只是提示（`PRECONDITION_FAILED`），不是合法性定义，`gate` 不知道它。
+- 前置检查：`sh:SPARQLAskValidator`（`sh:ask`、`sh:message`@zh、`dcterms:identifier`），ASK 为 true 即通过，参数以 `$名` 预绑定；不过则拒绝本次动作（`PRECONDITION_FAILED`，零写入），但它不是合法性定义，`gate` 不知道它（§8.3）。
 - 步骤：`aisep:ActionStep`，`aisep:invokes` 五个基本动作之一（`aisep:BasicAddElement`、`aisep:BasicAddRelationship`、`aisep:BasicSetLabels`、`aisep:BasicSetAttributes`、`aisep:BasicRemove`，封闭集合，`skos:notation` 是对应 MCP 写工具名），每个入参一个 `aisep:binding` 空白节点（不写类型，按 `aisep:binding` 的值域是 `aisep:ActionBinding`，它是下面几个属性的定义域）：`aisep:argument` 加取值来源四选一（`aisep:constant`、`aisep:fromParameter`、`aisep:fromStep`、`aisep:modelOf`），列表型入参的一项另带 `aisep:attributePredicate`。
 - 校验：L3 `shapes.ttl` 的 EA1–EA11（结构；EA1 的动作形状封闭，动作上不能写 `rdfs:subClassOf` 等其他三元组；EA10 防止动作词汇被写到模型元素上；EA11 禁止动作个体另带领域类型）；执行器每次读目录再判同样的结构，另判 SHACL Core 说不了的 X2–X10（表良构、入参名、引用、guard 能执行、id 唯一、空白节点不共享、两步作用于同一目标）。
 - 工具区（ADR-030）：`onto.ttl`、`catalog.ttl` 列在清单 `aisep:toolingLoads` 里，不进领域查询库；列动作用 `model_list_actions`，`model.query` 查不到。**L1 `tooling-term-in-model`**：工具区文件里作主语、且领域区没有声明的 IRI（如 `aisep:ActionType`、`aisep:steps`、`aisep:ActionRemoveElement`），出现在模型源图的主语、谓词、`rdf:type` 宾语或 `aisep:approves` 宾语位置 → Violation。其他谓词的宾语位置刻意不在本规则范围内：那里的引用不让模型获得动作语义，谓词本身另由 G7 与其余 L1 规则约束。写工具的可实例化类表只读领域区，`aisep:ActionType` 按「未知类型」拒绝。
@@ -261,7 +261,7 @@
 | `model.set_labels` | 只改名称（`skos:prefLabel` @zh）、英文名（`skos:altLabel` @en）、定义（`skos:definition` @zh），IRI、类型、关系不变；§3"改名只改标签"的写入口。批准记录、AI 活动不能改 | 写入前在候选图上跑 L0–L2，只拒绝新增的违规 |
 | `model.set_attributes` | 改已存在元素或关系的其他属性：按谓词整体替换该谓词的全部值，或删除该谓词的全部值；IRI、类型、所属模型、关系端点不变，名称、英文名、定义不经它改（走 `model.set_labels`）。谓词合不合法由 L1 判定，不另设白名单。批准记录、AI 活动、模型本身不能改 | 写入前在候选图上跑 L0–L2，只拒绝新增的违规 |
 | `model.list_actions` | 只读：列出 `modules/ext-actions/catalog.ttl` 里的动作（id、IRI、参数 schema、步骤、前置检查提示、definitionDigest）；坏定义只标无效，不影响其他动作 | —（执行器加载校验 X1–X10） |
-| `model.apply_action` | 按动作 id 执行一个动作：各步写工具的计划函数依次规划，合并成一次写入，全有或全无；含删除步骤的动作须先 dryRun 再带 planDigest；前置检查只做提示；不在模型里留执行记录（服务端调用日志按 ADR-031 另记） | 写入前在候选图上跑 L0–L2（只判最终候选图），只拒绝新增的违规 |
+| `model.apply_action` | 按动作 id 执行一个动作：各步写工具的计划函数依次规划，合并成一次写入，全有或全无；含删除步骤的动作须先 dryRun 再带 planDigest；前置检查不过则拒绝本次动作（零写入，dryRun 同样拒绝；计划没有任何改动时不跑），但它不是模型不变式：直接编辑、逐步调用写工具和 gate 都不受它约束；不在模型里留执行记录（服务端调用日志按 ADR-031 另记） | 写入前在候选图上跑 L0–L2（只判最终候选图），只拒绝新增的违规 |
 | `model.check` / `model.validate` | L0–L2 / L3 | §10 |
 | `model.gate` | 只读，原子执行 L0–L4，一份合并结论；提交、CI 与关口页只认它（G10） | L0–L4 |
 | `model.query` | 只读 SPARQL，跑在构建后的图上（只含领域区，不含 `aisep:toolingLoads` 的工具区文件，ADR-030） | — |
@@ -322,7 +322,7 @@ spike 里 AI 试验用的 7 元素标准答案，其实是无向的 3 跳邻域�
 | L1 | 闭世界：类型、必填项、禁用词汇、禁写直连三元组、禁手填 approvalState、悬空引用、记法混用、refines 层级、模块属性的定义域（§4） | pyoxigraph SPARQL | 每次写入 |
 | L2 | 枢纽关系表查表 + 派生捷径 Warning | pyoxigraph + Python | 每次写入 |
 | L3 | 完整 SHACL（含各记法自己的 shapes、闭合取值集）；视点不符（成员类型不在视点的 `arch:includesConcept` 里；`core-shapes.ttl` 对声明了 `arch:includesConcept` 的视点生效，如 ArchiMate、C4；Warning） | pyshacl，跑在**构建后的图**上 | pre-commit 和 CI |
-| L4 | 发现项：追溯缺口（Must 级）、孤立元素、ADR-024 恢复条件②的提示（同一模型声明了两个及以上能当批准人的干系人，指向追踪 issue #141） | pyoxigraph | CI、关口评审 |
+| L4 | 发现项：追溯缺口（Must 级的需求或验收标准没有测试用例，Warning；它经 `am4:Aggregation` 聚合的任一目标（通常是验收标准）被验证也算有测试用例；`inheritsHubRules=false` 的记法（BPMN、UML、C4）的节点被验证或实现（`aisep:Verification`、`aisep:Implementation` 的目标），却没有 `arch:refines` 链连到 `inheritsHubRules=true` 的节点，Warning）、`arch:refines` 指向已弃用或已被替换的节点（v0.2.1 R4，Warning）、孤立元素、ADR-024 恢复条件②的提示（同一模型声明了两个及以上能当批准人的干系人，指向追踪 issue #141） | pyoxigraph | CI、关口评审 |
 
 - 原型实测（采购例子，6 个文件）：L0–L2 用时 0.06–0.14 秒，L3 用时 4.7–5.6 秒，所以 **pre-commit 跑 L0–L3**。原型审计发现，有些错误只有一层能抓到（取值集只在 L3，直连三元组只在 L1），只跑其中一层就会漏。
 - L2 只查枢纽矩阵。BPMN、UML、DDD 自己的规则都在 L3，不另建快速表。
@@ -346,7 +346,7 @@ spike 里 AI 试验用的 7 元素标准答案，其实是无向的 3 跳邻域�
 - 不引入：core-vis、edgy（CC-BY-SA）、ddd-crew 的文字（CC-BY-SA）。SPDX、OSLC 只用 `skos:exactMatch` 引用。
 
 ## 13. 不在第一批范围
-Backstage 接入、TOGAF 内容元模型、ArchiMate 派生规则引擎、图形布局（ArchiMate、C4 声明视图的布局文件格式与 gate 校验已在范围内，见 §4「布局」；BPMN、UML、DDD 视图的布局，以及避障走线仍不在范围）、成本扩展、ADM 框架实例化（第三步）、CI/CD 实际接入。（C4 已于 PR #106 作为模块加入，见 §6.8；从 C4 模型生成视图和 arc42 文档骨架尚未实现。）
+Backstage 接入、TOGAF 内容元模型、ArchiMate 派生规则引擎、图形布局（ArchiMate、C4 声明视图的布局文件格式与 gate 校验已在范围内，见 §4「布局」；BPMN、UML、DDD 视图的布局，以及避障走线仍不在范围）、成本扩展、ADM 框架实例化（第三步）、CI/CD 实际接入。（C4 已于 PR #106 作为模块加入，见 §6.8；从 C4 模型生成视图已可用，见接口文档 §5.16；arc42 文档骨架尚未实现。）
 
 ## 14. 决策（2026-11-19 已拍板，全部按建议采纳，见 ADR-011）
 
