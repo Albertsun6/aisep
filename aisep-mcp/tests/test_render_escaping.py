@@ -181,9 +181,9 @@ def test_view_text_from_model_add_view_is_listed_raw(erepo):
 
 # ── IRIs are data too ──────────────────────────────────────────────────────────────────────────────────────────────
 # A Turtle IRIREF may hold & and ' (it excludes only <>"{}|^`\ and space), so a local name can carry them into the
-# data-iri, data-source, data-target and data-parent attributes. The tail mixes a bare & (unescaped, the SVG no longer
-# parses), an &amp; (unescaped, it parses but reads back as a different IRI) and a ' (would end a single-quoted
-# attribute). The model is self-contained: it draws no element of the procurement example.
+# data-iri, data-source, data-target, data-parent, data-for and data-via attributes. The tail mixes a bare & (unescaped,
+# the SVG no longer parses), an &amp; (unescaped, it parses but reads back as a different IRI) and a ' (would end a
+# single-quoted attribute). The model is self-contained: it draws no element of the procurement example.
 Q = "&amp;'&x"
 
 
@@ -218,7 +218,9 @@ IRI_TTL = PREFIXES + f"""
 {iri("QClass")} a uml:Class ; {IN} ; skos:prefLabel "q class"@en ; arch:inView {iri("view-qUml")} .
 {iri("QOther")} a uml:Class ; {IN} ; skos:prefLabel "q other"@en ; arch:inView {iri("view-qUml")} .
 {iri("QClass-attr")} a uml:Property ; {IN} ; skos:prefLabel "q attr"@en .
-{iri("has-QPackage-QClass")} a arch:HasPart ; {IN} ; arch:source {iri("QPackage")} ; arch:target {iri("QClass")} .
+{iri("QSubPackage")} a uml:Package ; {IN} ; skos:prefLabel "q sub package"@en .
+{iri("has-QPackage-QSubPackage")} a arch:HasPart ; {IN} ; arch:source {iri("QPackage")} ; arch:target {iri("QSubPackage")} .
+{iri("has-QSubPackage-QClass")} a arch:HasPart ; {IN} ; arch:source {iri("QSubPackage")} ; arch:target {iri("QClass")} .
 {iri("has-QClass-attr")} a arch:HasPart ; {IN} ; arch:source {iri("QClass")} ; arch:target {iri("QClass-attr")} .
 {iri("rel-QClass-assoc-QOther")} a uml:Association ; {IN} ; arch:source {iri("QClass")} ; arch:target {iri("QOther")} .
 {iri("view-qUml")} a arch:Diagram ; {IN} ; skos:prefLabel "q uml view"@en ;
@@ -247,10 +249,10 @@ def qrepo(repo):
 
 
 def attrs(svg):
-    """(data-kind, attribute, value) for every data-iri / -source / -target / -parent / -for, read by a strict parse."""
+    """(data-kind, attribute, value) for every data-iri / -source / -target / -parent / -for / -via, read by a strict parse."""
     root = ElementTree.fromstring(svg.encode("utf-8"))
     return {(el.get("data-kind"), k, v) for el in root.iter() for k, v in el.attrib.items()
-            if k in ("data-iri", "data-source", "data-target", "data-parent", "data-for")}
+            if k in ("data-iri", "data-source", "data-target", "data-parent", "data-for", "data-via")}
 
 
 E, R = "element", "relationship"
@@ -264,14 +266,17 @@ IRI_CASES = [
     ("c4-component", {"c4viewpoint": "ComponentDiagram", "of": q("qContainer")},
      {(E, "data-iri", q("qComponent")), (E, "data-parent", q("qContainer"))}),
     ("uml", {"view": q("view-qUml")},
-     {(E, "data-iri", q("QClass")), (E, "data-parent", q("QPackage")), ("package", "data-iri", q("QPackage")),
+     {(E, "data-iri", q("QClass")), (E, "data-parent", q("QSubPackage")), ("package", "data-iri", q("QPackage")),
+      ("package", "data-iri", q("QSubPackage")), ("package", "data-parent", q("QPackage")),
       ("feature", "data-iri", q("QClass-attr")), (R, "data-iri", q("rel-QClass-assoc-QOther")),
       (R, "data-source", q("QClass")), (R, "data-target", q("QOther"))}),
     ("ddd-map", {"dddviewpoint": "ContextMap", "model": "procurement"},
      {(E, "data-iri", q("qBC")), (E, "data-iri", q("qOtherBC")), (R, "data-iri", q("rel-qBC-partner-qOtherBC")),
-      (R, "data-source", q("qBC")), (R, "data-target", q("qOtherBC"))}),
+      (R, "data-source", q("qBC")), (R, "data-target", q("qOtherBC")),
+      ("edge-label", "data-for", q("rel-qBC-partner-qOtherBC"))}),
     ("ddd-aggregate", {"dddviewpoint": "AggregateDiagram", "of": q("qBC")},
-     {("aggregate", "data-iri", q("qAggregate")), ("aggregate", "data-parent", q("qBC"))}),
+     {("aggregate", "data-iri", q("qAggregate")), ("aggregate", "data-parent", q("qBC")),
+      ("aggregate", "data-via", q("rel-qBC-owns-qAggregate"))}),
 ]
 
 
