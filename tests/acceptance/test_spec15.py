@@ -195,6 +195,7 @@ EXPECTED = {
     "QuotationEntity":      (2, "arch:Refines backward: the UML class refines the aggregate (DDD -> UML)"),
     "quotationBC":          (2, "ddd:Ownership ⊑ Assignment both: the BC owns the aggregate"),
     "quotationRoot":        (2, "RootContainment ⊑ Composition both (v0.2 §9): the root entity's existence depends on its aggregate"),
+    "quoteApprovalAppRole": (2, "Assignment both: the application role of 采购系统 is assigned to the approval process (C4 R6)"),
     "procurementSystem":    (3, "Composition both: 采购系统 is composed of the BC (the whole's structure depends on the part)"),
     "quotationCode":        (3, "aisep:Implementation backward: the code location implements the BC (code depends on design)"),
     "quotationPackage":     (3, "Realization both: the deployable realizes the BC"),
@@ -211,7 +212,7 @@ for l in out.splitlines():
     if len(f) >= 5 and f[0].startswith(P):
         got[f[0][len(P):]] = (int(f[3].split()[0]), f[4])
 cross = got.get("quotationCode", (0, ""))[1]
-claim(4, "impact (depends) of 报价单 equals the §9-derived set (14 elements, depths as justified), incl. a cross-notation chain",
+claim(4, "impact (depends) of 报价单 equals the §9-derived set (15 elements, depths as justified), incl. a cross-notation chain",
       rc == 0 and {k: v[0] for k, v in got.items()} == {k: v[0] for k, v in EXPECTED.items()}
       and not set(NOT_EXPECTED) & set(got) and "ddd:Ownership" in cross and "aisep:Implementation" in cross,
       f"got {len(got)}: {sorted(got)}; missing={sorted(set(EXPECTED) - set(got))}, extra={sorted(set(got) - set(EXPECTED))}; "
@@ -221,10 +222,13 @@ for k, (d, why) in EXPECTED.items():
 for k, why in NOT_EXPECTED.items():
     print(f"      excluded {k:<22}: {why}")
 
-# Spike regression (spec v0.2 §9 "两种模式"): the spike model is exactly am4.ttl. depends gives 5; the spike's 7-element
-# answer is the ripple set (= the undirected 3-hop neighbourhood, there is no Association in am4.ttl).
+# Spike regression (spec v0.2 §9 "两种模式"): am4.ttl is the spike model plus the C4 R6 role chain (采购系统 ->
+# 报价审批应用角色 -> 报价审批). On the spike part depends gives 5; the spike's 7-element answer is the ripple set
+# (= the undirected 3-hop neighbourhood, there is no Association in am4.ttl). The role chain adds the role (Assignment
+# both, depth 2) to both sets and brings 采购系统 into depends (Assignment both from the role, depth 3).
 SPIKE_DEPENDS = {"quoteApproval": 1, "submitQuotation": 1, "supplier": 2, "procurementManager": 2, "reqTwoLevelApproval": 2}
 SPIKE_RIPPLE = dict(SPIKE_DEPENDS, quoteManagementService=2, procurementSystem=3)
+R6_CHAIN = {"quoteApprovalAppRole": 2, "procurementSystem": 3}
 
 
 def impact_set(mode, files=None):
@@ -245,9 +249,9 @@ for _ in range(3):
     frontier = {y for x in frontier for y in nbr.get(x, ())} - ring
     ring |= frontier
 undirected3 = {x[len(P):] for x in ring} - {"quotation"}
-claim(4, "spike regression: on the spike model (am4.ttl) depends gives exactly the 5 §9 dependents, ripple gives the "
-         "spike's 7 (= undirected 3-hop neighbourhood)",
-      dep5 == SPIKE_DEPENDS and rip7 == SPIKE_RIPPLE and set(rip7) == undirected3,
+claim(4, "spike regression: on am4.ttl depends gives exactly the 5 §9 dependents plus the R6 role chain, ripple gives "
+         "the spike's 7 plus the R6 role (= undirected 3-hop neighbourhood)",
+      dep5 == dict(SPIKE_DEPENDS, **R6_CHAIN) and rip7 == dict(SPIKE_RIPPLE, **R6_CHAIN) and set(rip7) == undirected3,
       f"depends={sorted(dep5.items())}; ripple={sorted(rip7.items())}; undirected 3-hop={sorted(undirected3)}")
 # Full example, ripple: the depends set plus what depends would never reach (the Serving provider 报价管理, the
 # aggregated acceptance criterion); Association/None would still only be listed as related.

@@ -135,7 +135,7 @@ def _cli_impact(repo, *args):
 
 
 def test_T27_items_equal_cli_and_paths_are_real(repo):
-    for mode, n in (("depends", 14), ("ripple", 16)):
+    for mode, n in (("depends", 15), ("ripple", 17)):
         r = T.model_impact(CFG, "procurement:quotation", mode=mode, repo=str(repo))
         rc, rows, _ = _cli_impact(repo, "procurement:quotation", "--mode", mode)
         assert rc == 0 and len(r["items"]) == len(rows) == n
@@ -160,7 +160,7 @@ def test_T27_invalid_and_unknown(repo):
     e = raises("MODEL_INVALID", T.model_impact, CFG, "procurement:quotation", repo=str(repo))
     assert any("direct triple" in f["message"] for f in e.details["findings"])
     r = T.model_impact(CFG, "procurement:quotation", allowInvalid=True, repo=str(repo))
-    assert r["invalidModel"] == {"violations": 1} and len(r["items"]) == 14
+    assert r["invalidModel"] == {"violations": 1} and len(r["items"]) == 15
     git(repo, "checkout", "-q", "--", "models")
     e = raises("ELEMENT_NOT_FOUND", T.model_impact, CFG, "procurement:quotatoin", repo=str(repo))
     assert e.details["candidates"][0]["iri"] == P + "quotation" and len(e.details["candidates"]) == 5
