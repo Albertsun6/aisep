@@ -22,3 +22,9 @@
 :procurementSystem arch:inView :view-quote-approval-app-usage .
 
 :reqTwoLevelApproval arch:inView :view-quote-approval-app-usage .
+
+:quoteApprovalAppRole arch:inView :view-quote-approval-app-usage .
+
+:rel-procurementSystem-assigned-quoteApprovalAppRole arch:inView :view-quote-approval-app-usage .
+
+:rel-quoteApprovalAppRole-assigned-quoteApproval arch:inView :view-quote-approval-app-usage .
