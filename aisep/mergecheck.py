@@ -42,7 +42,7 @@ HEX40 = re.compile(r"^[0-9a-f]{40}\Z")  # \Z, not $: $ also matches before a tra
 RECORD_FILE = re.compile(r"^models/([^/]+)/governance/([^/]+)\.ttl\Z")
 TAG_DATED = re.compile(r"^release/([0-9]{8})-([0-9a-f]{7})\Z")
 FUTURE_SLACK = timedelta(minutes=5)
-CFG = tools.Config()
+CFG = tools.Config(strict_links=True)
 _IDENT = {"GIT_AUTHOR_NAME": "aisep-mergecheck", "GIT_AUTHOR_EMAIL": "mergecheck@aisep.invalid",
           "GIT_COMMITTER_NAME": "aisep-mergecheck", "GIT_COMMITTER_EMAIL": "mergecheck@aisep.invalid"}
 _GATES = {}  # (models, modules, vendor) tree ids -> model_gate result: same content, same verdict

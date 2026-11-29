@@ -217,10 +217,21 @@ def read_file(root, relpath):
             os.close(dfd)
 
 
+def _inert_model_links(member, dest):
+    """extractall filter: a symlink under models/ is written as a link to itself, whatever its committed target, so
+    read_file answers UnsafeFile("symlink") as in the workspace and anything else that opens it gets ELOOP. Every
+    other check is tarfile's data filter, unchanged: links outside models/ that leave the snapshot are still refused."""
+    if member.issym() and member.name.split("/")[0] == "models":
+        member = member.replace(linkname=os.path.basename(member.name), deep=False)
+    return tarfile.data_filter(member, dest)
+
+
 @contextlib.contextmanager
-def snapshot(repo, commit):
+def snapshot(repo, commit, inert_links=False):
     """Materialise models/ modules/ vendor/ of `commit` into a temp dir (deleted on exit). Yields (dir, model files
-    relative to dir). A commit without modules/ or vendor/ cannot be checked with its own metamodel."""
+    relative to dir). A commit without modules/ or vendor/ cannot be checked with its own metamodel. inert_links:
+    symlinks under models/ lose their target instead of making the data filter refuse the whole commit when one
+    leaves it (the read tools; mergecheck and the approval gate keep the refusal, tools.Config.strict_links)."""
     rc, out, err = git(repo, "ls-tree", "-z", "--name-only", commit, "--", "models", "modules", "vendor")
     if rc != 0:
         raise AisepError("REF_NOT_FOUND", f"读不了提交 {commit} 的树：{err.strip()}", details={"ref": commit})
@@ -236,7 +247,7 @@ def snapshot(repo, commit):
         p = subprocess.Popen([*GIT, "-C", repo, "archive", "--format=tar", commit, "--", *present],
                              stdout=subprocess.PIPE)
         with tarfile.open(fileobj=p.stdout, mode="r|") as tar:
-            tar.extractall(tmp, filter="data")
+            tar.extractall(tmp, filter=_inert_model_links if inert_links else "data")
         if p.wait() != 0:
             raise AisepError("INTERNAL", f"git archive {commit[:7]} 失败")
         yield tmp, files
