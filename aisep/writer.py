@@ -480,11 +480,41 @@ def check_governance(base_ctx, cand_ctx, removed, added):
     touched = {s for rem in removed.values() for s, _, _ in rem} | {t.subject.value for add in added.values() for t in add}
     hits = sorted((touched & (before.keys() | after.keys())) | (before.keys() ^ after.keys()))
     if hits:
-        x = hits[0]
-        kinds = [core.short(k) for k in after.get(x) or before.get(x)]
-        raise AisepError("PROTECTED_RESOURCE", f"{core.short(x)} 是治理记录（{'、'.join(kinds)}），写工具与动作不能新增、修改或删除",
-                         hint="批准只能由批准人经 governance_record_approval 记录；AI 代理声明改动走合并前评审的 PR",
-                         details={"reason": "governance-type", "iri": x, "types": kinds, "iris": hits})
+        raise _governance_error(base_ctx, cand_ctx, before, after, hits)
+
+
+def _governance_error(base_ctx, cand_ctx, before, after, hits):
+    """The refusal of check_governance, for the same hits. A blank node is never named by its label (an anonymous one
+    gets a fresh random label on every parse, so base and candidate never match and every changing write is refused):
+    message and details show its file and triples (Ctx.display), identical on every call."""
+    kinds = {x: [core.short(k) for k in after.get(x) or before.get(x)] for x in hits}
+    blank, moved = {}, {}  # label -> (text, file, types); text -> how often it is in base only minus in candidate only
+    for x in hits:
+        ctx = base_ctx if x in before else cand_ctx
+        if x in ctx._bnodes():
+            text = ctx.display(x)
+            blank[x] = (text, ctx._bnodes()[x][2], kinds[x])
+            moved[text] = moved.get(text, 0) + (x in before) - (x in after)
+    name = lambda x: blank[x][0] if x in blank else x
+    order = sorted(hits, key=lambda x: (x not in blank, name(x)))
+    x = order[0]
+    details = {"reason": "governance-type", "iri": name(x), "types": kinds[x], "iris": list(dict.fromkeys(map(name, order)))}
+    hint = "批准只能由批准人经 governance_record_approval 记录；AI 代理声明改动走合并前评审的 PR"
+    if x not in blank:
+        return AisepError("PROTECTED_RESOURCE", f"{core.short(x)} 是治理记录（{'、'.join(kinds[x])}），写工具与动作不能新增、修改或删除",
+                          hint=hint, details=details)
+    # one entry per node of the workspace: an anonymous one is a hit under its base label and again under its candidate label
+    had = {blank[y][0] for y in blank if y in before}
+    nodes = [blank[y] for y in order if y in blank and (y in before or blank[y][0] not in had)]
+    details["blankNodes"] = [{"file": f, "node": t, "types": k} for t, f, k in nodes]
+    text, file, types = blank[x]
+    why = "" if moved[text] or (x in before and x in after) else (
+        "；匿名节点每次解析的标识都不同，写入前后无法比对，判断不了这次写入有没有动到它，所以它在工作区里时 model_* 写工具与动作的改动一律拒绝")
+    more = f"（另有 {len(nodes) - 1} 处，见 details.blankNodes）" if len(nodes) > 1 else ""
+    return AisepError("PROTECTED_RESOURCE", f"{text} 是用空白节点写的治理记录（{'、'.join(types)}）{more}，"
+                      f"写工具与动作不能新增、修改或删除{why}",
+                      hint=f"直接编辑 {file}，把这段本地手写内容改成命名 IRI，或删掉，然后重试；批准记录不要手写，" + hint,
+                      details=details)
 
 
 def transaction(cfg, repo, build, dry_run=False):
