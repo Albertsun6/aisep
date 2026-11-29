@@ -1,20 +1,23 @@
 """gate.yml 的 no-network-x86 job 不能漏列断网隔离用例：测试分片跑在 arm 上，querybox.py 的 x86_64 seccomp 规则只有那个 job
 碰得到，而它的清单是手写的。这里按机制（不按文件名）扫全部 pytest 文件：凡提到断网子进程或 SERVICE 的文件，要么整文件在清单里，
 要么命中的每个顶层定义都按用例名在清单里，要么登记在 EXCEPTIONS 里并写明理由。反方向（清单里的名字已不存在）由 pytest 自己报错。
-限度：只认这些词。源码里没有它们、经 model_query 等间接断言隔离的新用例查不到；已知的这类用例写在 REQUIRED 里，从清单删掉会红。"""
+限度：只认这些词（SPARQL 写成 service ex:p {}、或字符串里用转义换行隔开的小写 service 也不认）。源码里没有它们、经 model_query 等间接断言
+隔离的新用例查不到；已知的这类用例写在 REQUIRED 里，从清单删掉会红。
+另核对这个 job 真能起作用（weakened）：命令只是 pytest 加清单、没有 continue-on-error 等键、汇总 job `pytest` 要它 success。
+限度：不核对前面几步（装依赖等）、conftest.py、pytest.ini 与用例自身的 skip，也不核对 tools/check_shards.py。"""
 import ast, glob, os, re
 
 from conftest import ROOT
 
 TESTS = os.path.join(ROOT, "aisep-mcp", "tests")
 MECHANISM = re.compile(r"querybox|NetworkAttempt|SERVICE|no_network|seccomp|SIGSYS|sandbox_init|_confine"
-                       r"|(?i:\bservice\s+silent\b|\bservice\s*[<?:{#])")  # SPARQL 关键字不分大小写
+                       r"|(?i:\bservice\s+silent\b|\bservice\s*[<?$:{#])")  # SPARQL 关键字不分大小写
 # 路径相对 aisep-mcp/tests；整文件写「文件」，单个顶层定义写「文件::名字」
 EXCEPTIONS = {
     "test_actions_invariants.py": "只静态扫 actions.py 的源码，不起子进程，与架构无关",
     "test_actions.py::BAD_DEFS": "坏定义的数据表；带 SERVICE 的那一项已按 test_bad_definition_is_isolated[guard-service] 点名（REQUIRED 核对）",
 }
-# 断言隔离或紧邻其机制、但自身源码里没有上面的词，按机制查不到的用例：必须逐字（含参数）点名
+# 断言隔离或紧邻其机制、但自身源码里没有上面的词，按机制查不到的用例：必须逐字（含参数）点名，或整文件列入
 REQUIRED = {
     "test_readtools.py::test_T29_limit_kinds_timeout",
     "test_readtools.py::test_T29_parse_failed_and_allow_partial",
@@ -25,9 +28,9 @@ REQUIRED = {
 }
 
 
-def job_code(yml):
-    """no-network-x86 job 的文本，去掉注释行。"""
-    job = re.search(r"^  no-network-x86:\n((?:    .*\n|\n)+)", yml, re.M).group(1)
+def job_code(yml, name="no-network-x86"):
+    """一个 job 的文本，去掉注释行。"""
+    job = re.search(rf"^  {name}:\n((?:    .*\n|\n)+)", yml, re.M).group(1)
     return "\n".join(l for l in job.splitlines() if not l.lstrip().startswith("#"))
 
 
@@ -40,6 +43,37 @@ def dropped(yml, required):
     """required 里没逐字出现在 job 命令行（也没整文件列入）的条目。"""
     words = {w.strip("\"'") for w in job_code(yml).split()}
     return sorted(r for r in required if r not in words and r.split("::")[0] not in words)
+
+
+def weakened(yml):
+    """no-network-x86 或汇总 job 被改得挡不住失败的地方（按行文本核对，写法换样也算，要同步改这里）。"""
+    def keys(code, indent):
+        return re.findall(rf"^ {{{indent - 2}}}(?:-\s+|  )(\S[^:\n]*?)\s*(?::|$)", code, re.M)
+    out, x86, total = [], job_code(yml).rstrip() + "\n", job_code(yml, "pytest").rstrip()
+    if "PYTEST_ADDOPTS" in yml or re.search(r"^[\"']?(?:env|defaults)\b", yml, re.M):
+        out.append("工作流级 env / defaults 或 PYTEST_ADDOPTS")
+    if keys(x86, 4) != ["runs-on", "timeout-minutes", "steps"]:
+        out.append("no-network-x86 多了会改变结果的键")
+    if "    runs-on: ubuntu-latest\n" not in x86:
+        out.append("no-network-x86 的 runs-on")
+    # 最后一步只有 run 一个键（多了 if、continue-on-error、shell 这里就匹配不上）
+    run = re.search(r"^      - run: \|\n((?: {10}.*\n)+)\Z", x86, re.M)
+    cmds = [c.strip() for c in re.sub(r"\\\n\s*", "", run.group(1)).splitlines()] if run else []
+    if cmds[:-1] != ['test "$(uname -m)" = x86_64', "cd aisep-mcp/tests"] or not re.fullmatch(
+            r"python -m pytest(?: -q| -n \w+| -p no:cacheprovider| --durations=\d+)*"
+            r"(?: \"?test_\w+\.py(?:::\w+(?:\[[\w-]+\])?)?\"?)+", cmds[-1]):
+        out.append("no-network-x86 的命令不只是 pytest 加清单")
+    needs = re.search(r"^    needs: \[(.*)\]$", total, re.M)
+    if not needs or "no-network-x86" not in needs.group(1).split(", "):
+        out.append("pytest 的 needs 里没有 no-network-x86")
+    if "    if: ${{ !cancelled() }}\n" not in total or set(keys(total, 4)) - {"if", "needs", "runs-on", "timeout-minutes", "steps"}:
+        out.append("pytest 的 if 或 job 级的键")
+    last = total[total.rindex("\n      - "):].lstrip("\n")
+    test = last.splitlines()[-1].strip()
+    if keys(last, 8) != ["env", "run"] or "\n          X86: ${{ needs.no-network-x86.result }}\n" not in last \
+            or not re.fullmatch(r'test "\$\w+" = \w+(?: && test "\$\w+" = \w+)*', test) or 'test "$X86" = success' not in test:
+        out.append("pytest 最后一步不判 no-network-x86 是否 success")
+    return out
 
 
 def hits(src):
@@ -67,9 +101,13 @@ def sources():
             if os.path.abspath(f) != os.path.abspath(__file__)}
 
 
-def test_every_isolation_test_runs_on_x86():
+def gate_yml():
     with open(os.path.join(ROOT, ".github", "workflows", "gate.yml"), encoding="utf-8") as f:
-        yml = f.read()
+        return f.read()
+
+
+def test_every_isolation_test_runs_on_x86():
+    yml = gate_yml()
     listed, src = job_list(yml), sources()
     assert len(src) > 50 and len(listed) > 5, (len(src), len(listed))
     missing = unlisted(src, listed, EXCEPTIONS)
@@ -93,11 +131,57 @@ def test_the_guard_reports_unlisted_tests():
            "test_part.py": "def test_a():\n    'SERVICE'\ndef test_b():\n    'NetworkAttempt'\ndef test_c():\n    pass\n",
            "test_new.py": "from aisep import querybox\nQ = 'SERVICE'\n@mark('SERVICE')\ndef test_d():\n    pass\n",
            "test_lower.py": "def test_f():\n    'select * { service <http://x/> {} }'\ndef test_g():\n    'service silent x:y {}'\n",
+           "test_var.py": "def test_h():\n    'select * { service $s { ?x ?y ?z } }'\n",
            "test_clean.py": "def test_e():\n    'service', 'am4:Service ;'\n"}
     assert unlisted(src, listed, {}) == ["test_lower.py::test_f", "test_lower.py::test_g", "test_new.py::第 1 行", "test_new.py::Q",
-                                         "test_new.py::test_d", "test_part.py::test_b"]
-    assert unlisted(src, listed, {"test_new.py": "x", "test_lower.py": "x", "test_part.py::test_b": "x"}) == []
+                                         "test_new.py::test_d", "test_part.py::test_b", "test_var.py::test_h"]
+    assert unlisted(src, listed, {"test_new.py": "x", "test_lower.py": "x", "test_var.py": "x", "test_part.py::test_b": "x"}) == []
     # 必列：参数不同、只在注释里、名字更短都算缺；整文件列入算有
     assert dropped(yml, {"test_part.py::test_a[x]", "test_whole.py::test_z"}) == []
     assert dropped(yml, {"test_part.py::test_a[y]", "test_part.py::test_a", "test_commented.py::test_a"}) == [
         "test_commented.py::test_a", "test_part.py::test_a", "test_part.py::test_a[y]"]
+
+
+TAIL = "test_actions.py::test_slow_guard_times_out_without_writing\n"  # 清单最后一条，也是命令的结尾
+DURATIONS = "--durations=15 \\\n            test_query_no_network.py"
+STEP = "      - run: |\n          test \"$(uname -m)\" = x86_64\n"
+BYPASSES = {  # 名字: (原文, 改成)
+    "|| true": (TAIL, TAIL[:-1] + " || true\n"),
+    "; true": (TAIL, TAIL[:-1] + "; true\n"),
+    "管道": (TAIL, TAIL[:-1] + " | tee log\n"),
+    "后面再加一条命令": (TAIL, TAIL + "          true\n"),
+    "后面再加一步": (TAIL, TAIL + "      - run: true\n"),
+    "--deselect": (TAIL, TAIL[:-1] + " --deselect test_query_no_network.py\n"),
+    "-k": (DURATIONS, "-k readtools " + DURATIONS),
+    "--co": (DURATIONS, "--co " + DURATIONS),
+    "换成 echo": ("python -m pytest -q -n auto -p no:cacheprovider " + DURATIONS, "echo " + DURATIONS),
+    "set +e": (STEP, STEP.replace("          test", "          set +e\n          test")),
+    "去掉架构检查": (STEP, "      - run: |\n"),
+    "换机型": ("  no-network-x86:\n    runs-on: ubuntu-latest", "  no-network-x86:\n    runs-on: ubuntu-26.04-arm"),
+    "job 级 continue-on-error": ("  no-network-x86:\n", "  no-network-x86:\n    continue-on-error: true\n"),
+    "带引号的 continue-on-error": ("  no-network-x86:\n", "  no-network-x86:\n    \"continue-on-error\" : true\n"),
+    "job 级 if": ("  no-network-x86:\n", "  no-network-x86:\n    if: false\n"),
+    "步骤 continue-on-error": (STEP, STEP.replace("run: |", "continue-on-error: true\n        run: |")),
+    "步骤 if": (STEP, STEP.replace("run: |", "if: false\n        run: |")),
+    "步骤末尾的 continue-on-error": (TAIL, TAIL + "        continue-on-error: true\n"),
+    "PYTEST_ADDOPTS": (STEP, "      - run: echo PYTEST_ADDOPTS=--co >> $GITHUB_ENV\n" + STEP),
+    "工作流级 defaults": ("\njobs:\n", "\ndefaults: {run: {shell: \"bash -c 'bash {0} || true'\"}}\njobs:\n"),
+    "needs 去掉它": ("needs: [fixtures, pytest-shard, no-network-x86]", "needs: [fixtures, pytest-shard]"),
+    "汇总不判它": (' && test "$X86" = success', ""),
+    "汇总判成别的": ('test "$X86" = success', 'test "$X86" = failure'),
+    "汇总用 ||": ('&& test "$X86" = success', '|| test "$X86" = success'),
+    "汇总后再加一条命令": ('&& test "$ok" = 0\n  # 合并检查负例', '&& test "$ok" = 0\n          true\n  # 合并检查负例'),
+    "汇总取别的结果": ("needs.no-network-x86.result", "needs.fixtures.result"),
+    "汇总去掉 if": ("  pytest:\n    if: ${{ !cancelled() }}\n", "  pytest:\n"),
+    "汇总 continue-on-error": ("  pytest:\n", "  pytest:\n    continue-on-error: true\n"),
+    "汇总末步 continue-on-error": ("      - env:\n          FIXTURES", "      - continue-on-error: true\n        env:\n          FIXTURES"),
+}
+
+
+def test_the_x86_job_can_fail_the_required_check():
+    """清单齐全还不够：job 或汇总 job 被改得挡不住失败也要红。每种改法在真的 gate.yml 文本上改一处，必须报出来。"""
+    yml = gate_yml()
+    assert weakened(yml) == []
+    for name, (old, new) in BYPASSES.items():
+        assert yml.count(old) == 1, (name, yml.count(old))
+        assert weakened(yml.replace(old, new)), f"没挡住：{name}"
