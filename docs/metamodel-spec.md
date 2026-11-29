@@ -322,7 +322,7 @@ spike 里 AI 试验用的 7 元素标准答案，其实是无向的 3 跳邻域�
 | L1 | 闭世界：类型、必填项、禁用词汇、禁写直连三元组、禁手填 approvalState、悬空引用、记法混用、refines 层级、模块属性的定义域（§4） | pyoxigraph SPARQL | 每次写入 |
 | L2 | 枢纽关系表查表 + 派生捷径 Warning | pyoxigraph + Python | 每次写入 |
 | L3 | 完整 SHACL（含各记法自己的 shapes、闭合取值集）；视点不符（成员类型不在视点的 `arch:includesConcept` 里；`core-shapes.ttl` 对声明了 `arch:includesConcept` 的视点生效，如 ArchiMate、C4；Warning） | pyshacl，跑在**构建后的图**上 | pre-commit 和 CI |
-| L4 | 发现项：追溯缺口（Must 级的需求或验收标准没有测试用例，Warning；`inheritsHubRules=false` 的记法（BPMN、UML、C4）的节点被验证或实现（`aisep:Verification`、`aisep:Implementation` 的目标），却没有 `arch:refines` 链连到 `inheritsHubRules=true` 的节点，Warning）、`arch:refines` 指向已弃用或已被替换的节点（v0.2.1 R4，Warning）、孤立元素、ADR-024 恢复条件②的提示（同一模型声明了两个及以上能当批准人的干系人，指向追踪 issue #141） | pyoxigraph | CI、关口评审 |
+| L4 | 发现项：追溯缺口（Must 级的需求或验收标准没有测试用例，Warning；它经 `am4:Aggregation` 聚合的任一目标（通常是验收标准）被验证也算有测试用例；`inheritsHubRules=false` 的记法（BPMN、UML、C4）的节点被验证或实现（`aisep:Verification`、`aisep:Implementation` 的目标），却没有 `arch:refines` 链连到 `inheritsHubRules=true` 的节点，Warning）、`arch:refines` 指向已弃用或已被替换的节点（v0.2.1 R4，Warning）、孤立元素、ADR-024 恢复条件②的提示（同一模型声明了两个及以上能当批准人的干系人，指向追踪 issue #141） | pyoxigraph | CI、关口评审 |
 
 - 原型实测（采购例子，6 个文件）：L0–L2 用时 0.06–0.14 秒，L3 用时 4.7–5.6 秒，所以 **pre-commit 跑 L0–L3**。原型审计发现，有些错误只有一层能抓到（取值集只在 L3，直连三元组只在 L1），只跑其中一层就会漏。
 - L2 只查枢纽矩阵。BPMN、UML、DDD 自己的规则都在 L3，不另建快速表。

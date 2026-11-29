@@ -122,7 +122,7 @@ aisep.py build    [model files...]   -> build/graph.nq : sources + generated dir
                                         for ignored / ambiguous approval records
 aisep.py check    [model files...]   -> L0+L1+L2 ; exit 1 on any Violation
 aisep.py validate [model files...]   -> L3 per module scope (spec §10.2) on the BUILT graph ; exit 1 on Violation
-aisep.py findings [model files...]   -> L4 (trace gaps: Must-priority requirements/criteria without a test; BPMN/UML
+aisep.py findings [model files...]   -> L4 (trace gaps: Must-priority requirements/criteria without a test; BPMN/UML/C4
                                         nodes that are verified/implemented but reach no hub node via arch:Refines;
                                         arch:Refines to a deprecated/replaced node; isolated elements), never fails
 aisep.py gate     [model files...]   -> L0..L4 ATOMICALLY on one build (check + validate + findings); one combined
@@ -132,7 +132,8 @@ aisep.py query  FILE.rq|'SPARQL' [model files...]   -> over build graph + all on
 aisep.py impact <element IRI or prefixed name> [--mode depends|ripple] [--depth N] [--allow-invalid] [model files...]
                                      -> runs L0+L1+L2 first; any Violation -> refuses (exit 1, "fix the violations or pass
                                         --allow-invalid"); with --allow-invalid prints the result plus a warning banner (G9)
-aisep.py diagram --view IRI | --viewpoint … | --uml … | --process IRI | --list-processes | --ddd list --model SLUG  [-o OUT] [model files...]
+aisep.py diagram (--view IRI | --viewpoint NAME (--model SLUG | --of SCOPE [--model SLUG]) | --uml ClassDiagram --model SLUG |
+                  --uml list | --process IRI | --list-processes | --ddd list --model SLUG) [-o OUT] [model files...]
                                      -> ArchiMate, C4, UML or DDD view as SVG, or one BPMN process as BPMN 2.0 XML; read-only,
                                         not part of gate; options in full: the docstring of `tools/aisep.py`; layout by elkjs
                                         (Node and `npm ci --prefix tools/elk --ignore-scripts`)
@@ -140,8 +141,9 @@ aisep.py adm [<phase> --model <slug> [--check FILE.rq]... [--deliverable] [--out
                                      -> ADM wizard (`docs/specs/adm-wizard.md`): per phase, what the model already has and the
                                         gaps; gaps do not fail
 aisep.py test [--no-pytest]          -> runs every modules/*/tests fixture, every tests/acceptance/*.py (as a script; the diagram
-                                        ones need elkjs) and aisep-mcp/tests (pytest -n auto); --no-pytest skips aisep-mcp/tests
-                                        (CI runs it in its own jobs); summary table; exit 1 on failure
+                                        ones need elkjs, test_diagram_bpmn.py also `npm ci --prefix tools/bpmn-check
+                                        --ignore-scripts`) and aisep-mcp/tests (pytest -n auto); --no-pytest skips
+                                        aisep-mcp/tests (CI runs it in its own jobs); summary table; exit 1 on failure
 ```
 CI and pre-commit run **only** `aisep.py gate` (G10). `check` / `validate` / `findings` are partial, per-layer
 diagnostics for humans: e.g. a hand-written direct triple passes `validate` (L3) and is caught only by L1, so a pipeline
