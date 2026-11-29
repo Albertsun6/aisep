@@ -68,6 +68,13 @@ def inside(inner, outer):
         and inner[1] + inner[3] <= outer[1] + outer[3]
 
 
+def assert_in_view_box(svg):
+    """Every box lies inside the viewBox (a member outside it is drawn but cannot be seen)."""
+    x, y, w, h = map(float, ElementTree.fromstring(svg).get("viewBox").split())
+    for k, b in boxes(svg).items():
+        assert inside(b, (x, y, w, h)), k
+
+
 def rule_names(warnings):
     return {m.group(1) for w in warnings if (m := re.match(r"\[([a-z-]+)\]", w))}
 
@@ -99,6 +106,16 @@ def test_invalid_file_is_ignored_with_a_warning_and_its_etag(repo):
     r = render(repo, CONTAINERS)
     assert r["layout"]["source"] == "invalid" and r["svg"] == plain["svg"]
     assert any("[layout-view]" in w for w in r["warnings"])
+
+
+@pytest.mark.parametrize("raw", [b"[" * 100000, b'{"format":' * 50000], ids=["arrays", "objects"])
+def test_deeply_nested_file_is_invalid_not_a_crash(repo, raw):
+    plain = render(repo, CONTAINERS)
+    put(repo, CREL, raw)
+    r = render(repo, CONTAINERS)
+    assert r["svg"] == plain["svg"]
+    assert r["layout"] == {"path": CREL, "etag": hashlib.sha256(raw).hexdigest(), "source": "invalid"}
+    assert any("[layout-json]" in w for w in r["warnings"])
 
 
 @pytest.mark.parametrize("mode", ["workspace", "ref"])
@@ -142,11 +159,27 @@ def test_hits_minus_origin_are_the_stored_boxes(repo, mode):
         for k, (x, y, w, h) in want[view].items():
             assert (hits[k]["x"] - o["x"], hits[k]["y"] - o["y"]) == (x, y), k
             assert (hits[k]["width"], hits[k]["height"]) == (max(w, auto[view][k][2]), max(h, auto[view][k][3]))
+        assert_in_view_box(r["svg"])
     u = render(repo, USAGE, **kw)
     assert u["origin"] == {"x": 20 + 82, "y": 84}  # shifted right by LABEL_W + BAND_PAD
     assert min(h["x"] for h in u["hits"]) >= 20 + 82  # no box over the band label column
     c = render(repo, CONTAINERS, **kw)
     assert all(h["x"] >= 20 and h["y"] >= 72 for h in c["hits"])  # the boundary is not above the title block
+
+
+def test_ref_reads_the_commit_not_the_workspace(repo):
+    k = sorted(boxes(render(repo, CONTAINERS)["svg"], "element"))[0]
+    put(repo, UREL, layout_bytes(USAGE, {}))  # in the workspace only
+    assert render(repo, USAGE, ref="main")["layout"] == {"path": UREL, "etag": "absent", "source": "auto"}
+    committed, edited = (layout_bytes(CONTAINERS, {k: (x, y, 0, 0)}) for x, y in ((100, 40), (700, 300)))
+    put(repo, CREL, committed)
+    commit_all(repo, "layouts")
+    put(repo, CREL, edited)
+    for kw, raw, at in (({"ref": "main"}, committed, (100, 40)), ({}, edited, (700, 300))):
+        r = render(repo, CONTAINERS, **kw)
+        assert r["layout"]["etag"] == hashlib.sha256(raw).hexdigest()
+        h = next(h for h in r["hits"] if h["iri"] == k)
+        assert (h["x"] - r["origin"]["x"], h["y"] - r["origin"]["y"]) == at
 
 
 def test_natural_boxes_are_the_drawn_sizes(repo):
@@ -342,6 +375,24 @@ def test_c4_label_sits_on_the_longest_segment():
     assert abs(lx + lw / 2 - (x0 + x1) / 2) < 0.06 and abs(ly + lh / 2 - (y0 + y1) / 2) < 0.06
 
 
+@pytest.mark.parametrize("places", [((0, 0), (0, 400)), ((0, 0), (500, 0)), ((0, 0), (300, 400)), ((300, 400), (0, 0))],
+                         ids=["below", "right", "diagonal", "diagonal-up"])
+def test_c4_labels_of_one_pair_of_ends_do_not_cover_each_other(places):
+    """Three a->b and one b->a (their lines coincide): the label backgrounds in the SVG are pairwise disjoint, clear of
+    the view title, and within the viewBox."""
+    bxs = [c4box("a", "person"), c4box("b", "extsys")]
+    edges = [{"iris": [X + i], "source": X + s, "target": X + t, "a": X + s, "b": X + t, "implied": False,
+              "label": "调用" + i, "tech": "HTTP"} for i, s, t in (("u1", "a", "b"), ("u2", "a", "b"), ("u3", "b", "a"),
+                                                                   ("u4", "a", "b"))]
+    svg, _ = c4draw(bxs, edges, {X + n: node(*p, 200, 86) for n, p in zip("ab", places)})
+    rs = [tuple(float(v) for v in m) for m in
+          re.findall(r'<rect x="([-\d.]+)" y="([-\d.]+)" width="([\d.]+)" height="([\d.]+)" rx="3" class="elab-bg"/>', svg)]
+    assert len(rs) == 4
+    assert not any(inter(r, s) for i, r in enumerate(rs) for s in rs[:i])
+    _, _, w, h = map(float, ElementTree.fromstring(svg).get("viewBox").split())
+    assert all(inside(r, (0, 20 + 52, w, h - 20 - 52)) for r in rs)
+
+
 def test_t3_8_reserved_zones():
     """ArchiMate x = 0 would sit on the band label column; C4 y = 0 would put the boundary title over the view title.
     Both shift the drawing, origin absorbs it."""
@@ -473,6 +524,7 @@ def test_any_layout_draws_exactly_the_members(repo, shape):
     assert r["layout"]["source"] == "file" and set(h) == members
     assert set(re.findall(r'data-kind="relationship" data-iri="([^"]*)"', r["svg"])) == rels
     assert all(b[2] >= 168 and b[3] >= 54 for b in h.values())
+    assert_in_view_box(r["svg"])
     assert ("layout-orphan" in rule_names(r["warnings"])) == (shape == "orphans")
     if shape == "orphans":  # the orphan's far box does not stretch the drawing
         assert max(b[0] for b in h.values()) < 5000

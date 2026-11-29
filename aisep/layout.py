@@ -140,6 +140,8 @@ def parse(data):
         if isinstance(e, LayoutError):
             raise
         raise LayoutError("layout-format", "an integer literal is too long") from None
+    except RecursionError:
+        raise LayoutError("layout-json", "nested too deeply") from None
     return validate(obj)
 
 

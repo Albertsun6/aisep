@@ -21,7 +21,7 @@ The output is a pure function of (the model, the optional layout file of a decla
 layout (aisep/layout.py compose), stored leaf boxes keep their x, y and grow to the label's size, leaves without one are
 placed below their stored siblings clear of every other box, boundaries are the padded bounding box of their children
 (never stored), and relationships are orthogonal polylines between the final boxes (not obstacle-avoiding), the label
-at the middle of the longest segment; without one the drawing is ELK's, unchanged.
+at the middle of the longest segment (the lines of one pair of ends coincide; their labels are stacked there); without one the drawing is ELK's, unchanged.
 
 Shapes and colours follow the `c4node` renderer of the AISEP architecture document. The c4 module loads
 c4_viewpoints.ttl (for L3 and the view write tools, ADR-032 P2); this renderer still only names the four viewpoint IRIs
@@ -389,6 +389,9 @@ def _leaf(b, x, y, w, h):
     return out
 
 
+LABEL_GAP = 2  # between the stacked labels of one pair of ends
+
+
 def _with_layout(boxes, edges, pos, stored):
     """pos, routes, labels, gw, gh, leaf drawing order, shift, warnings of a declared view drawn from its layout."""
     leaves = {i: pos[i] for i in boxes if not boxes[i]["compound"]}
@@ -396,19 +399,23 @@ def _with_layout(boxes, edges, pos, stored):
                     parent={i: b["parent"] for i, b in boxes.items()},
                     containers={i for i in boxes if boxes[i]["compound"]}, container_min=lay._c4_container_min(boxes))
     pos = {**c["boxes"], **c["containers"]}
-    routes, labs = [], []
-    for e in edges:
-        pts = lay.route(pos[e["a"]], pos[e["b"]])
-        routes.append(pts)
-        ls = _edge_lines(e)
-        if not ls:
-            labs.append(None)
-            continue
+    routes = [lay.route(pos[e["a"]], pos[e["b"]]) for e in edges]
+    labs, pairs = [None] * len(edges), {}
+    for k, e in enumerate(edges):
+        if _edge_lines(e):
+            pairs.setdefault(frozenset((e["a"], e["b"])), []).append(k)
+    for ks in pairs.values():  # the lines of one pair of ends coincide, in both directions: stack their labels
+        pts = routes[ks[0]]
         p, q = max(zip(pts, pts[1:] or pts), key=lambda s: abs(s[1][0] - s[0][0]) + abs(s[1][1] - s[0][1]))
-        lw, lh = round(max(tw(t, px) for t, _, px in ls) + 8, 1), len(ls) * 15 + 4
-        labs.append(((p[0] + q[0]) / 2 - lw / 2, (p[1] + q[1]) / 2 - lh / 2, lw, lh))
-    gw = max((x + w for x, _, w, _ in pos.values()), default=0)
-    gh = max((y + h for _, y, _, h in pos.values()), default=0)
+        sizes = [(round(max(tw(t, px) for t, _, px in ls) + 8, 1), len(ls) * 15 + 4)
+                 for ls in (_edge_lines(edges[k]) for k in ks)]
+        y = max(0, (p[1] + q[1]) / 2 - (sum(lh for _, lh in sizes) + LABEL_GAP * (len(ks) - 1)) / 2)
+        for k, (lw, lh) in zip(ks, sizes):
+            labs[k] = ((p[0] + q[0]) / 2 - lw / 2, y, lw, lh)
+            y += lh + LABEL_GAP
+    drawn = [*pos.values(), *(r for r in labs if r)]
+    gw = max((x + w for x, _, w, _ in drawn), default=0)
+    gh = max((y + h for _, y, _, h in drawn), default=0)
     return pos, routes, labs, gw, gh, c["order"], c["shift"], c["warnings"]
 
 
