@@ -59,6 +59,8 @@ CASES = {  # name: (turtle, text that some L1-L2 finding of the case must contai
                    "]: notation mixing — bpmn relationship"),
     "mixing-own-endpoint": (f":rr a bpmn:SequenceFlow ; arch:source :bpmnStart ; arch:target [ a am4:Role ; {IN} ] ; {IN} .",
                             "bpmn relationship bpmn:SequenceFlow has endpoint models/"),
+    "refines-neutral": (f"[] a arch:Refines ; arch:source :chiefArchitect ; arch:target :supplier ; {IN} .",
+                        "]: arch:Refines endpoint notation"),
     "refines-level": (f"[] a arch:Refines ; arch:source [ a am4:Role ; {IN} ] ; arch:target [ a bpmn:Task ; {IN} ] ; {IN} .",
                       "]: arch:Refines must point"),
     "refines-level-ends": (f":rr a arch:Refines ; arch:source [ a am4:Role ; {IN} ] ; arch:target [ a bpmn:Task ; {IN} ] ; "
@@ -74,6 +76,12 @@ CASES = {  # name: (turtle, text that some L1-L2 finding of the case must contai
     "l2": (f"[] a am4:Assignment ; arch:source :quotation ; arch:target :supplier ; {IN} .", "]: illegal by ArchiMate"),
     "l2-source": (f":rr a am4:Assignment ; arch:source [ a am4:BusinessObject ; {IN} ] ; arch:target :supplier ; {IN} .",
                   "(am4rt:permitsAssignment): models/"),
+    "l2-target": (f":rr a am4:Assignment ; arch:source :quotation ; arch:target [ a am4:Role ; {IN} ] ; {IN} .",
+                  "-[am4:Assignment]-> models/"),
+    "l2-derived-ends": (f":rr a am4:Realization ; arch:source [ a am4:ApplicationComponent ; {IN} ] ; "
+                        f"arch:target [ a am4:Service ; {IN} ] ; {IN} .", "table permits models/"),
+    "l2-derived-target": (f":rr a am4:Realization ; arch:source :procurementSystem ; arch:target [ a am4:Service ; {IN} ] ; "
+                          f"{IN} .", "-[am4:Realization]-> models/"),
     "record": (":rec a aisep:ApprovalRecord ; aisep:approves :supplier ; aisep:gate [] ; aisep:approvedBy [] ; "
                "prov:generatedAtTime [] .", "aisep:gate models/"),
     "record-approver": (":rec a aisep:ApprovalRecord ; aisep:approvedBy [] .", "aisep:approvedBy models/"),
