@@ -137,8 +137,8 @@ def test_module_and_vendor_links_out_are_still_refused(repo, tmp_path, zone, kin
 
 
 def test_module_link_through_a_model_link_fails_closed(repo):
-    """The literal target is inside the snapshot, but a link under models/ is on the way: the workspace follows both,
-    ref mode answers an error for the whole read and never an answer without that module file."""
+    """The literal target is inside the snapshot, but a link under models/ is on the way: the workspace follows both
+    (here nothing loads the file); in ref mode the data filter cannot resolve the target and the whole read fails."""
     (repo / "models/procurement/real").mkdir()
     (repo / "models/procurement/real/s.txt").write_text(SECRET)
     os.symlink("real", repo / "models/procurement/d")

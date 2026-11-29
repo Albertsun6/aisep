@@ -124,7 +124,7 @@
 | 输入 | 读的内容 | 谁用 |
 |---|---|---|
 | 不传 `ref` | `repo` 这个 worktree 的磁盘文件（含未提交改动）。缺 `modules/` 或 `vendor/` 目录 → `MODULES_NOT_IN_REF`（目录在但内容不全仍可能报 `INTERNAL`） | 编码代理 |
-| `ref: "<分支/标签/sha>"` | 该 commit 的快照：先 `git ls-tree <commit> -- models modules vendor` 查哪些路径存在，再 `git archive` 存在的那些，解到系统临时目录，调用结束删除。缺 `modules/` 或 `vendor/`（附录 C 的独立模型仓库）→ `MODULES_NOT_IN_REF`，不静默改用服务器自带模块。`models/` 下的符号链接不保留目标（快照里写成指向自己的链接，谁也不能跟随），读到时与工作区一样记 `symlink`；其余成员照 tar 的 data 过滤器，`modules/`、`vendor/` 里指向快照外的链接让整次读取失败（`INTERNAL`）；其中要加载的文件若是经过 `models/` 里的链接才到目标，读不到（`ELOOP`），同样 `INTERNAL`。mergecheck 与 `record_approval` 的快照不做这一改写：这三个目录里任何指向快照外的链接都拒绝 | 工作台、`record_approval` 的 gate |
+| `ref: "<分支/标签/sha>"` | 该 commit 的快照：先 `git ls-tree <commit> -- models modules vendor` 查哪些路径存在，再 `git archive` 存在的那些，解到系统临时目录，调用结束删除。缺 `modules/` 或 `vendor/`（附录 C 的独立模型仓库）→ `MODULES_NOT_IN_REF`，不静默改用服务器自带模块。`models/` 下的符号链接不保留目标（快照里写成指向自己的链接，谁也不能跟随），读到时与工作区一样记 `symlink`；其余成员照 tar 的 data 过滤器，`modules/`、`vendor/` 里指向快照外的链接让整次读取失败（`INTERNAL`）；这两处的链接若要经过 `models/` 里的链接才到目标，也一样（`ELOOP`，不管这个文件是否被加载）。mergecheck 与 `record_approval` 的快照不做这一改写：这三个目录里任何指向快照外的链接都拒绝 | 工作台、`record_approval` 的 gate |
 
 - 快照里的 `modules/`、`vendor/` 也取自同一个 commit，所以"某 commit 上的 gate"可复现（vendor 8.4 MB，modules 0.9 MB；耗时在验收 T10 里量）。
 - `model_diff` 不物化快照：Git 引用模式只读 Git 对象；worktree 模式 base 侧读 Git 对象，head 侧读**按分支名定位到的那个工作区**的 `models/**/*.ttl`（§5.8）。它不用上表"不传 `ref` 读 `repo` 磁盘文件"的规则：读谁的工作区由 `head.worktree` 的分支名决定，与调用方从哪个 worktree 调用无关。
@@ -1021,7 +1021,7 @@ C4 范围：每个内部软件系统（`c4:SoftwareSystem`，不含外部系统�
 **布局**（ADR-032 第 6 款、第 9 款②，P3）：ArchiMate、C4 **声明视图**按布局文件 `models/<slug>/views/<主干>.layout.json`（格式见规范 §4「布局」）出图；图是（模型，可选布局文件）的纯函数，CLI `diagram --view` 读同一文件，仍逐字节相同。没有布局文件时与原来一样由 ELK 排布。
 
 - `origin: {x, y}`：图坐标（布局文件的坐标）原点在 SVG 里的位置，布局坐标 = 命中框坐标 − `origin`。ArchiMate、C4 的 SVG 结果（含投影）都有。内容会压进保留区（ArchiMate 左侧层带标签列、C4 标题）时整张图平移，平移量加进 `origin`，存的坐标不变。
-- `layout: {path, etag, source}`：`etag` 是布局文件原始字节的 sha256（工作区模式是磁盘字节，`ref` 模式是该提交里的 blob），没有文件为 `"absent"`，不是模式 100644 的普通文件（如符号链接）为 `"unsafe"`，不读内容（指向仓库外的链接也一样，两种模式同口径；`ref` 模式只有 `modules/`、`vendor/` 里指向快照外、或要加载而经过 `models/` 里链接的链接仍让整次读取回 `INTERNAL`，§3.3）。`source`：`"file"`（按布局文件画）、`"auto"`（没有文件）、`"invalid"`（文件无效，按没有布局画，`warnings` 加一条「布局文件无效，已忽略」，gate 另报 Violation）。投影没有这个字段；声明视图的本地名不是 `view-<小写主干>` 时也没有（不支持布局，ADR-032 P3）。文件清单与 gate 同一口径：工作区取已跟踪与未跟踪且未被忽略的（`lstat` 判模式、`O_NOFOLLOW` 打开），`ref` 模式只看 git 树。
+- `layout: {path, etag, source}`：`etag` 是布局文件原始字节的 sha256（工作区模式是磁盘字节，`ref` 模式是该提交里的 blob），没有文件为 `"absent"`，不是模式 100644 的普通文件（如符号链接）为 `"unsafe"`，不读内容（指向仓库外的链接也一样，两种模式同口径；`ref` 模式只有 `modules/`、`vendor/` 里指向快照外、或经过 `models/` 里链接的链接仍让整次读取回 `INTERNAL`，§3.3）。`source`：`"file"`（按布局文件画）、`"auto"`（没有文件）、`"invalid"`（文件无效，按没有布局画，`warnings` 加一条「布局文件无效，已忽略」，gate 另报 Violation）。投影没有这个字段；声明视图的本地名不是 `view-<小写主干>` 时也没有（不支持布局，ADR-032 P3）。文件清单与 gate 同一口径：工作区取已跟踪与未跟踪且未被忽略的（`lstat` 判模式、`O_NOFOLLOW` 打开），`ref` 模式只看 git 树。
 - 有布局时：已存叶子的 `x`、`y` 原样使用，`w`、`h` 不小于自然尺寸；没有已存位置的叶子仍画出，保留 ELK 给出的相对位置，按组（ArchiMate 按层，放在已存内容右侧、对齐本层；C4 按所属边界，放在同组已存兄弟下方）放置，并整体下移到不与任何叶子、也不与非祖先的外框相交；C4 外框由子节点推出；连线由服务端按最终坐标画直角折线，**不避障**，C4 连线标签放在最长一段的中点；同一对端点的多条连线（不分方向）会重合，没有 warning，C4 里它们的标签在那里上下错开；叶子按面积从大到小画（面积相同按 IRI），小框在上。每次都先跑一遍 ELK，所以没装 elkjs 时同样是 `RENDERER_UNAVAILABLE`。
 - 有布局时 `warnings` 另有以 `[<规则>] ` 开头的条目：`layout-incomplete`（每组一条，列出自动放置的成员）、`layout-orphan`、`layout-container-key`，以及几何问题 `layout-overlap`、`layout-occluded`、`layout-relationship-hidden`、`layout-sparse`、`edge-crosses-node`、`layer-band-overlap`、`layout-foreign-in-container`（判据同 gate，规范 §4；出图按全部成员的最终位置算，gate 只算已存的）。
 
