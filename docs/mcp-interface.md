@@ -28,7 +28,7 @@
 
 **一条隐含前提，写明**：MCP 写工具**不是唯一写入途径**。人和代理照样可以直接编辑 `.ttl`，最后都由 pre-commit 和 CI 的 `gate` 兜底。写工具的价值只有三点：生成 IRI、拒绝不合法的写入、级联删除。所以服务器不能假设文件只被自己改过。
 
-**不在本版**：视图语义写工具只在 `agent` 画像（§5.18、§5.19，ADR-032 P2）；布局写工具不在本版（看视图的两个只读工具 `model_list_views`、`model_render_view` 见 §5.15、§5.16）；改元素类型；diff 比较任意目录或 index（暂存区）内容（worktree 模式只按分支名定位工作区，见 §5.8）；跨仓库的模型差异；多仓库 AO 项目（`kind=workspace`）。
+**不在本版**：视图语义写工具只在 `agent` 画像（§5.18、§5.19，ADR-032 P2）；布局写工具 `view_set_layout` 见 §5.20（ADR-032 P3），看视图的两个只读工具 `model_list_views`、`model_render_view` 见 §5.15、§5.16；改元素类型；diff 比较任意目录或 index（暂存区）内容（worktree 模式只按分支名定位工作区，见 §5.8）；跨仓库的模型差异；多仓库 AO 项目（`kind=workspace`）。
 
 ---
 
@@ -40,25 +40,28 @@
 | 待批准关口：Proposed 元素、已有批准记录 | ✔ | — | `model_query` | `model.query` |
 | AI 进行中：每个会话按分支算改动元素数（含未提交改动） | ✔ `head:{worktree: branch}`、`detail:"summary"` | — | `model_diff`（worktree 模式） | `model.diff` |
 | 关口页：差异图 | ✔ `head:<commit>`、`detail:"items"`（只认已提交） | — | `model_diff`（Git 引用模式） | `model.diff` |
-| 关口页：校验结论 | ✔ `ref=headCommit` | — | `model_gate` | **新增**（G10） |
+| 关口页：校验结论 | ✔ `ref=headCommit` | — | `model_gate` | `model.gate`（**新增**，G10） |
 | 关口页：影响面 | ✔ `ref=headCommit` | ✔ 改之前评估 | `model_impact` | `model.impact` |
-| 触发批准（唯一写操作） | ✔ | ✘ 不列出（D1） | `governance_record_approval` | `governance.record_approval` |
+| 触发批准（写操作之一） | ✔ | ✘ 不列出（D1） | `governance_record_approval` | `governance.record_approval` |
 | 新增元素、关系 | 一期不做 | ✔ | `model_add_element`、`model_add_relationship` | 同名 |
 | 删除 | 一期不做 | ✔（先 `dryRun`） | `model_remove` | `model.remove` |
-| 改名称、英文名、定义（IRI 不变） | 一期不做 | ✔ | `model_set_labels`（§5.10） | **新增**（§3"改名只改标签"的写入口） |
-| 改其他属性（IRI、类型、端点不变；含改视图的视点） | 一期不做 | ✔ | `model_set_attributes`（§5.12） | **新增** |
+| 改名称、英文名、定义（IRI 不变） | 一期不做 | ✔ | `model_set_labels`（§5.10） | `model.set_labels`（**新增**，§3"改名只改标签"的写入口） |
+| 改其他属性（IRI、类型、端点不变；含改视图的视点） | 一期不做 | ✔ | `model_set_attributes`（§5.12） | `model.set_attributes`（**新增**） |
+| 看视图：列声明视图与可出图的投影 | ✔ 只读 | ✔ | `model_list_views`（§5.15） | 无（规范外） |
+| 看视图：画一张视图 | ✔ 只读 | ✔ | `model_render_view`（§5.16） | 无（规范外） |
 | 新建视图 | ✘ | ✔ | `model_add_view`（§5.18） | 无（规范外，ADR-032 P2） |
 | 增删视图成员 | ✘ | ✔ | `model_update_view_members`（§5.19） | 无（规范外，ADR-032 P2） |
+| 保存、删除视图布局（不进语义模型） | ✔ 非默认分支 | ✔ | `view_set_layout`（§5.20） | 无（规范外，ADR-032 P3） |
 | 写完快速自查 | — | ✔ | `model_check`（L0–L2） | `model.check` |
 | L3、L4 单层诊断 | — | ✔ | `model_validate`、`model_findings` | `model.validate`、`model.findings` |
 | 遗留违规清单（写前判定放过的旧违规） | ✔ "架构全景"违规计数徽标 | ✔ | `model_findings` 的 `openViolations`（§5.4） | `model.findings` |
-| 提交前统一结论 | — | ✔ | `model_gate` | 新增 |
+| 提交前统一结论 | — | ✔ | `model_gate` | `model.gate`（**新增**） |
 | 调用日志：被审计的写调用与动作调用（诊断用、不防篡改） | ✔ | ✘ 不列出 | `model_call_log`（§5.17） | 无（规范外，ADR-031） |
 | 看自己分支改了什么（含未提交） | — | ✔ | `model_diff`（worktree 模式） | `model.diff` |
-| 查看动作目录（参数 schema、步骤、前置检查提示） | ✔ 只读 | ✔ | `model_list_actions`（§5.13） | 无（规范外） |
-| 执行动作 | ✘ 不列出 | ✔ | `model_apply_action`（§5.14） | 无（规范外） |
+| 查看动作目录（参数 schema、步骤、前置检查提示） | ✔ 只读 | ✔ | `model_list_actions`（§5.13） | `model.list_actions`（**新增**，ADR-026） |
+| 执行动作 | ✘ 不列出 | ✔ | `model_apply_action`（§5.14） | `model.apply_action`（**新增**，ADR-026） |
 
-**工作台：只读 + 1 个写操作。编码代理：读写模型，不碰治理。**
+**工作台：只读 + 2 个写操作（批准、保存视图布局）。编码代理：读写模型，不碰治理。**
 
 工作台三个区域的调用：
 
@@ -121,7 +124,7 @@
 | 输入 | 读的内容 | 谁用 |
 |---|---|---|
 | 不传 `ref` | `repo` 这个 worktree 的磁盘文件（含未提交改动）。缺 `modules/` 或 `vendor/` 目录 → `MODULES_NOT_IN_REF`（目录在但内容不全仍可能报 `INTERNAL`） | 编码代理 |
-| `ref: "<分支/标签/sha>"` | 该 commit 的快照：先 `git ls-tree <commit> -- models modules vendor` 查哪些路径存在，再 `git archive` 存在的那些，解到系统临时目录，调用结束删除。缺 `modules/` 或 `vendor/`（附录 C 的独立模型仓库）→ `MODULES_NOT_IN_REF`，不静默改用服务器自带模块 | 工作台、`record_approval` 的 gate |
+| `ref: "<分支/标签/sha>"` | 该 commit 的快照：先 `git ls-tree <commit> -- models modules vendor` 查哪些路径存在，再 `git archive` 存在的那些，解到系统临时目录，调用结束删除。缺 `modules/` 或 `vendor/`（附录 C 的独立模型仓库）→ `MODULES_NOT_IN_REF`，不静默改用服务器自带模块。`models/` 下的符号链接不保留目标（快照里写成指向自己的链接，谁也不能跟随），读到时与工作区一样记 `symlink`；其余成员照 tar 的 data 过滤器，`modules/`、`vendor/` 里指向快照外的链接让整次读取失败（`INTERNAL`）；这两处的链接若要经过 `models/` 里的链接才到目标，也一样（`ELOOP`，不管这个文件是否被加载）。mergecheck 与 `record_approval` 的快照不做这一改写：这三个目录里任何指向快照外的链接都拒绝 | 工作台、`record_approval` 的 gate |
 
 - 快照里的 `modules/`、`vendor/` 也取自同一个 commit，所以"某 commit 上的 gate"可复现（vendor 8.4 MB，modules 0.9 MB；耗时在验收 T10 里量）。
 - `model_diff` 不物化快照：Git 引用模式只读 Git 对象；worktree 模式 base 侧读 Git 对象，head 侧读**按分支名定位到的那个工作区**的 `models/**/*.ttl`（§5.8）。它不用上表"不传 `ref` 读 `repo` 磁盘文件"的规则：读谁的工作区由 `head.worktree` 的分支名决定，与调用方从哪个 worktree 调用无关。
@@ -129,14 +132,14 @@
 - **`repo` 指向检出里伪造的仓库目录**（SEC-3）：形似 git 目录的普通目录（有 `HEAD`、`objects/`、`refs/`、`config`）不会被当成仓库（每次 git 调用都带 `-c safe.bareRepository=explicit`）：只读工具 → `NOT_A_GIT_REPO`，写工具 → `NOT_A_WORKTREE`。启动带 `--allow-root` 时，定位出的工作区顶层还必须是它所在仓库**登记过的工作区**：主工作区，或 `git worktree list` 列出的某个 linked worktree（realpath 比较）；主工作区又不能落在 `--allow-root` 之下另一个仓库的工作区里。否则 `NOT_A_GIT_REPO`（`details.reason`：`unregistered-worktree` 或 `nested-repository`）。这样挡住的有：检出里伪造的 `.git` 目录（嵌套仓库）、指回伪仓库的 `gitdir:` 文件（多层嵌套）、伪造的 linked worktree 管理目录（`commondir` 指向真 `.git`）、子模块。被拒之前，服务器在它里面只跑过 `rev-parse` 和 `worktree list`，这两条命令不执行任何配置里的命令。放在主检出里、登记过的 linked worktree（如 `.claude/worktrees/*`）照常可用。`--allow-root` 设成更大的外层仓库时，里面的仓库都会被当成嵌套仓库拒绝，应把它收窄到要用的仓库。不带 `--allow-root` 时不做这项检查（同根目录校验）。另外每次 git 调用都带 `-c core.fsmonitor=false`，作第二道防线。被接受的仓库自己配置的过滤器、钩子照常生效（`git archive` 快照、`model_diff` 的 `git status`、`governance_record_approval` 的提交）。
 - 多 worktree 不需要额外机制：同一仓库的 worktree 共享对象库和 refs，从哪个 worktree 调 `model_diff`（两种模式）、带 `ref` 的读取，结果都一样。
 - **按分支名定位出的 worktree 也要过根目录校验**（第二轮评审 R2-2、R2-19）：Git 允许 linked worktree 放在 `--allow-root` 之外，有仓库写权限的进程还能改 `.git/worktrees/<n>/gitdir` 让登记路径指向任意目录。所以 `model_diff` 的 worktree 模式（§5.8 第 0 步）和 `record_approval`（§5.9 第 7 步）定位出 W 后再做两项校验：`realpath(W)` 必须落在某个 `--allow-root` 之下，否则 `PATH_OUTSIDE_ROOT`；`git -C W rev-parse --git-common-dir` 的真实路径必须等于 `repo` 的 common dir，否则 `WORKTREE_NOT_FOUND`。
-- **工作区文件集合只有一个口径**（R2-16）：凡读工作区模型文件的地方（`model_check`/`validate`/`findings`/`gate` 不带 `ref` 时、写工具的基线、`model_diff` 的 worktree 模式、§5.9 的脏检查、仓库 pre-commit 钩子），文件集合一律 = `git ls-files -z -- models/`（已跟踪）∪ `git ls-files -z --others --exclude-standard -- models/`（未跟踪且未被忽略），只留 `.ttl`，含子目录里的文件（如每条批准记录一个文件的 `models/<slug>/governance/*.ttl`，§5.9 第 5 步，U2）；被忽略的文件和嵌套仓库里的文件不进入。原型缺省的 `glob(models/**/*.ttl, recursive=True)`（`aisep.py` 第 937 行）会读进被忽略文件、嵌套仓库，还会跟随目录链接，服务器不用它；钩子随之改用同一函数，否则 gate 校验的是一份不会被提交的内容。index 只用来确定文件集合，内容一律以磁盘为准。
+- **工作区文件集合只有一个口径**（R2-16）：凡读工作区模型文件的地方（`model_check`/`validate`/`findings`/`gate` 不带 `ref` 时、写工具的基线、`model_diff` 的 worktree 模式、§5.9 的脏检查、仓库 pre-commit 钩子），文件集合一律 = `git ls-files -z -- models/`（已跟踪）∪ `git ls-files -z --others --exclude-standard -- models/`（未跟踪且未被忽略），只留 `.ttl`，含子目录里的文件（如每条批准记录一个文件的 `models/<slug>/governance/*.ttl`，§5.9 第 5 步，U2）；被忽略的文件和嵌套仓库里的文件不进入。服务器、`tools/aisep.py`（不带文件参数时）和钩子共用同一函数 `aisep/gitio.py` 的 `model_files`，否则 gate 校验的是一份不会被提交的内容；只有不在 Git 检出里（如导出的压缩包）时，CLI 才退回 `glob(models/**/*.ttl, recursive=True)`，它会读进被忽略文件、嵌套仓库，还会跟随目录链接，服务器不用它。index 只用来确定文件集合，内容一律以磁盘为准。
 - **安全打开**（R2-10、R2-12）：工作区里的每个模型文件都从 `realpath` 后的 worktree 根目录描述符出发，逐级 `openat(…, O_NOFOLLOW)` 打开（Python：`os.open(name, flags | os.O_NOFOLLOW, dir_fd=…)`），**任何一级**是符号链接都不跟随；打开后 `fstat` 必须是普通文件。读侧不满足 → 该文件记入解析失败（`error: "symlink"` 或 `"not-regular"`，FIFO、设备文件不会把读阻塞住）；写侧（写工具、`record_approval` 新建 `governance/` 下的记录文件）不满足 → `PATH_OUTSIDE_ROOT`。只检查最后一级不够：把 `models/<slug>` 目录换成指向外部的链接，`ls-files` 照样从 index 列出其中的路径，普通 `open()` 会顺着上级目录读写到工作区外（评审实测）。
 
 ### 3.4 并发
 
 - 只读调用可并行，不加锁。读 Git 对象的调用（带 `ref`、`model_diff` 的 Git 引用模式）内容不可变，不受并发影响；读工作区的调用没有快照：`model_diff` 的 worktree 模式按 §5.8 第 4 步做前后核对；`model_check` 等诊断类读取不核对，读到保存中途的内容只会让这一次诊断不准，提交时的 gate 才是结论（G10）。
 - 写调用（工作台进程、各代理进程是不同服务器进程，所以必须跨进程）：
-  1. `flock` 锁**被写入的那个 worktree** 的 `$(git -C <worktree> rev-parse --git-dir)/aisep-write.lock`。`model_*` 写工具的目标就是 `repo`；`record_approval` 的目标是 `branch` 检出所在的 worktree（§5.9 第 7 步），**不是**调用方传的 `repo`。这样工作台对 worktree A 批准时，与 A 里代理的写入抢的是同一把锁。拿不到立即返回 `LOCKED`（可重试），不排队。不同 worktree 互不阻塞。进程死了锁自动释放。
+  1. `flock` 锁**被写入的那个 worktree** 的 `$(git -C <worktree> rev-parse --git-dir)/aisep-write.lock`。`model_*` 写工具的目标就是 `repo`；`record_approval` 与 `view_set_layout` 的目标是 `branch` 检出所在的 worktree（§5.9 第 7 步、§5.20），**不是**调用方传的 `repo`。这样工作台对 worktree A 批准时，与 A 里代理的写入抢的是同一把锁。拿不到立即返回 `LOCKED`（可重试），不排队。不同 worktree 互不阻塞。进程死了锁自动释放。
   2. 写前哈希核对：读入时记下目标文件 sha256；rename 前再算一次，不等就 `CONFLICT`（可重试）。**这不是真正的比较并交换**（R2-3）：外部编辑器、普通 `git` 命令不遵守 `aisep-write.lock`，在"核对哈希"与 `rename` 之间写入的内容会被静默覆盖。这个窗口只有毫秒级，v1 接受，列为已知限制（§9 附录 C）；不采用原子交换（Linux `renameat2(RENAME_EXCHANGE)`、macOS `renamex_np(RENAME_SWAP)`）再核对换出旧文件的做法：平台相关，换回时还有同样的窗口。T13 加一例：在核对之后、rename 之前注入外部写入，断言结果如上所述（被覆盖），证明文档如实。
   3. 替换：写临时文件 → `fsync` → `rename`。多个文件先全部写成临时文件，再依次 rename；进程内中途失败用内存里的原字节恢复，恢复前先比对文件仍等于本次写入后的哈希，不等就跳过（保留现场），其余文件照常回滚完，最后报 `CONFLICT`，**不可重试**，`details.kept: true`，`details.keptFiles` 列出所有因此未回滚、停在半写入状态的文件，`details.file` 为其中第一个（PR #34；`aisep/writer.py` 回滚处）。
   4. **不是崩溃原子的**：进程在两次 rename 之间被杀（SIGKILL、宿主断开时杀子进程、断电），工作区会停在部分写入。服务器无状态，不做恢复日志（调用日志 §3.6 不用于恢复）；兜底是 pre-commit 的 gate（部分写入通常留下悬空引用，L1 报错）和 `git diff` 人工恢复。验收 T13 注入 SIGKILL 证明 gate 能拦住。
@@ -162,7 +165,7 @@
 
 服务器对**被审计的调用**各追加一行 JSON 到本机文件，供事后排查诚实代理的误调用与被拒情况。它是 P1 的唯一例外（ADR-031），只是本机运维记录。
 
-- **挂钩点**：`aisep/server.py` 的 `on_call_tool`。被审计的工具：五个 `model_*` 写工具、两个视图写工具 `model_add_view`、`model_update_view_members`（§5.18、§5.19）、`model_apply_action`（`dryRun` 也记）、`governance_record_approval`。成功与被拒都记：参数校验（`INVALID_ARGUMENT`）、guard（`PRECONDITION_FAILED`）、删除两段式（`PLAN_REQUIRED`、`PLAN_STALE`）、`PATH_OUTSIDE_ROOT` 等，结果值即 §7.2 的错误码。调用名属于审计集合、但当前画像没有列出的（如 `agent` 画像调用 `governance_record_approval`），`on_call_tool` 仍以 JSON-RPC「Unknown tool」拒绝，日志结果记 `UNKNOWN_TOOL`：这是日志专用值，不是错误码，不进 §7.2。只读工具不记，既不在审计集合、也不在画像里的未知工具名也不记，所以 T4 照样成立。
+- **挂钩点**：`aisep/server.py` 的 `on_call_tool`。被审计的工具：五个 `model_*` 写工具、两个视图写工具 `model_add_view`、`model_update_view_members`（§5.18、§5.19）、`model_apply_action`（`dryRun` 也记）、`view_set_layout`（§5.20，`unchanged` 也记）、`governance_record_approval`。成功与被拒都记：参数校验（`INVALID_ARGUMENT`）、guard（`PRECONDITION_FAILED`）、删除两段式（`PLAN_REQUIRED`、`PLAN_STALE`）、`PATH_OUTSIDE_ROOT` 等，结果值即 §7.2 的错误码。调用名属于审计集合、但当前画像没有列出的（如 `agent` 画像调用 `governance_record_approval`），`on_call_tool` 仍以 JSON-RPC「Unknown tool」拒绝，日志结果记 `UNKNOWN_TOOL`：这是日志专用值，不是错误码，不进 §7.2。只读工具不记，既不在审计集合、也不在画像里的未知工具名也不记，所以 T4 照样成立。
 - **位置**：`<git-common-dir>/aisep/calls.jsonl`，按 §3.3 所述只由启动参数决定（第一个 `--allow-root` 所在仓库 → `--repo` → 都没有则不写、启动时与每次被审计调用时在 stderr 警告）；不用 cwd 兜底。不进工作区、不进模型图（`model_query` 查不到）、不推远端，不做轮转。
 - **并发**：追加前拿仓库级 `flock`（`<git-common-dir>/aisep/calls.lock`），再用 `O_APPEND` 一次写入一整行。
 - **字段**：每行 `{"v": 1, "measured": {…}, "declared": {…}}`。行格式是对外契约（`model_call_log` 原样返回日志行）：改格式就升 `v`，读工具同时认新旧版本。
@@ -171,7 +174,7 @@
     - `request`：服务端**收到**的结构性参数（Albert 2026-11-27 第 14 条：结构性参数放这里，不算调用方声明）。`argsSha256`（参数按键排序的紧凑 UTF-8 JSON 的 sha256，`sha256:` 前缀）；`model`（参数 `model`：slug 或 IRI，没有为 `null`）；`iris`（参数 `iri`、`source`、`target`、`approvedBy`、`view` 的值与数组参数 `approves`、`members`、`add`、`remove` 的各项，`model_apply_action` 再加动作 `iriParams` 列出的参数值，`model_update_view_members` 再加级联摘掉的关系成员（`cascaded`），新增元素、关系、视图成功时再加生成的 IRI；数组参数从入参直接收，所以在参数校验阶段就被拒的调用也记得到视图与成员 IRI；**只记前 50 项**，另有 `irisCount`（总项数）与 `irisSha256`（整个列表按键排序的紧凑 UTF-8 JSON 的 sha256，同 `argsSha256` 的算法），所以 `approves` 等列表再长，一行的长度也有上限）；`actionId`、`actionVersion`、`definitionDigest`（该动作的 `owl:versionInfo` 与单个动作的 `definitionDigest`，§5.13；找到定义后才有，不记整份 `catalog.ttl` 的哈希）；`dryRun`、`planDigestGiven`（只记有没有带 `planDigest`）——工具没有这个参数时为 `null`；`repoArg`（调用方传的 `repo`，供排查 `PATH_OUTSIDE_ROOT`）。这些都是调用方给的值，被拒的调用也照记，所以**只有通过形状校验且不超长的才记原值**，否则只记 `{"sha256": "sha256:<该字符串 UTF-8 的哈希>"}`（拍板第 14 条「只返回哈希与标识符」）：IRI（含 `iris` 每一项、`model` 的 IRI 形式）须是不含空白的 ASCII IRI 或 CURIE（`scheme:` 开头），不超过 512 字符；`model` 的 slug 形式按模型 slug 规则；`actionId` 按动作 id 规则（`[a-z][a-z0-9-]{0,63}`）；`repoArg` 须是只含 `A–Z a–z 0–9 . _ ~ @ + / -` 的绝对路径，不超过 1024 字符。值不是字符串时记 `null`。各字符串在算哈希前按 UTF-8 编码，孤立代理项按 `surrogatepass` 原样编码（`argsSha256`、`irisSha256` 与 `{"sha256": …}` 同一口径）。`slug` 参数不记。标签、定义、gherkin 这类正文一律不记。**注意**：`model_add_element` 不给 `slug` 时，服务端用 `altLabel` 的 camelCase 生成 IRI（§5.2），这个 IRI 通过 IRI 校验、会作为生成的 IRI 原样进 `iris`，于是英文名的字母数字部分会以 camelCase 形式出现在日志里；不希望如此时显式给 `slug`。结果为 `UNKNOWN_TOOL` 的行不解读参数：只有 `argsSha256`，其余为 `null`（含 `irisCount`、`irisSha256`），`iris` 为 `[]`。
     - `outcome` 只记错误码，不记错误的 `message`、`details`、`hint`（拒绝原因写在 `details` 里，可能带调用方原值）。
     - `target`：目标工作区 `{worktree, branch, head}`，还没定位到工作区就被拒时为 `null`。`worktree` 按 `repoArg` 的规则校验，不合规只记 `{"sha256": …}`。
-    - `files`：每个被写文件 `{path, before, after}`（相对工作区的路径，改前、改后的 `sha256:` 哈希；新建文件的 `before` 为 `null`）。`path` 可能来自调用方的 `file` 参数，所以按 `repoArg` 的字符规则校验（相对路径，只含 `A–Z a–z 0–9 . _ ~ @ + / -`，不超过 1024 字符），不合规（如中文文件名）只记 `{"sha256": …}`。**统一口径**：列出本次调用写下、调用结束时仍留在磁盘上的文件，`after` 一律是本次写下的内容的哈希（不是调用结束时的现状）。成功时是全部写入；回滚时，已恢复或删掉（或已被别人删掉）的不列，因别人改过而保留在磁盘上的照列——写工具是 `details.keptFiles` 里的文件，`governance_record_approval` 是 `details.fileKept` 的记录文件，或被别的提交带走的记录文件。没写文件时为空。
+    - `files`：每个被写文件 `{path, before, after}`（相对工作区的路径，改前、改后的 `sha256:` 哈希；新建文件的 `before` 为 `null`，`view_set_layout` 删掉文件时 `after` 为 `null`）。`path` 可能来自调用方的 `file` 参数，所以按 `repoArg` 的字符规则校验（相对路径，只含 `A–Z a–z 0–9 . _ ~ @ + / -`，不超过 1024 字符），不合规（如中文文件名）只记 `{"sha256": …}`。**统一口径**：列出本次调用写下、调用结束时仍留在磁盘上的文件，`after` 一律是本次写下的内容的哈希（不是调用结束时的现状）。成功时是全部写入；回滚时，已恢复或删掉（或已被别人删掉）的不列，因别人改过而保留在磁盘上的照列——写工具是 `details.keptFiles` 里的文件，`governance_record_approval` 是 `details.fileKept` 的记录文件，或被别的提交带走的记录文件。没写文件时为空。
     - `approval`：`{commit, activity}`，只出现在成功的 `governance_record_approval` 行里，只用来关联。
   - `declared`（调用方声明）：`clientInfo`（stdio 取 `initialize` 的；HTTP 取每次请求 `params._meta` 的，§3.2），只保留字符串字段 `name`、`version`、`title`，各截到 128 字符，其余字段与非字符串值丢弃；`governance_record_approval` 行另有 `activity`（`{agent, sessionRef}`；`UNKNOWN_TOOL` 行不记）。`activity` 是调用方给的值，被拒的调用也照记，所以与 `request` 同样**只有通过形状校验的才记原值**，否则只记 `{"sha256": …}`：`agent` 按上面的 IRI 规则（不超过 512 字符），`sessionRef` 按 `governance_record_approval` 自己的规则（可见 ASCII 字符，不含空白，1–200 字符）；值不是字符串时记 `null`。声明字段只用来关联，任何判定都不能用；`declared` 组的字段不出现在 `measured` 下。
 - **读取**：`workbench` 画像经只读工具 `model_call_log` 读（§5.17）；`agent` 画像不列出它。
@@ -184,7 +187,7 @@
 
 **命名**：线上名一律小写加下划线（`model_diff`）。Anthropic API 的工具名不允许点号；MCP 规范虽允许点号，已有客户端会过滤带点的名字（三份草案各自查证，出处见附录 B）。规范 §8.3 的点号名保留为逻辑名，一一对应（§9 改文）。
 
-**annotations**：除 `governance_record_approval` 外 `openWorldHint: false`（只操作本地仓库；`model_query` 拒绝 `SERVICE`，见 F6）。`governance_record_approval` 为 `true`：它会跑仓库里任意的 pre-commit 钩子，钩子可能访问外部。annotations 只是提示，不代替服务端校验。
+**annotations**：除 `governance_record_approval`、`view_set_layout` 外 `openWorldHint: false`（只操作本地仓库；`model_query` 拒绝 `SERVICE`，见 F6）。这两个为 `true`：它们提交，会跑仓库里任意的 pre-commit 钩子，钩子可能访问外部。annotations 只是提示，不代替服务端校验。
 
 | 工具（线上名） | §8.3 逻辑名 | readOnly | destructive | idempotent | 原型 CLI | 实现 |
 |---|---|---|---|---|---|---|
@@ -195,19 +198,20 @@
 | `model_gate` | `model.gate`（**新增**） | true | — | true | `gate` | 复用 |
 | `model_impact` | `model.impact` | true | — | true | `impact` | 复用；路径结构化；未知元素报错（有意变更） |
 | `model_diff` | `model.diff` | true | — | true（Git 引用模式结果只随 commit 变；worktree 模式结果随工作区内容变，但调用本身不改任何东西） | 无 | **新实现**；`head` 可为 Git 引用或 `{worktree: <分支名>}`（§5.8） |
-| `model_branches` | 无（工作台专用，不对应规范 §8.3 的操作） | true | — | true（结果只随引用变；调用本身不改任何东西，不 fetch） | 无 | **新实现**：列本地分支及其 Git 事实，供工作台进关口页（§5.11） |
+| `model_branches` | 无（规范外，工作台专用） | true | — | true（结果只随引用变；调用本身不改任何东西，不 fetch） | 无 | **新实现**：列本地分支及其 Git 事实，供工作台进关口页（§5.11） |
 | `model_add_element` | `model.add_element` | false | false | true（同参数重放 = 无变化） | 无 | **新实现**（校验复用 `check`） |
 | `model_add_relationship` | `model.add_relationship` | false | false | true（同类型同端点 = 返回已有） | 无 | **新实现**（校验复用 `check`） |
 | `model_remove` | `model.remove` | false | **true** | true（带 `planDigest` 重放、目标已不在 → 成功，`changed:false, alreadyAbsent:true`，同 add 的 `changed:false`） | 无（§8.2 未原型化） | **新实现** |
 | `model_set_labels` | `model.set_labels`（**新增**） | false | **true**（覆盖原值，不是追加；原值留在 Git 历史里） | true（同参数重放 = 无变化） | 无 | **新实现**（校验复用 `check`） |
 | `model_set_attributes` | `model.set_attributes`（**新增**） | false | **true**（按谓词整体替换原值；原值留在 Git 历史里） | true（同参数重放 = 无变化） | 无 | **新实现**（校验复用 `check`，§5.12） |
-| `model_list_actions` | 无（规范外） | true | — | true | 无 | **新实现**：列动作目录（§5.13） |
-| `model_apply_action` | 无（规范外） | false | **true**（目录里有含删除步骤的动作；按目录内容逐个变就会让 `tools/list` 随数据变，所以固定按最坏情形标） | true（各步互不覆盖的动作同参数重放 = 无变化，边界见 §5.14） | 无 | **新实现**：把现有写工具的计划函数按目录组合，交给一次 §5.1 写入（§5.14） |
+| `model_list_actions` | `model.list_actions`（**新增**） | true | — | true | 无 | **新实现**：列动作目录（§5.13） |
+| `model_apply_action` | `model.apply_action`（**新增**） | false | **true**（目录里有含删除步骤的动作；按目录内容逐个变就会让 `tools/list` 随数据变，所以固定按最坏情形标） | true（各步互不覆盖的动作同参数重放 = 无变化，边界见 §5.14） | 无 | **新实现**：把现有写工具的计划函数按目录组合，交给一次 §5.1 写入（§5.14） |
 | `model_list_views` | 无（规范外） | true | — | true | `diagram`（选视图部分） | **新实现**：列声明视图与可出图的投影（ArchiMate、C4、BPMN、UML、DDD），每项带出图参数（§5.15） |
 | `model_render_view` | 无（规范外） | true | — | true（同一模型字节相同） | `diagram` | 复用 `aisep/diagram.py`、`diagram_c4.py`、`diagram_uml.py`、`diagram_ddd.py` 出 SVG，`diagram_bpmn.py` 出 BPMN 2.0 XML（§5.16） |
 | `model_call_log` | 无（规范外，ADR-031） | true | — | true（结果随日志文件增长而变；调用本身不改任何东西，也不记日志） | 无 | **新实现**：分页读调用日志（§5.17） |
 | `model_add_view` | 无（规范外，ADR-032 P2） | false | false | **false**（重放得 `IRI_EXISTS`，不是同一结果） | 无 | **新实现**：新建声明视图（§5.18） |
 | `model_update_view_members` | 无（规范外，ADR-032 P2） | false | **true**（会删 `arch:inView` 三元组） | true（集合语义，同参数重放 = 无变化） | 无 | **新实现**：增删视图成员（§5.19） |
+| `view_set_layout` | 无（规范外，ADR-032 P3） | false | **true**（`layout: null` 删文件） | true（重放不再产生效果：旧 `ifMatch` 得 `CONFLICT`，新 `ifMatch` 得 `unchanged`） | 无 | **新实现**：提交一张声明视图的布局文件（§5.20） |
 | `governance_record_approval` | `governance.record_approval` | false | false | true（完全重复的请求不写；去重键含调用方给的 `headCommit`，重放稳定） | 无 | **新实现**（gate 复用） |
 
 **画像**：启动参数 `--profile agent|workbench|all`，决定 `tools/list` 列出哪些工具。按进程定，不按连接变（满足 2026-07-28"`tools/list` 不得随连接变化"）。
@@ -215,12 +219,26 @@
 | 画像 | 列出 |
 |---|---|
 | `agent` | 除 `governance_record_approval`、`model_branches`、`model_call_log` 外全部 |
-| `workbench` | `model_query`、`model_findings`、`model_gate`、`model_impact`、`model_diff`、`model_branches`、`model_call_log`、`governance_record_approval`、`model_list_views`、`model_render_view`、`model_list_actions`（只读；不列 `model_apply_action`，Albert 2026-11-27 定） |
+| `workbench` | `model_query`、`model_findings`、`model_gate`、`model_impact`、`model_diff`、`model_branches`、`model_call_log`、`governance_record_approval`、`model_list_views`、`model_render_view`、`model_list_actions`（只读；不列 `model_apply_action`，Albert 2026-11-27 定）、`view_set_layout`（ADR-032 第 1 款） |
 | `all` | 全部（测试用） |
 
-画像**不是安全边界**：代理可以直接手写 Turtle 伪造批准记录，真正的约束是代码评审和分支保护。画像只防"顺手调用"。
+画像**不是安全边界**：代理可以直接手写 Turtle 伪造批准记录，形状合法的伪造机械上没有人拦，批准是否出自批准人本人靠流程约定（`AGENTS.md`「分支与合并」：AI 不得以 Albert 的名义新增批准记录）与事后提醒（#218）。画像只防"顺手调用"。
 
-**加了十个规范外的工具**：`model_gate`、`model_set_labels`、`model_set_attributes`、`model_list_actions`、`model_apply_action`、`model_list_views`、`model_render_view`、`model_call_log`、`model_add_view`、`model_update_view_members`。`model_gate` 的理由：G10 规定提交和 CI 只认 gate，关口页和代理提交前自检都要这个结论；§8.3 漏列了它。`model_set_labels`：规范 §3 规定"改名只改标签"，§8.3 却没有对应的写工具；用户在另一会话拍板加入（2026-11-20，合并时并入，§5.10）。其他辅助工具（列元素、查词汇）一期不加，见 D4。`model_set_attributes`：补上非标签属性的修改入口（Albert 2026-11-25 放行阶段 A 时随之加入，§5.12）。`model_list_actions`、`model_apply_action`：动作目录的两个固定入口，把几次写工具调用合成一次写入（§5.13、§5.14）。`model_list_views`、`model_render_view`：工作台「能看视图」的第一阶段（2026-11-27），只读（§5.15、§5.16）。`model_add_view`、`model_update_view_members`：ADR-032 P2 的视图语义写，只进 `agent` 画像；新建视图要铸 `{model}view-{slug}` 并写进 `models/<slug>/views/`，现有写工具的 `slug` 与落点都不允许，且视图要按 ADR-032 第 4 款做写入拒绝，所以单立两个工具（§5.18、§5.19）；改视点仍用 `model_set_attributes`，删视图仍用 `model_remove`。`model_call_log`：只读，给工作台读服务端调用日志（ADR-031，Albert 2026-11-27 拍板第 14 条，§3.6、§5.17）。
+**原 §8.3 之外加的工具**，按规范 §8.3 现状分两组（表中「**新增**」与「规范外」同此口径）：
+
+- **规范内新增**（本设计加入，规范 §8.3 已列）：
+  - `model_gate`：G10 规定提交和 CI 只认 gate，关口页和代理提交前自检都要这个结论；原 §8.3 漏列了它。
+  - `model_set_labels`：规范 §3 规定"改名只改标签"，原 §8.3 没有对应的写工具；用户在另一会话拍板加入（2026-11-20，合并时并入，§5.10）。
+  - `model_set_attributes`：补上非标签属性的修改入口（Albert 2026-11-25 放行阶段 A 时随之加入，§5.12）。
+  - `model_list_actions`、`model_apply_action`：动作目录的两个固定入口，把几次写工具调用合成一次写入（ADR-026，§5.13、§5.14）。
+- **规范外**（规范 §8.3 没有）：
+  - `model_branches`：只读，工作台专用，列本地分支供进关口页（§5.11）。
+  - `model_list_views`、`model_render_view`：工作台「能看视图」的第一阶段（2026-11-27），只读（§5.15、§5.16）。
+  - `model_add_view`、`model_update_view_members`：ADR-032 P2 的视图语义写，只进 `agent` 画像；新建视图要铸 `{model}view-{slug}` 并写进 `models/<slug>/views/`，现有写工具的 `slug` 与落点都不允许，且视图要按 ADR-032 第 4 款做写入拒绝，所以单立两个工具（§5.18、§5.19）；改视点仍用 `model_set_attributes`，删视图仍用 `model_remove`。
+  - `view_set_layout`：ADR-032 P3，保存视图布局，不进语义模型（§5.20）。
+  - `model_call_log`：只读，给工作台读服务端调用日志（ADR-031，Albert 2026-11-27 拍板第 14 条，§3.6、§5.17）。
+
+其他辅助工具（列元素、查词汇）一期不加，见 D4。
 
 ---
 
@@ -265,6 +283,7 @@
    **遗留违规从哪来**：pre-commit 的 gate 遇任何违规（不分新旧）都拦提交，所以正常流程下主分支和已提交内容里没有违规；已提交内容里的遗留违规只在两种情形出现：有人 `git commit --no-verify` 绕过钩子，或规则升级（新版本模块让原来合法的内容变成违规）。另外，写工具的基线读的是工作区，同一工作区里人或代理直接编辑 Turtle 造成、尚未提交的违规也会算进 B、标 `preexisting:true`；它们到提交时照样被 gate 拦下。写前只拒新增违规，是为了这两种情形下写工具不被一条无关的旧违规卡死，不是放宽提交门槛。
    **视图成员级判定**（ADR-032 第 4 款，P2）：计划带视图检查（两个视图写工具；`model_set_attributes` 改视图的视点；动作里这些步骤的并集）时，L0–L2 判定通过后、仍持锁时，对每张视图在 B 与 C 上分别算成员级问题（规则 `view-member-model`、`view-member-notation`、`view-relationship-endpoint`，§5.19），按实例键的多重集比较：C 比 B 多出的 → `WRITE_REJECTED`，`details.viewProblems` 列出；两边都有的在结果的 `preexistingViewProblems` 里报出，不阻塞（与上面「基线已有违规不阻塞」同口径）。视图级条件（`arch:inModel` 恰好一个、视点恰好一个且可写）不在这里比较，每次调用都硬判。这一判定只在写入路径上跑，不进 L0–L4，`gate` 不变。
 6. **图等价断言（写盘前）**：在内存里解析候选文本，得到的图必须等于"旧图 − 计划删除的三元组 + 计划新增的三元组"。不等 → `EDIT_UNSAFE`，不写（例如作者把两个主语写在一个块里）。磁盘上只会出现通过断言的内容。
+   **治理记录类型检查**（#167）：断言之后、第 5 步判定之前，计划的增删碰到批准记录、AI 活动、AI 代理（`aisep:ApprovalRecord`、`aisep:AgentActivity`、`aisep:AIAgent` 及子类，且带 `arch:inModel`）的实例，或使这类实例有增减 → `PROTECTED_RESOURCE`。`details`：`reason: "governance-type"`、`iri`、`types`（该实例所属的受保护类）、`iris`（全部命中的）。工作区里已有这类实例且写成匿名空白节点（`[]`；写 `_:b` 的标识固定，不在此列）时，它的标识每次解析都不同、写入前后无法比对，`model_*` 写工具与动作凡要改文件的都被拒绝；空白节点在 `iri`、`iris` 里按「文件: blank node [ 三元组 ]」的稳定文本给出，不给随机标识（内容完全相同的在 `iris` 里合成一条），另有 `details.blankNodes: [{ file, node, types }]` 每个节点一条（`node` 为同一文本）。出路：改成命名 IRI 或删掉那段手写内容（批准记录只能由批准流程产生）。
 7. `dryRun: true` 到此返回，不写。
 8. 落盘（§3.4 的比较并交换 + 替换）。
 9. **不 `git add`、不提交**（§8.3 改文；Q6=A 已拍板，第①项）。结果列出改动的文件和前后 sha256，由代理随代码一起提交，pre-commit 的 gate 把关。提交前这些改动对工作台也看得见：`model_diff` 的 worktree 模式直接比较工作区（§5.8，Q6 条件一）。
@@ -414,7 +433,7 @@
 
 **仓库外引用不检查**：附录 C 的独立模型仓库里指向 T 的引用看不到，删除后会在那边悬空。hint 和附录 C 写明这一点。
 
-5. **布局**：`model_remove` 不改布局文件（`models/<slug>/views/*.layout.json`，ADR-032 第 6 款）。被删元素留下的键是孤儿键、被删视图留下的是孤儿文件：出图忽略，gate 只给 Warning；下一次布局写（ADR-032 P3 的 `view_set_layout`）丢弃孤儿键。
+5. **布局**：`model_remove` 不改布局文件（`models/<slug>/views/*.layout.json`，ADR-032 第 6 款）。被删元素留下的键是孤儿键、被删视图留下的是孤儿文件：出图忽略，gate 只给 Warning；下一次 `view_set_layout`（§5.20）丢弃孤儿键。
 6. **判定**：
    - 有拒绝项 → `REFERENCED`，`details.plan.blockers` 列出 `{subject, predicate, file}`，hint："改用 `owl:deprecated true` + `dcterms:isReplacedBy` 退役，元素会推导为 Superseded（§6.6、§7.2）"。
    - `cascade: false` 且计划不只 T 本身（`|D| > 1` 或有摘除）→ `CASCADE_REQUIRED`，返回完整计划，hint："确认后传 `cascade: true` 和 `planDigest`"。
@@ -479,7 +498,7 @@
 
 - `direction`：`forward`（原型 `→`）、`backward`（`←`）、`related`（`~`，只出现在第 1 跳）。
 - `items` 最多 500 条，超了带 `truncated: true`（§3.5）。
-- 结果条目集合与原型 CLI 相同（采购例子 depends 14 个、ripple 16 个，F3）。
+- 结果条目集合与原型 CLI 相同（采购例子 depends 15 个、ripple 17 个；F3 的 14、16 是 2026-11-20 原型时的实测值）。
 
 ### 5.8 `model_diff`（重点）
 
@@ -751,7 +770,7 @@ CI 设为受保护分支的必需检查，PR 每次更新都跑；合并前由�
 
 批准专用 PR **只免"再过 AISEP 关口"**：上面"合并时校验"的全部检查项、合并前重算和下文的发布标签检查照跑。第三轮 I（只能批准与主线当前内容一致的版本，内容已变须重新选 R）已并入检查项 7：批准专用 PR 的 M 只比 T 多记录文件，"evidence 快照与 M 一致"即被批准对象在 `evidence..T` 之间未被修改或删除（核对轮 5）。不满足判定条件的按普通 PR 处理。判定由 CI 执行，负例见 T39。
 
-批准专用 PR 按 ADR-021 第 1 款合并：协调会话机械核对它只含一个从被批准提交拉出的合法批准提交、`mergecheck` 通过后即合并，不需要独立评审（原为「仍须人工 PR 批准」，U4②）。信任模型同 §4：判据只验证提交的形状，不验证批准是否真由工作台和真人做出；有写权限的人或代理照样能手写一个合法形状的批准提交，挡住它的是「AI 不得新增批准记录」的硬规则与分支保护。不引入签名或托管平台审批证明（第三轮 A 部分接受）。
+批准专用 PR 按 ADR-021 第 1 款合并：协调会话机械核对它只含一个从被批准提交拉出的合法批准提交、`mergecheck` 通过后即合并，不需要独立评审（原为「仍须人工 PR 批准」，U4②）。信任模型同 §4：判据只验证提交的形状，不验证批准是否真由工作台和真人做出；有写权限的人或代理照样能手写一个合法形状的批准提交，机械上没有人拦。批准是否出自批准人本人，靠流程约定（`AGENTS.md`「分支与合并」：AI 不得以 Albert 的名义新增批准记录）与事后提醒。当前不引入签名或托管平台审批证明（第三轮 A 部分接受）；签名方案已备，触发条件见 #218。
 
 **发布关口**（R2-15 已拍板：短命批准分支 + PR，受保护分支不开例外；第三轮 J、K、L、N 修订）
 
@@ -777,7 +796,7 @@ CI 设为受保护分支的必需检查，PR 每次更新都跑；合并前由�
 
 **错误**：`MODEL_NOT_FOUND`、`GATE_UNKNOWN`、`APPROVER_NOT_ALLOWED`、`AGENT_NOT_ALLOWED`、`ELEMENT_NOT_FOUND`（approves 目标在 headCommit 上不存在）、`INVALID_ARGUMENT`、`REF_NOT_FOUND`、`STALE_HEAD`、`STALE_BASE`、`AMBIGUOUS_MERGE_BASE`、`NO_MERGE_BASE`、`INVALID_DATETIME`、`ACTIVITY_TIME_ORDER`、`GATE_FAILED`、`WRITE_REJECTED`、`BRANCH_NOT_CHECKED_OUT`、`WORKTREE_NOT_FOUND`、`PATH_OUTSIDE_ROOT`、`DETACHED_HEAD`、`DIRTY_WORKTREE`、`CONFLICT`、`COMMIT_FAILED`、`LOCKED`、`MODULES_NOT_IN_REF`。
 
-### 5.10 `model_set_labels`（对 §8.3 的扩展）
+### 5.10 `model_set_labels`（规范内新增，§8.3 已列）
 
 用户在另一会话拍板加入（2026-11-20），合并时并入，原草案名 `model.set_labels`。规范 §3"slug 一经创建不改：改名只改标签"的唯一写入口：只改名称、英文名和定义，不动 IRI、类型和关系。改类型仍是"不在本版"（§1）。
 
@@ -811,7 +830,7 @@ CI 设为受保护分支的必需检查，PR 每次更新都跑；合并前由�
 
 **对 diff 的影响**：改名后 `model_diff` 报该元素 `modified`，`changedPredicates` 只含被改的标签谓词（T15 已覆盖"只改 prefLabel"）。
 
-### 5.11 `model_branches`（工作台入口）
+### 5.11 `model_branches`（工作台入口，规范外）
 
 2026-11-21 加入（L7）。工作台首页「待批准关口」区据此列出有模型改动的分支，整行链接到该分支的关口页。只返回 Git 事实，不算差异、不跑 gate；进度阶段由工作台自己推导。实现在 `aisep/branches.py`，契约测试 `aisep-mcp/tests/test_l7_model_branches.py`。
 
@@ -833,7 +852,7 @@ CI 设为受保护分支的必需检查，PR 每次更新都跑；合并前由�
 
 **错误**：`NOT_A_GIT_REPO`、`PATH_OUTSIDE_ROOT`、`REF_NOT_FOUND`（找不到主分支）。
 
-### 5.12 `model_set_attributes`（对 §8.3 的扩展）
+### 5.12 `model_set_attributes`（规范内新增，§8.3 已列）
 
 Albert 2026-11-25 放行动作机制阶段 A，本工具随之加入：新增为独立工具，不改 `model_set_labels` 的契约，多值谓词按整体替换（这几点是调研报告的推荐，Albert 尚未逐条复核）。改已存在元素、关系或视图的非标签属性（如 `aisep:priority`、`aisep:gherkin`、`aisep:path`）的写入口，是 `model_set_labels` 模式的平移。不动 IRI、类型、所属模型和关系端点；改类型仍是"不在本版"（§1）。用法与组合见 `docs/actions.md`。
 
@@ -876,7 +895,7 @@ Albert 2026-11-25 放行动作机制阶段 A，本工具随之加入：新增为
 
 **对 diff 的影响**：`model_diff` 报该元素 `modified`，`changedPredicates` 只含值有变化的谓词。
 
-### 5.13 `model_list_actions`（动作目录，规范外）
+### 5.13 `model_list_actions`（动作目录，规范内新增，§8.3 已列）
 
 出处：Albert 2026-11-25 确认动作机制走「薄封装」方向，2026-11-26 放行阶段 C 时改选：动作定义建进元模型（新模块 `modules/ext-actions/`，参照 Palantir Foundry 的 Action type，只建定义、不建执行记录），目录从 RDF 读。本节与 §5.14 随之加入。字段名、错误码名、词汇细节是实现时的取舍，Albert 没有逐条定过。用法见 `docs/actions.md`「动作目录」一节。
 
@@ -918,7 +937,7 @@ Albert 2026-11-25 放行动作机制阶段 A，本工具随之加入：新增为
 
 **错误**：`INVALID_ARGUMENT`（多传了参数）、`PARSE_FAILED`（`catalog.ttl` 不能解析），以及定位工作区的 `NOT_A_GIT_REPO`、`PATH_OUTSIDE_ROOT`。
 
-### 5.14 `model_apply_action`（执行一个动作，规范外）
+### 5.14 `model_apply_action`（执行一个动作，规范内新增，§8.3 已列）
 
 出处同 §5.13。
 
@@ -1003,7 +1022,7 @@ C4 范围：每个内部软件系统（`c4:SoftwareSystem`，不含外部系统�
 **布局**（ADR-032 第 6 款、第 9 款②，P3）：ArchiMate、C4 **声明视图**按布局文件 `models/<slug>/views/<主干>.layout.json`（格式见规范 §4「布局」）出图；图是（模型，可选布局文件）的纯函数，CLI `diagram --view` 读同一文件，仍逐字节相同。没有布局文件时与原来一样由 ELK 排布。
 
 - `origin: {x, y}`：图坐标（布局文件的坐标）原点在 SVG 里的位置，布局坐标 = 命中框坐标 − `origin`。ArchiMate、C4 的 SVG 结果（含投影）都有。内容会压进保留区（ArchiMate 左侧层带标签列、C4 标题）时整张图平移，平移量加进 `origin`，存的坐标不变。
-- `layout: {path, etag, source}`：`etag` 是布局文件原始字节的 sha256（工作区模式是磁盘字节，`ref` 模式是该提交里的 blob），没有文件为 `"absent"`，不是模式 100644 的普通文件（如符号链接）为 `"unsafe"`，不读内容；但指向仓库外的链接（绝对路径或跳出仓库的相对路径）在 `ref` 模式会让整个快照拒绝（`INTERNAL`），不出图。`source`：`"file"`（按布局文件画）、`"auto"`（没有文件）、`"invalid"`（文件无效，按没有布局画，`warnings` 加一条「布局文件无效，已忽略」，gate 另报 Violation）。投影没有这个字段；声明视图的本地名不是 `view-<小写主干>` 时也没有（不支持布局，ADR-032 P3）。文件清单与 gate 同一口径：工作区取已跟踪与未跟踪且未被忽略的（`lstat` 判模式、`O_NOFOLLOW` 打开），`ref` 模式只看 git 树。
+- `layout: {path, etag, source}`：`etag` 是布局文件原始字节的 sha256（工作区模式是磁盘字节，`ref` 模式是该提交里的 blob），没有文件为 `"absent"`，不是模式 100644 的普通文件（如符号链接）为 `"unsafe"`，不读内容（指向仓库外的链接也一样，两种模式同口径；`ref` 模式只有 `modules/`、`vendor/` 里指向快照外、或经过 `models/` 里链接的链接仍让整次读取回 `INTERNAL`，§3.3）。`source`：`"file"`（按布局文件画）、`"auto"`（没有文件）、`"invalid"`（文件无效，按没有布局画，`warnings` 加一条「布局文件无效，已忽略」，gate 另报 Violation）。投影没有这个字段；声明视图的本地名不是 `view-<小写主干>` 时也没有（不支持布局，ADR-032 P3）。文件清单与 gate 同一口径：工作区取已跟踪与未跟踪且未被忽略的（`lstat` 判模式、`O_NOFOLLOW` 打开），`ref` 模式只看 git 树。
 - 有布局时：已存叶子的 `x`、`y` 原样使用，`w`、`h` 不小于自然尺寸；没有已存位置的叶子仍画出，保留 ELK 给出的相对位置，按组（ArchiMate 按层，放在已存内容右侧、对齐本层；C4 按所属边界，放在同组已存兄弟下方）放置，并整体下移到不与任何叶子、也不与非祖先的外框相交；C4 外框由子节点推出；连线由服务端按最终坐标画直角折线，**不避障**，C4 连线标签放在最长一段的中点；同一对端点的多条连线（不分方向）会重合，没有 warning，C4 里它们的标签在那里上下错开；叶子按面积从大到小画（面积相同按 IRI），小框在上。每次都先跑一遍 ELK，所以没装 elkjs 时同样是 `RENDERER_UNAVAILABLE`。
 - 有布局时 `warnings` 另有以 `[<规则>] ` 开头的条目：`layout-incomplete`（每组一条，列出自动放置的成员）、`layout-orphan`、`layout-container-key`，以及几何问题 `layout-overlap`、`layout-occluded`、`layout-relationship-hidden`、`layout-sparse`、`edge-crosses-node`、`layer-band-overlap`、`layout-foreign-in-container`（判据同 gate，规范 §4；出图按全部成员的最终位置算，gate 只算已存的）。
 
@@ -1029,7 +1048,7 @@ C4 范围：每个内部软件系统（`c4:SoftwareSystem`，不含外部系统�
 |---|---|---|
 | `limit` | 整数 1–200，缺省 50 | 单页条数上限 |
 | `cursor` | 字符串 | 上一页返回的 `nextCursor`，原样传回；续页时其他参数应与第一页相同 |
-| `tools` | 字符串数组，取值限于七个被审计的工具名 | 按 `measured.tool` 过滤 |
+| `tools` | 字符串数组，取值限于 §3.6 审计集合里的工具名 | 按 `measured.tool` 过滤 |
 | `outcome` | `"ok"`、`"rejected"`（结果不是 `ok` 的都算）、§7.2 的某个错误码或 `"UNKNOWN_TOOL"` | 按 `measured.outcome` 过滤 |
 | `model` | 字符串 | 按 `measured.request.model` 精确匹配 |
 | `actionId` | 字符串 | 按 `measured.request.actionId` 精确匹配 |
@@ -1142,6 +1161,74 @@ ADR-032 P2 加入，只在 `agent` 画像。按集合语义增删一张视图的
 
 ---
 
+### 5.20 `view_set_layout`（保存视图布局，规范外，ADR-032 P3）
+
+ADR-032 第 1、6–8 款，`agent` 与 `workbench` 两个画像都列。一次调用最多一个提交，提交里只有一个文件：`models/<slug>/views/<主干>.layout.json`（格式见规范 §4「布局」）。不碰模型（`.ttl`）、不碰 `governance/`，提交不带 `AISEP-Evidence`。
+
+**输入**
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `view` | ✔ | 视图的完整 IRI，须为 `{模型基址}view-<小写主干>`，`rdf:type` 写在同主干的 `views/<主干>.ttl`，记法是 ArchiMate 或 C4 |
+| `branch` | ✔ | 分支短名；不能是默认分支；须有检出的工作区，提交写在那里 |
+| `layout` | ✔ | `aisep-layout/1` 对象，`layout.view` 须等于 `view`；`null` 删除布局文件，回到自动布局 |
+| `ifMatch` | ✔ | `model_render_view` 的 `layout.etag`：64 位小写十六进制 sha256，或 `"absent"` |
+| `repo` | — | **只能在服务器 `--repo` 的那个仓库里**（`git-common-dir` 相同，它的任何 worktree 都行；没有 `--repo` 时取服务器 cwd 所在的仓库） |
+
+**处理顺序**（第 3 步起都在 `branch` 工作区的写锁里，与 §3.4 的写工具、`governance_record_approval` 同一把锁）：
+
+1. 参数：仓库、分支、`view` 的形状、`layout` 的 schema、`ifMatch` 的形状。
+2. 定位 `branch` 检出的工作区，取锁。
+3. 工作区的 HEAD 须是 `refs/heads/<branch>`。
+4. **工作区与分支顶端完全一致**，看整个工作区，不只 `models/`：`git status --porcelain --untracked-files=all` 为空（关掉 fsmonitor 与 untracked cache）；没有任何 index 条目设了 skip-worktree 或 assume-unchanged；目标文件没有被忽略，磁盘字节等于顶端的 blob，是 100644 的普通文件，路径上没有符号链接。
+5. **merge-base 之后没有新增批准**（任何模型的 `governance/*.ttl`）：按树比（看得见合并提交带进来的）与按提交比（合并提交的每个父都比，看得见先加后删的）取并集。
+6. 在顶端的模型上核对视图；`layout.nodes` 里不是叶子成员的键（孤儿、外框、关系）丢掉，列进 `dropped`；对剩下的内容跑与 gate 相同的布局检查：叶子被盖住一半以上、关系可见长度不足、稀释 → 拒绝；其余进 `warnings`（含 `layout-incomplete`），不拒。
+7. **先比 `ifMatch`**：与当前字节的 sha256（没有文件为 `"absent"`）不同 → `CONFLICT`，只回 `currentEtag`，不回对方内容（用 `ref=branch` 重新出图就能看到）。
+8. 相符之后内容相同（或要删的文件本就不存在）→ `unchanged: true`，`commit: null`，不提交。所以成功之后拿旧 `ifMatch` 重放得到 `CONFLICT`，`currentEtag` 等于本次内容的哈希，客户端可据此当作已保存。
+9. 动手前再核对一次 HEAD；写成规范形式（规范 §4），`git commit --only` 提交这一个文件，跑仓库的钩子。提交信息：`aisep: layout <slug>/<主干>`，trailer `AISEP-Tool: view_set_layout`、`AISEP-View: <IRI>`。
+10. 提交后核对 `refs/heads/<branch>` 的顶端就是这个提交（只改这一个文件、blob、subject、trailer 都对得上），父提交就是第 3 步的顶端；否则撤回或报出（见错误表）。不看 HEAD，不信 reflog。
+
+失败时的回滚不用 `git restore`：只有磁盘内容仍是本次写下的才恢复原样；钩子在别处留下的改动不动，列进 `details.residualPaths`。
+
+**输出**：`{ view, branch, file, etag, etagBefore, commit, unchanged, dropped, warnings }`。`etag`、`etagBefore` 是写入后、写入前的 sha256 或 `"absent"`；`warnings` 是 `"[<规则>] <说明>"` 字符串，与 gate 对写出的文件报的 Warning 相同。
+
+**错误**（不新增错误码，按 `details.reason` 分支；`—` 表示没有 `reason`）
+
+| 情形 | 码 | `details.reason` |
+|---|---|---|
+| 默认分支 | `INVALID_ARGUMENT` | `protected-branch` |
+| `branch` 不是分支短名、分支不存在 | `INVALID_ARGUMENT` | — |
+| `layout` 不合格式 / `layout.view` 与 `view` 不同 | `INVALID_ARGUMENT` | `layout-schema` / `view-mismatch` |
+| `view` 不是 `view-<小写主干>`，或不是声明在同主干的文件里 | `INVALID_ARGUMENT` | `view-name-unsupported` |
+| `view` 不是本模型的 `arch:Diagram`，或不是 ArchiMate、C4 | `INVALID_ARGUMENT` | `view-notation-unsupported` |
+| 目标是或经过符号链接、不是 100644 普通文件、被忽略；`ifMatch` 为 `"unsafe"` | `INVALID_ARGUMENT` | `unsafe-path` |
+| `ifMatch` 形状不对 / `repo` 不在服务器的仓库里 | `INVALID_ARGUMENT` | `if-match-shape` / `repo-outside-server` |
+| 视图 IRI 不存在 | `ELEMENT_NOT_FOUND` | — |
+| 分支没有检出的工作区 / 工作区处于 detached HEAD / 锁被占（可重试） | `BRANCH_NOT_CHECKED_OUT` / `DETACHED_HEAD` / `LOCKED` | — |
+| 工作区有改动 / 有 skip-worktree、assume-unchanged / 目标文件与顶端不同 | `DIRTY_WORKTREE` | `dirty-worktree` / `index-flags` / `disk-differs-from-tip`，附 `paths`（至多 20 条）、`pathCount` |
+| merge-base 之后有批准新增 | `WRITE_REJECTED` | `approved-after-merge-base`，附 `paths`、`commits`（都至多 20 条） |
+| 叶子被盖住一半以上 | `WRITE_REJECTED` | `layout-occludes-member`，`iris: [被盖住的, 盖住它的]` |
+| 关系看不见 | `WRITE_REJECTED` | `layout-hides-relationship`，`iris: [起点, 终点]`（关系 IRI 在 `problems[].relationships`） |
+| 稀释 | `WRITE_REJECTED` | `layout-too-sparse`，`iris: [离得远的节点]`（整图外接框过大时为空） |
+| `ifMatch` 不符（可重试） | `CONFLICT` | `if-match-failed`，附 `currentEtag` |
+| 工作区不在这条分支上（未写）；提交落到别的分支、已撤回（`landedOn`） | `CONFLICT`（可重试） | `worktree-switched`；落错的分支没能自动撤回时另有 `stuckOn`，不可重试 |
+| 提交之上又有提交，或落在 detached HEAD 上 / 找不到提交（可能被钩子改过内容或提交信息）：都不自动撤回 | `CONFLICT`（不可重试） | `commit-stacked` / `commit-not-found` |
+| 写盘前哈希核对不等（`aisep/writer.py`，未覆盖，可重试） | `CONFLICT` | — |
+| 提交前文件被改动，且已被别人改回原样（可重试） | `CONFLICT` | `changed-before-commit` |
+| 回滚时：文件又被别人改过，保留 / HEAD 上已被另一个提交改过，不动 | `CONFLICT`（不可重试） | `file-kept` / `taken-by-other-commit`，原来的原因在 `cause` |
+| 钩子拒绝、`index.lock`，已回滚（含 `index.lock` 且没有 `residualPaths` 时可重试） | `COMMIT_FAILED` | —，附 `output` |
+| 回滚时 index 写不了 | `COMMIT_FAILED`（不可重试） | `rollback-stuck` |
+| 校验或提交期间分支有新提交（已提交的已撤回） | `STALE_HEAD` | `concurrent-commit` |
+| 分支上有 `.ttl` 解析失败 | `PARSE_FAILED` | — |
+
+另有定位与 Git 的 `NOT_A_GIT_REPO`、`PATH_OUTSIDE_ROOT`、`REF_NOT_FOUND`、`MODULES_NOT_IN_REF`、`WORKTREE_NOT_FOUND`、`NO_MERGE_BASE`、`AMBIGUOUS_MERGE_BASE`。三种几何拒绝可能同时命中：`reason`、`iris` 是第一个（按上表顺序），全部在 `details.problems`（每项 `{reason, iris, message}`）。
+
+**残余风险**：不拿写锁的进程（编辑器、普通 git）在写盘与提交之间改同一个文件，由哈希核对与提交后核对发现，不能完全排除；工作区在提交的瞬间被切到默认分支时，本地默认分支会短暂多一个布局提交，随即撤回。
+
+**审计**：在 §3.6 的审计集合里，没有 `dryRun`；`view` 进 `measured.request.iris`，布局内容只进 `argsSha256`。成功时提交号就是 `measured.target.head`。
+
+---
+
 ## 6. `aisep:AgentActivity` 定稿与 PROV-O
 
 ### 6.1 字段表
@@ -1217,7 +1304,7 @@ C 的附带决定（同在 Q4，已拍板收紧）：`aisep:approvedBy` **只接
 | 出图 | `RENDERER_UNAVAILABLE`（§5.16） | 否 |
 | 其他 | `INTERNAL`（带 stderr 摘要） | 否 |
 
-各工具 `outputSchema` 里 `error.code` 的枚举是上表全部错误码，只有 `PLAN_REQUIRED`、`PRECONDITION_FAILED` 例外：它们只由 `model_apply_action` 返回，只出现在它的枚举里（`aisep/errors.py` 的 `ACTION_CODES`），所以加入动作工具后，其余工具在 `tools/list` 里的条目与加入前相同。`RENDERER_UNAVAILABLE` 同理，只由 `model_render_view` 返回，只在它的枚举里（`VIEW_CODES`）。两个视图写工具（§5.18、§5.19）不新增错误码：`WRITE_REJECTED` 被视图规则触发时 `details.viewProblems` 列出问题，每项 `{rule, view, member?, viewpoint?, missing?, models?, reason}`，`rule` 为 `view-in-model`、`view-member-model`、`view-member-notation`、`view-relationship-endpoint` 之一（§5.19）；`INVALID_ARGUMENT` 带 `details.reason: "view-not-editable"` 表示该视图不能经写工具编辑（不是 `arch:Diagram`，或视点不是恰好一个可写视点）。
+各工具 `outputSchema` 里 `error.code` 的枚举是上表全部错误码，只有 `PLAN_REQUIRED`、`PRECONDITION_FAILED` 例外：它们只由 `model_apply_action` 返回，只出现在它的枚举里（`aisep/errors.py` 的 `ACTION_CODES`），所以加入动作工具后，其余工具在 `tools/list` 里的条目与加入前相同。`RENDERER_UNAVAILABLE` 同理，只由 `model_render_view` 返回，只在它的枚举里（`VIEW_CODES`）。`view_set_layout`（§5.20）不新增错误码，它的枚举只列它会返回的那些（`LAYOUT_CODES`），客户端按 `details.reason` 分支。两个视图写工具（§5.18、§5.19）不新增错误码：`WRITE_REJECTED` 被视图规则触发时 `details.viewProblems` 列出问题，每项 `{rule, view, member?, viewpoint?, missing?, models?, reason}`，`rule` 为 `view-in-model`、`view-member-model`、`view-member-notation`、`view-relationship-endpoint` 之一（§5.19）；`INVALID_ARGUMENT` 带 `details.reason: "view-not-editable"` 表示该视图不能经写工具编辑（不是 `arch:Diagram`，或视点不是恰好一个可写视点）。
 
 **`CONFLICT` 的 retryable**：缺省为 true（`aisep/errors.py` 的 `RETRYABLE`）。三类为 false（已拍板）：**回滚时保留了文件**（kept：文件被钩子或编辑器改过而保留，原样重试会先撞上 `DIRTY_WORKTREE`，没有意义，§5.9 第 8 步）；**记录已被别的提交带走**（taken：带走它的提交还含代理的改动，要人判断，§5.9 第 7 步"风险"）；**撤回失败**（提交或 index 条目留在原处，要人处理）。kept 出口 `details` 带 `fileKept: true` 和 `recover`；taken 出口 `details` 带 `takenByCommit`（带走记录的提交），`details.commit` 只在已有本次批准提交 A 时给出 A。`record_approval`（`aisep/approval.py`）逐项：
 
@@ -1233,6 +1320,8 @@ C 的附带决定（同在 Q4，已拍板收紧）：`aisep:approvedBy` **只接
 | 提交后撤回失败：`update-ref` 比较失败（A 之上又有新提交）；提交不在任何分支顶端（`commit-stacked`、`commit-not-found`）；落错的分支撤回失败；落错的分支撤回后 `git rm --cached` 失败（`worktree-switched` 路径；`concurrent-commit` 路径的同一情形报 `STALE_HEAD` + `orphanApproval`，§5.9 第 7 步） | 留在分支或 index 上 | **否** |
 
 `COMMIT_FAILED`：`git commit` 失败且已回滚（记录已移出 index、文件已删除）时，输出含 `index.lock` 为可重试；`git rm --cached` 失败、回滚未完成（`orphanApproval`）为否。`git add --intent-to-add` 失败的出口分三支：记录已被别的提交带走 → 上表 taken 的 `CONFLICT`（不可重试）；文件被改动 → 上表 kept 的 `CONFLICT`；文件已删除 → `COMMIT_FAILED`"已删除新建的记录文件"，含 `index.lock` 时可重试。
+
+`view_set_layout` 的 `CONFLICT` 与 `COMMIT_FAILED` 出口见 §5.20。
 
 七个 `model_*` 写工具（`aisep/writer.py`，§3.4）：rename 前哈希核对不等 → `CONFLICT`，未覆盖，可重试；进程内回滚时发现文件又被改动、保留现场（其余文件回滚完）→ `CONFLICT`，**不可重试**，`details.kept: true`、`details.keptFiles`（PR #34，§3.4 第 3 步）。
 
@@ -1262,7 +1351,7 @@ interface Finding {
 
 ```ts
 // aisep/data/client.ts — 正式版（替换 PROVISIONAL）。依据：docs/mcp-interface.md §5。
-// 工作台不写模型（§2）：删除 write()、WriteOperation、WriteResult。
+// 工作台不写语义模型（§2）：删除 write()、WriteOperation、WriteResult；写操作只有批准（recordApproval）与视图布局（setLayout，§5.20）。
 export type Iri = string;
 export type Sha = string; // 40 位十六进制
 export type ApprovalState = "Proposed" | "Approved" | "Rejected" | "Superseded";
@@ -1378,7 +1467,8 @@ export interface ApprovalResult {
 
 /** model_call_log 结果（§5.17）。items 是日志行（§3.6）原样解析出的对象外加 offset，只含 v 为 1 的行。 */
 export type AuditedTool = "model_add_element" | "model_add_relationship" | "model_set_labels" | "model_set_attributes"
-	| "model_remove" | "model_apply_action" | "governance_record_approval";
+	| "model_remove" | "model_apply_action" | "model_add_view" | "model_update_view_members"
+	| "view_set_layout" | "governance_record_approval";
 export type Hashed = { sha256: string }; // 调用方的值没通过形状校验（或超长）时只记它的哈希（不加盐，§3.6）
 export interface CallLogRequest {
 	argsSha256: string; model: string | Hashed | null;
@@ -1395,7 +1485,7 @@ export interface CallLogLine {
 		server: { pid: number; profile: string; transport: string; allowRoots: string[]; repo: string | null };
 		request: CallLogRequest;
 		target: { worktree: string | Hashed; branch: string | null; head: Sha | null } | null;
-		files: { path: string | Hashed; before: string | null; after: string }[]; // 本次写下、仍在磁盘上的文件；after 是写下的内容的哈希
+		files: { path: string | Hashed; before: string | null; after: string | null }[]; // 本次写下、仍在磁盘上的文件；after 是写下的内容的哈希，删除为 null
 		approval?: { commit: Sha; activity: Iri | null };
 	};
 	declared: { clientInfo: Record<string, unknown> | null; activity?: { agent: string | Hashed | null; sessionRef: string | Hashed | null } }; // 调用方自报，只用来关联
@@ -1411,8 +1501,19 @@ export interface CallLogInput {
 	model?: string; actionId?: string; branch?: string; since?: string; until?: string; // 不接受 repo（§5.17）
 }
 
-/** 工作台用到的 7 个工具；写模型的 5 个工具（model_add_element、model_add_relationship、model_remove、
- *  model_set_labels、model_set_attributes）不进工作台（一期），所以这里没有对应方法。 */
+/** view_set_layout（§5.20）。ifMatch 取 model_render_view 的 layout.etag；成功后以 ref=branch 重新出图拿新 etag。 */
+export interface LayoutBox { x: number; y: number; w: number; h: number } // 整数，图坐标（命中框坐标 − origin）
+export interface ViewLayout { format: "aisep-layout/1"; view: Iri; nodes: Record<Iri, LayoutBox> }
+export interface SetLayoutInput { view: Iri; branch: string; layout: ViewLayout | null; ifMatch: string; repo?: string }
+export interface SetLayoutResult {
+	view: Iri; branch: string; file: string;
+	etag: string; etagBefore: string; // sha256，或 "absent"
+	commit: Sha | null;               // unchanged 时为 null
+	unchanged: boolean; dropped: Iri[]; warnings: string[]; // "[<规则>] <说明>"
+}
+
+/** 写语义模型的 model_* 写工具（含动作与视图语义写）都不列在 workbench 画像（一期），
+ *  所以这里没有对应方法。 */
 export interface AisepModelClient {
 	query(sparql: string, target?: Target & { limit?: number }): Promise<QueryResult>;
 	gate(target?: Target & { model?: string }): Promise<GateResult>;
@@ -1421,6 +1522,7 @@ export interface AisepModelClient {
 	diff(input: { repo?: string; head: string | { worktree: string }; base?: string; mainRef?: string; model?: string;
 	              detail?: "summary" | "items" | "triples" }): Promise<DiffResult>;
 	recordApproval(input: ApprovalInput): Promise<ApprovalResult>;
+	setLayout(input: SetLayoutInput): Promise<SetLayoutResult>; // 视图布局（§5.20）
 	callLog(input?: CallLogInput): Promise<CallLogResult>; // 只读调用日志（§5.17）
 }
 

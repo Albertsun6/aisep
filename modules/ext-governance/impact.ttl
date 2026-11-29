@@ -8,3 +8,14 @@
 # as arch:HasPart / am4:Aggregation: the candidate solution depends on the concepts it is made of, and a concept can be
 # part of several Options without depending on any of them.
 ad:IncludesConcept aisep:dependency aisep:Backward .
+# ad:HasSelectedOption, ad:HasAlternative ("a drawn link from a Decision to the Option that was selected / to a candidate
+# Option that was considered"): the Decision rests on the Options it weighed, so a changed Option means re-reading it.
+ad:HasSelectedOption aisep:dependency aisep:Backward .
+ad:HasAlternative    aisep:dependency aisep:Backward .
+# ad:AddressesForce ("a drawn link from an Option to a Force that it directly addresses or satisfies"): the Option is
+# shaped by the Force; chained with the two above, a changed Force reaches the Decision.
+ad:AddressesForce    aisep:dependency aisep:Backward .
+# ad:RelatedConcept ("a drawn link from a Decision to a model concept that is related to or affected by the decision"):
+# the definition leaves the direction open, so nothing is propagated; both ends are listed at hop 1 as related.
+ad:RelatedConcept    aisep:dependency aisep:None .
+# The other ad: relationship classes are undeclared on purpose (issue #181): decide a direction when a model first needs one.

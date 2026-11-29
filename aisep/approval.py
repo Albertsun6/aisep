@@ -4,7 +4,7 @@ One call = at most one commit on `branch`, adding exactly one new file models/<s
 (one ApprovalRecord, plus the AgentActivity when a new one is created). evidence = headCommit (what the human saw);
 baseCommit = merge-base(headCommit, main) is computed here; the time comes from the server's clock. The approval-commit
 criterion of step 1 is aisep.mergecheck.approval_commit_problems — the same function the merge-time check runs."""
-import hashlib, os, re, subprocess, time
+import dataclasses, hashlib, os, re, subprocess, time
 from datetime import datetime, timezone
 
 from aisep import calllog, core, gitio, mergecheck, tools, writer
@@ -351,7 +351,7 @@ def governance_record_approval(cfg, model, gate, decision, approvedBy, approves,
                          hint="刷新差异后再批", details={"baseCommit": base, "expectedBaseCommit": expectedBaseCommit})
 
     # step 3 + input checks on the headCommit snapshot (the gate the human approves is THIS content)
-    with tools.loaded(cfg, repo=root, ref=head) as (ctx, _):
+    with tools.loaded(dataclasses.replace(cfg, strict_links=True), repo=root, ref=head, check=True) as (ctx, _):
         mslug = core.model_slug(model)
         model_iri = f"{core.MODEL_BASE}{mslug}/"
         if not any(ctx.rel(f).startswith(f"models/{mslug}/") for f in ctx.sources):
@@ -451,11 +451,11 @@ def governance_record_approval(cfg, model, gate, decision, approvedBy, approves,
 
         # step 6: the candidate (W + the new file) adds no violation, and the new record / activity are valid
         ws = writer.Workspace(w)
-        base_ctx = ws.ctx()
-        core.run_check(base_ctx)
-        cand = ws.ctx({rel: text.encode("utf-8")})
-        if not any(p[1] == "L0" for p in cand.problems):
-            core.run_check(cand)
+        with ws.check_ctx() as base_ctx:
+            core.run_check(base_ctx)
+        with ws.check_ctx({rel: text.encode("utf-8")}) as cand:
+            if not any(p[1] == "L0" for p in cand.problems):
+                core.run_check(cand)
         findings, new, _ = writer.judge(base_ctx, cand)
         bad = cand.approval_problems().get(model_iri + rec_local) or \
             (cand.activity_problems().get(act_iri) if act_new else None)

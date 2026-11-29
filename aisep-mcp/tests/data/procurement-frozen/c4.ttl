@@ -1,0 +1,38 @@
+# Procurement example — C4 part (dual model, docs/specs/c4-archimate4-dual-model.md; ADR-032 P1a entry, F1).
+# A minimal C4 picture of the am4 application component 采购系统: the software system that refines it (R1, a
+# qualified arch:Refines from the C4 node to the am4 hub node), one container inside it, and the procurement
+# manager who uses that container. Relationships are qualified only; `aisep build` generates the direct triples.
+@prefix skos:  <http://www.w3.org/2004/02/skos/core#> .
+@prefix arch:  <https://meta.linked.archi/core#> .
+@prefix c4:    <https://meta.linked.archi/c4/onto#> .
+@prefix :      <https://aisep.example/model/procurement/> .
+
+# ── Elements ──────────────────────────────────────────────
+:procurementPlatform a c4:SoftwareSystem ;
+    arch:inModel <https://aisep.example/model/procurement/> ;
+    skos:prefLabel "采购平台"@zh ; skos:altLabel "Procurement Platform"@en .
+
+:quotationWebApp a c4:Container ;
+    arch:inModel <https://aisep.example/model/procurement/> ;
+    skos:prefLabel "报价管理 Web 应用"@zh ; skos:altLabel "Quotation Web App"@en .
+
+:procurementManagerUser a c4:Person ;
+    arch:inModel <https://aisep.example/model/procurement/> ;
+    skos:prefLabel "采购经理"@zh ; skos:altLabel "Procurement Manager"@en .
+
+# ── Relationships (qualified only) ────────────────────────
+:rel-procurementPlatform-hasContainer-quotationWebApp a c4:ContainerContainment ;
+    arch:inModel <https://aisep.example/model/procurement/> ;
+    arch:source :procurementPlatform ; arch:target :quotationWebApp .
+
+:rel-procurementManagerUser-uses-quotationWebApp a c4:Using ;
+    arch:inModel <https://aisep.example/model/procurement/> ;
+    arch:source :procurementManagerUser ; arch:target :quotationWebApp ;
+    skos:prefLabel "审批报价单"@zh ; c4:technology "HTTPS" .
+
+# Cross-notation link into the am4 hub: the C4 system refines the am4 application component (R1).
+# The C4 person deliberately does not refine the am4 role :procurementManager (recommended, not required by R1–R9):
+# that link would grow impact(quotation) beyond the 14/16 sets pinned by spec §15.4 and mcp-interface F3.
+:rel-procurementPlatform-refines-procurementSystem a arch:Refines ;
+    arch:inModel <https://aisep.example/model/procurement/> ;
+    arch:source :procurementPlatform ; arch:target :procurementSystem .

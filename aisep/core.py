@@ -241,10 +241,12 @@ def owner(mods, iri):
 # ------------------------------------------------------------------ context: sources + store + build
 
 class Ctx:
-    def __init__(self, mods, sources, root=None, read=None):
+    def __init__(self, mods, sources, root=None, read=None, session=None):
         """sources: model file paths. read: optional path -> bytes (gitio.read_file for workspace and snapshot files,
-        which refuses symlinks and non-regular files); None parses the paths directly (explicit CLI arguments)."""
-        self.mods, self.sources = mods, sources
+        which refuses symlinks and non-regular files); None parses the paths directly (explicit CLI arguments).
+        session: an open querybox.Session of this context alone, for a caller that will run l1: shape_hits then uses
+        one child for the approval derivation and for l1. The caller closes it."""
+        self.mods, self.sources, self.session = mods, sources, session
         self.root = root or (mods[0].root if mods else ROOT)
         self.problems = []   # (severity, layer, text)
         self.instances = []  # (severity, layer, text, focus, rule, file): one per add(), structured (§7.3)
@@ -290,8 +292,10 @@ class Ctx:
         for x, t in self.rows(f"""SELECT DISTINCT ?x ?t WHERE {{ GRAPH ?g {{ ?x arch:inModel ?m }} {self.src_graph_filter()}
                                   ?x a ?t FILTER(isIRI(?t)) }}"""):
             self.asserted.setdefault(x, []).append(t)
+        self.built_quads = []
         self.built = self.build_triples()
-        self.store.extend(ox.Quad(s, p, o, _built_graph(m)) for s, p, o, m in self.built)
+        self.built_quads = list(dict.fromkeys(ox.Quad(s, p, o, _built_graph(m)) for s, p, o, m in self.built))
+        self.store.extend(self.built_quads)
 
     def rel(self, path):
         return rel(path, self.root)
@@ -357,7 +361,10 @@ class Ctx:
         (shape, severity, message template, bindings). shape= restricts to one sh:NodeShape.
         The constraints come from the checked commit's own modules/ and pyoxigraph really sends HTTP for SERVICE, so
         they all run in one network-less child (querybox.run_batch, issue #66); an attempt to connect, or no such child
-        on this platform, raises instead of returning hits (fail closed: the check cannot pass)."""
+        on this platform, raises instead of returning hits (fail closed: the check cannot pass).
+        With a session the child takes two rounds: the approval shape alone (from the build, before the built triples
+        are in the store), then — only once the parent has derived approvalState from that — all the shapes over the
+        store with the built triples. So no other constraint runs before the derivation is done."""
         core = [m for m in self.mods if m.name == "aisep-core"]
         cons = []
         for sf in (core[0].shapes if core else []):
@@ -371,7 +378,11 @@ class Ctx:
         if not cons:
             return
         try:
-            results = querybox.run_batch(self.store, [q for *_, q in cons], {})
+            queries = [q for *_, q in cons]
+            if self.session is None or self.session.done:
+                results = querybox.run_batch(self.store, queries, {})
+            else:
+                results = self.session.run(self.store, queries, {}, added=self.built_quads, last=shape is None)
         except querybox.NetworkAttempt:
             raise AisepError("QUERY_NOT_READONLY", "aisep-core 的 SHACL-SPARQL 约束试图访问外部端点（SERVICE），"
                              "执行约束的进程已被终止，没有发出请求", hint="去掉 modules/aisep-core 约束里的 SERVICE 子句") from None
@@ -440,6 +451,7 @@ class Ctx:
                     if isinstance(q.subject, ox.BlankNode):
                         own.setdefault(q.subject.value, []).append(f"{term(q.predicate)} {term(q.object)}")
                     if isinstance(q.object, ox.BlankNode):
+                        own.setdefault(q.object.value, [])  # `[]` with no triples of its own
                         ref.setdefault(q.object.value, q.subject.value)
                 for b, po in own.items():
                     self._bnode_info[b] = (f"{self.rel(f)}: blank node [ {' ; '.join(sorted(po))} ]", ref.get(b),
@@ -448,8 +460,14 @@ class Ctx:
 
     def display(self, x):
         """short(x); a blank node (its label is a fresh random id on every parse) is shown by its file and triples."""
-        v = x if isinstance(x, str) else getattr(x, "value", str(x))
+        if isinstance(x, (ox.NamedNode, ox.Literal)):  # a literal "b1" is not the node written _:b1
+            return short(x)
+        v = x if isinstance(x, str) else x.value
         return self._bnodes()[v][0] if v in self._bnodes() else short(x)
+
+    def lexical(self, o):
+        """repr of the written value; a blank node as display() shows it."""
+        return self.display(o) if isinstance(o, ox.BlankNode) else repr(o.value)
 
     def anchor(self, x):
         """Stable finding location as add() keywords: focus x itself, or for a blank node the nearest named subject
@@ -462,6 +480,8 @@ class Ctx:
             if self._bnodes()[v][1] is None:
                 return {"focus": None, "file": self._bnodes()[v][2]}
             v = self._bnodes()[v][1]
+        if v in seen:  # blank nodes referring to each other in a circle: no named referrer either
+            return {"focus": None, "file": self._bnodes()[v][2]}
         return {"focus": v}
 
     def derive_approval_state(self, in_model):
@@ -486,7 +506,7 @@ class Ctx:
             recs.setdefault(x, {}).setdefault(t, {})[rec] = dec
         for rec, msgs in sorted(invalid.items()):
             self.add("Warning", "build", f"{self.display(rec)}: approval record ignored by the approval-state derivation — it "
-                     f"fails the L1 ApprovalRecord checks: {' / '.join(sorted(set(msgs)))}")
+                     f"fails the L1 ApprovalRecord checks: {' / '.join(sorted(msgs))}")
         latest = {}  # target -> (record, state)
         for x, by_t in recs.items():
             for t, rd in sorted(by_t.items()):
@@ -529,31 +549,41 @@ class Ctx:
         anc = {a for t in self.types(iri) for a in self.ancestors(t)}
         return bool(anc & APPROVERS) and not anc & NOT_APPROVERS
 
+    @staticmethod
+    def _problem(bad, x, msg, o=None):
+        """Record msg about x once — but once per node for a blank node o: two blank nodes with the same triples share
+        their text (display) and must stay two violations."""
+        bad.setdefault(x, {})[(o.value if isinstance(o, ox.BlankNode) else None, msg)] = None
+
+    @staticmethod
+    def _messages(bad):
+        return {x: [msg for _, msg in ms] for x, ms in bad.items()}
+
     def approval_problems(self):
         """THE approval-record validity check (spec §6.6, v0.2.1 R3a), used by L1 and by derive_approval_state:
         record -> [messages]. aisep-core ApprovalRecordShape (SPARQL: one decision, one xsd:dateTime-typed time, one
         gate, one evidence = 40-hex commit id or sha256:<64 hex>, approves/approvedBy present; v0.4: at most one
         aisep:activity, an aisep:AgentActivity, and a 40-hex evidence equals its aisep:headCommit — EG25/EG26) plus the
-        checks ext-governance L3 states as EG11/EG13/EG15: the gate is one of the aisep:Gates declared in a MODULE file (G2), every approvedBy is an
-        arch:Stakeholder instance and not an aisep:AIAgent (Q4=C), and the time's lexical form parses (parse_xsd_datetime)."""
+        checks ext-governance L3 states as EG11/EG13/EG14/EG15: the gate is one of the aisep:Gates declared in a MODULE file (G2), every approvedBy is an
+        arch:Stakeholder instance and not an aisep:AIAgent (Q4=C), every approves is an IRI, and the time's lexical form parses (parse_xsd_datetime)."""
         if getattr(self, "_approval_problems", None) is not None:
             return self._approval_problems
         bad = {}
         for _, _, msg, b in self.shape_hits(APPROVAL_SHAPE):
             if b.get("this") is not None:
-                bad.setdefault(b["this"].value, []).append(msg)
+                self._problem(bad, b["this"].value, msg)
         gates = {g for (g,) in self.rows(f"SELECT DISTINCT ?x WHERE {{ GRAPH ?g {{ ?x skos:inScheme aisep:Gates }} {self.onto_graph_filter()} }}")}
         for rec, p, o in self.rows(f"""SELECT DISTINCT ?rec ?p ?o WHERE {{ GRAPH ?g {{ ?rec a ?t }} {self.src_graph_filter()}
                 ?t rdfs:subClassOf* aisep:ApprovalRecord . ?rec ?p ?o
                 VALUES ?p {{ aisep:gate aisep:approvedBy }} }}""", raw=True):
             rec, p = rec.value, p.value
             if p == AISEP + "gate" and o.value not in gates:
-                bad.setdefault(rec, []).append(f"AISEP: aisep:gate {short(o)} is not one of the module-declared aisep:Gates "
-                                               "(GateRequirements|GateArchitecture|GateDesign|GateMerge|GateRelease) (EG11, spec §6.6).")
+                self._problem(bad, rec, f"AISEP: aisep:gate {self.display(o)} is not one of the module-declared aisep:Gates "
+                              "(GateRequirements|GateArchitecture|GateDesign|GateMerge|GateRelease) (EG11, spec §6.6).", o)
             elif p == AISEP + "approvedBy" and (not isinstance(o, ox.NamedNode)
                                                  or not self._approver(o.value)):
-                bad.setdefault(rec, []).append(f"AISEP: aisep:approvedBy {short(o)} is not an arch:Stakeholder (or is an "
-                                               "aisep:AIAgent: an AI may not approve) (EG13, spec §6.6).")
+                self._problem(bad, rec, f"AISEP: aisep:approvedBy {self.display(o)} is not an arch:Stakeholder (or is an "
+                              "aisep:AIAgent: an AI may not approve) (EG13, spec §6.6).", o)
         # the lexical form as WRITTEN (the store canonicalises e.g. 24:00:00 to the next day's 00:00:00)
         recs = {r for (r,) in self.rows(f"""SELECT DISTINCT ?r WHERE {{ GRAPH ?g {{ ?r a ?t }} {self.src_graph_filter()}
                 ?t rdfs:subClassOf* aisep:ApprovalRecord }}""")}
@@ -561,9 +591,16 @@ class Ctx:
             for q in qs:
                 if q.predicate.value == NS["prov"] + "generatedAtTime" and q.subject.value in recs \
                         and parse_xsd_datetime(q.object.value) is None:
-                    bad.setdefault(q.subject.value, []).append(
-                        f"AISEP: prov:generatedAtTime {q.object.value!r} is not a well-formed xsd:dateTime "
-                        "(YYYY-MM-DDThh:mm:ss[.s][Z|±hh:mm], a real calendar instant, hour < 24) (EG15, spec §6.6).")
+                    self._problem(
+                        bad, q.subject.value, f"AISEP: prov:generatedAtTime {self.lexical(q.object)} is not a well-formed xsd:dateTime "
+                        "(YYYY-MM-DDThh:mm:ss[.s][Z|±hh:mm], a real calendar instant, hour < 24) (EG15, spec §6.6).", q.object)
+        # only an IRI can be approved (EG14): a blank node or literal has no approvalState triple, and the derivation would
+        # read a literal that looks like an IRI as that IRI
+        for rec, x in self.rows(f"""SELECT DISTINCT ?rec ?x WHERE {{ GRAPH ?g {{ ?rec aisep:approves ?x }} {self.src_graph_filter()}
+                ?rec a/rdfs:subClassOf* aisep:ApprovalRecord FILTER(!isIRI(?x)) }}""", raw=True):
+            # a literal in full ("a" and "a"@en stay two messages, "https://…" is not shown as the prefixed name)
+            self._problem(bad, rec.value, f"AISEP: aisep:approves {x if isinstance(x, ox.Literal) else self.display(x)} "
+                          "is not an IRI (EG14, spec §6.6).", x)
         # 第四轮 R4-5 (ADR-016): an existing approves target must be an element (not a record, an activity or a
         # Stakeholder; relationships and views are not elements), an arch:Model or an ADR. A target that is not a
         # subject of any source is judged as before (the merge-time check reports it against the evidence snapshot).
@@ -577,7 +614,7 @@ class Ctx:
                 # 第四轮复评 OWN-1: a metamodel term (typed in the ontology graphs, not a source subject) exists but
                 # is not approvable; only a target typed nowhere keeps the "does not exist" reading above
                 if self.rows(f"SELECT ?t WHERE {{ GRAPH ?g {{ <{x}> a ?t }} {self.onto_graph_filter()} }} LIMIT 1"):
-                    bad.setdefault(rec, []).append(
+                    self._problem(bad, rec,
                         f"AISEP: aisep:approves {short(x)} is a metamodel term, not a model element, arch:Model or ADR "
                         "— it cannot be approved (第四轮 R4-5, spec §6.6).")
                 continue
@@ -585,11 +622,11 @@ class Ctx:
             element = (x in self.asserted and ARCH + "Element" in anc and not anc & {
                 ARCH + "QualifiedRelationship", AISEP + "ApprovalRecord", AISEP + "AgentActivity", ARCH + "Stakeholder"})
             if not (element or ARCH + "Model" in anc or NS["ad"] + "Decision" in anc):
-                bad.setdefault(rec, []).append(
+                self._problem(bad, rec,
                     f"AISEP: aisep:approves {short(x)} is not an approvable target — an element other than an approval "
                     "record, agent activity or arch:Stakeholder, an arch:Model, or an ADR (第四轮 R4-5, spec §6.6).")
-        self._approval_problems = bad
-        return bad
+        self._approval_problems = self._messages(bad)
+        return self._approval_problems
 
     def activity_problems(self):
         """v0.4 (spec §6.7, ADR-013) aisep:AgentActivity checks beyond the aisep-core AgentActivityShape (cardinality,
@@ -608,23 +645,23 @@ class Ctx:
                     continue
                 if p == NS["prov"] + "wasAssociatedWith" and (not isinstance(q.object, ox.NamedNode) or not any(
                         AGENTS & set(self.ancestors(t)) for t in self.types(q.object.value))):
-                    bad.setdefault(s, []).append(f"AISEP: prov:wasAssociatedWith {short(q.object)} is not an "
-                                                 "arch:Stakeholder or prov:Agent (EG17, spec §6.7).")
+                    self._problem(bad, s, f"AISEP: prov:wasAssociatedWith {self.display(q.object)} is not an "
+                                  "arch:Stakeholder or prov:Agent (EG17, spec §6.7).", q.object)
                 elif p in (NS["prov"] + "startedAtTime", NS["prov"] + "endedAtTime"):
                     t = parse_xsd_datetime(q.object.value)
                     if t is None:
-                        bad.setdefault(s, []).append(
-                            f"AISEP: {short(p)} {q.object.value!r} is not a well-formed xsd:dateTime "
-                            "(YYYY-MM-DDThh:mm:ss[.s][Z|±hh:mm], a real calendar instant, hour < 24) (spec §6.7).")
+                        self._problem(
+                            bad, s, f"AISEP: {short(p)} {self.lexical(q.object)} is not a well-formed xsd:dateTime "
+                            "(YYYY-MM-DDThh:mm:ss[.s][Z|±hh:mm], a real calendar instant, hour < 24) (spec §6.7).", q.object)
                     else:
                         times.setdefault((s, p.rsplit("#", 1)[1]), []).append((t, q.object.value))
         for a in sorted(acts):
             st, en = times.get((a, "startedAtTime"), []), times.get((a, "endedAtTime"), [])
             if len(st) == 1 and len(en) == 1 and en[0][0] < st[0][0]:
-                bad.setdefault(a, []).append(f"AISEP: agent activity ends before it starts: prov:endedAtTime {en[0][1]!r} "
-                                             f"is earlier than prov:startedAtTime {st[0][1]!r} (timezone-normalised) "
-                                             "(EG24, spec §6.7).")
-        return bad
+                self._problem(bad, a, f"AISEP: agent activity ends before it starts: prov:endedAtTime {en[0][1]!r} "
+                              f"is earlier than prov:startedAtTime {st[0][1]!r} (timezone-normalised) "
+                              "(EG24, spec §6.7).")
+        return self._messages(bad)
 
     def model_graph_of(self, f):
         qs = self.src_quads[f]
@@ -656,15 +693,15 @@ class Ctx:
             focus = b.get("this")
             if shape == APPROVAL_SHAPE or focus is None or focus.value not in in_src:
                 continue  # only model content, never ontology individuals; approval records: approval_problems()
-            text = re.sub(r"\{[?$](\w+)\}", lambda mm: short(b[mm.group(1)]) if b.get(mm.group(1)) is not None else "?", msg)
+            text = re.sub(r"\{[?$](\w+)\}", lambda mm: self.display(b[mm.group(1)]) if b.get(mm.group(1)) is not None else "?", msg)
             self.add(sev, "L1", f"{self.display(focus)}: {text}", **self.anchor(focus))
         for rec, msgs in sorted(self.approval_problems().items()):  # R3a: the same check the derivation uses
             if rec in in_src:
-                for msg in sorted(set(msgs)):
+                for msg in sorted(msgs):
                     self.add("Violation", "L1", f"{self.display(rec)}: {msg}", **self.anchor(rec))
         for act, msgs in sorted(self.activity_problems().items()):  # v0.4 §6.7
             if act in in_src:
-                for msg in sorted(set(msgs)):
+                for msg in sorted(msgs):
                     self.add("Violation", "L1", f"{self.display(act)}: {msg}", **self.anchor(act))
         for x, t, rds in self.approval_ambiguous:  # R3c
             self.add("Violation", "L1", f"{short(x)}: ambiguous approval — valid approval records "
@@ -679,12 +716,12 @@ class Ctx:
         for f, qs in self.src_quads.items():
             for q in qs:
                 if q.predicate.value in direct_of:
-                    self.add("Violation", "L1", f"{short(q.subject)}: direct triple written in source {self.rel(f)}: "
-                             f"{short(q.subject)} {short(q.predicate)} {short(q.object)} — write a qualified relationship "
+                    self.add("Violation", "L1", f"{self.display(q.subject)}: direct triple written in source {self.rel(f)}: "
+                             f"{self.display(q.subject)} {short(q.predicate)} {self.display(q.object)} — write a qualified relationship "
                              f"resource (a {short(direct_of[q.predicate.value])} with arch:source/arch:target/arch:inModel) "
                              f"instead; `aisep build` generates the direct triple")
                 elif q.predicate.value == ARCH + "approvalState":  # spec §6.6 (D10)
-                    self.add("Violation", "L1", f"{short(q.subject)}: hand-written arch:approvalState {short(q.object)} in "
+                    self.add("Violation", "L1", f"{self.display(q.subject)}: hand-written arch:approvalState {self.display(q.object)} in "
                              f"source {self.rel(f)} — approval state is derived by `aisep build` from aisep:ApprovalRecord "
                              f"(aisep:approves/aisep:decision/prov:generatedAtTime); record an approval instead")
         self.l1_model_schema()
@@ -692,9 +729,9 @@ class Ctx:
         self.l1_closed_predicates(set(direct_of))
         self.l1_property_domains()
         for x, o in getattr(self, "bad_replacements", []):  # G8
-            self.add("Violation", "L1", f"{short(x)}: dcterms:isReplacedBy {short(o) if isinstance(o, ox.NamedNode) else repr(o.value)} "
+            self.add("Violation", "L1", f"{self.display(x)}: dcterms:isReplacedBy {short(o) if isinstance(o, ox.NamedNode) else self.lexical(o)} "
                      f"— isReplacedBy target must be an IRI that is an element (arch:inModel member) of some model; it "
-                     f"does not supersede {short(x)}")
+                     f"does not supersede {self.display(x)}")
         self.l1_one_notation()
         self.l1_notation_mixing()
         self.l1_refines()
@@ -728,31 +765,31 @@ class Ctx:
             for q in qs:
                 s, p, o = q.subject.value, q.predicate.value, q.object.value
                 if isinstance(q.subject, ox.NamedNode) and is_meta(s):
-                    why = f"triple about the module/upstream term {short(s)} ({short(s)} {short(p)} {short(o)})"
+                    why = f"triple about the module/upstream term {short(s)} ({short(s)} {short(p)} {self.display(q.object)})"
                 elif p in META_PREDICATES:
-                    why = f"{short(p)} on {short(s)} (only a module file may declare it; it is ignored here)"
+                    why = f"{short(p)} on {self.display(q.subject)} (only a module file may declare it; it is ignored here)"
                 elif p in (SKOS + "inScheme", SKOS + "topConceptOf") and o in schemes:
-                    why = (f"{short(s)} {short(p)} {short(o)} adds a member to the module concept scheme {short(o)} "
+                    why = (f"{self.display(q.subject)} {short(p)} {short(o)} adds a member to the module concept scheme {short(o)} "
                            f"(model files must not add members to module concept schemes)")
                 elif s in classes:
                     ok = p in NAME_PREDICATES or p == sub or (p == A and o in cls_types)
-                    why = None if ok else f"model-declared class {short(s)} carries {short(p)} {short(o)}"
+                    why = None if ok else f"model-declared class {short(s)} carries {short(p)} {self.display(q.object)}"
                 elif p == A and o.startswith(SCHEMA_NS) and o != NS["owl"] + "NamedIndividual":
-                    why = f"{short(s)} is declared a {short(o)}"
+                    why = f"{self.display(q.subject)} is declared a {short(o)}"
                 elif p.startswith((NS["rdfs"], NS["owl"])) and p not in INSTANCE_SCHEMA_OK:
-                    why = f"schema axiom {short(s)} {short(p)} {short(o)}"
+                    why = f"schema axiom {self.display(q.subject)} {short(p)} {self.display(q.object)}"
                 else:
                     why = None
                 if why:
-                    self.add("Violation", "L1", f"{short(s)}: {head} {why} in {self.rel(f)}; {tail}")
+                    self.add("Violation", "L1", f"{self.display(q.subject)}: {head} {why} in {self.rel(f)}; {tail}")
         for c in sorted(classes):
-            ps = sorted(parents.get(c, ()))
+            ps = sorted(parents.get(c, ()), key=lambda v: self.display(v) if v in self._bnodes() else v)
             if len(ps) != 1:
                 self.add("Violation", "L1", f"{short(c)}: {head} model-declared class has {len(ps)} rdfs:subClassOf "
-                         f"parents ({', '.join(map(short, ps)) or 'none'}); exactly one declared element class is allowed "
+                         f"parents ({', '.join(map(self.display, ps)) or 'none'}); exactly one declared element class is allowed "
                          f"(single-parent specialisation)")
             elif not {ARCH + "Element", ARCH + "QualifiedRelationship"} & set(self.ancestors(ps[0])) or c in self.ancestors(ps[0]):
-                self.add("Violation", "L1", f"{short(c)}: {head} parent {short(ps[0])} is not a declared element or "
+                self.add("Violation", "L1", f"{short(c)}: {head} parent {self.display(ps[0])} is not a declared element or "
                          f"relationship class (subclass of arch:Element / arch:QualifiedRelationship)")
             else:  # G6: the module class the specialisation chain ends at must be concrete and Language/Extension-owned
                 root, seen = ps[0], {c}
@@ -820,7 +857,7 @@ class Ctx:
             for p in sorted({q.predicate.value for q in qs} - declared - PREDICATE_ALLOW):
                 # one violation per subject using it (not per file): a write that adds another use must count as new
                 for s in dict.fromkeys(q.subject for q in qs if q.predicate.value == p):
-                    self.add("Violation", "L1", f"{short(s)}: undeclared predicate {self.pname(p)} in model file {self.rel(f)} — "
+                    self.add("Violation", "L1", f"{self.display(s)}: undeclared predicate {self.pname(p)} in model file {self.rel(f)} — "
                              f"every predicate must be declared in a loaded module/ontology or be one of the authoring-profile "
                              f"predicates (closed world, G7); model links between elements as qualified relationships",
                              **self.anchor(s))  # a blank node: its nearest named referrer (§5.1 R2-6)
@@ -828,8 +865,8 @@ class Ctx:
                 p = q.predicate.value
                 if p in declared and p not in ELEMENT_LINK_OK and p not in direct and p not in PREDICATE_ALLOW \
                         and q.subject.value in members and isinstance(q.object, ox.NamedNode) and q.object.value in members:
-                    self.add("Violation", "L1", f"{short(q.subject)}: element-to-element link must be a qualified "
-                             f"relationship — {short(q.subject)} {self.pname(p)} {short(q.object)} in {self.rel(f)} links two "
+                    self.add("Violation", "L1", f"{self.display(q.subject)}: element-to-element link must be a qualified "
+                             f"relationship — {self.display(q.subject)} {self.pname(p)} {short(q.object)} in {self.rel(f)} links two "
                              f"model elements with a plain property; write a qualified relationship resource (G7)")
 
     def l1_property_domains(self):
@@ -884,7 +921,7 @@ class Ctx:
                 if o:
                     by.setdefault(o.name, []).append(short(t))
             if len(by) > 1:
-                self.add("Violation", "L1", f"{short(x)}: one notation per element — typed in {len(by)} notations "
+                self.add("Violation", "L1", f"{self.display(x)}: one notation per element — typed in {len(by)} notations "
                          f"({'; '.join(f'{n}: {', '.join(v)}' for n, v in sorted(by.items()))}); model the same thing as one "
                          f"node per notation linked by arch:Refines (refiner = lower level, spec §7.2)")
 
@@ -900,8 +937,8 @@ class Ctx:
                 # notation-neutral nodes; cross-notation only via hub classes, arch:Refines and trace relationships
                 lang = [mx if mx is not None and mx.kind == "Language" else None for _, mx in ends]
                 if lang[0] is not lang[1]:
-                    self.add("Violation", "L1", f"{short(r)}: notation mixing — core relationship {short(c)} connects "
-                             + " and ".join(f"{short(x)} ({'+'.join(map(short, self.specific(x)))}, notation "
+                    self.add("Violation", "L1", f"{self.display(r)}: notation mixing — core relationship {short(c)} connects "
+                             + " and ".join(f"{self.display(x)} ({'+'.join(map(short, self.specific(x)))}, notation "
                                             f"{lx.name if lx else 'neutral'})" for (x, _), lx in zip(ends, lang))
                              + "; arch:Association/arch:HasPart/arch:DependsOn need both endpoints in the same notation. Cross-notation "
                              "links only via hub relationships, arch:Refines or trace relationships (spec §7.1/§7.3)")
@@ -912,15 +949,15 @@ class Ctx:
             if own.inherits:
                 for x, mx in ends:
                     if mx is not None and mx.kind == "Language" and not mx.inherits:
-                        self.add("Violation", "L1", f"{short(r)}: notation mixing — hub relationship {short(c)} has endpoint "
-                                 f"{short(x)} ({'+'.join(map(short, self.specific(x)))}) of notation {mx.name}, which does not "
+                        self.add("Violation", "L1", f"{self.display(r)}: notation mixing — hub relationship {short(c)} has endpoint "
+                                 f"{self.display(x)} ({'+'.join(map(short, self.specific(x)))}) of notation {mx.name}, which does not "
                                  f"inherit the hub rules (unknown to the ArchiMate matrix); connect a {mx.name} node to the hub "
                                  f"only through arch:Refines (spec §7.3)")
             else:
                 for x, mx in ends:
                     if mx is not own:
-                        self.add("Violation", "L1", f"{short(r)}: notation mixing — {own.name} relationship {short(c)} has "
-                                 f"endpoint {short(x)} ({'+'.join(map(short, self.specific(x)))}) of notation "
+                        self.add("Violation", "L1", f"{self.display(r)}: notation mixing — {own.name} relationship {short(c)} has "
+                                 f"endpoint {self.display(x)} ({'+'.join(map(short, self.specific(x)))}) of notation "
                                  f"{mx.name if mx else 'none'}; both endpoints must be {own.name} nodes. Cross-notation links "
                                  f"only via hub relationships, arch:Refines or trace relationships (spec §7.1/§7.3)")
 
@@ -935,25 +972,25 @@ class Ctx:
             ms, mt = self.module_of(s), self.module_of(t)
             name = lambda mod: mod.name if mod else "none"
             if ms is mt:
-                self.add("Violation", "L1", f"{short(r)}: arch:Refines within one notation ({name(ms)}: {short(s)} -> "
-                         f"{short(t)}) is forbidden; refines links the same thing across notation levels, use the "
+                self.add("Violation", "L1", f"{self.display(r)}: arch:Refines within one notation ({name(ms)}: {self.display(s)} -> "
+                         f"{self.display(t)}) is forbidden; refines links the same thing across notation levels, use the "
                          f"notation's own Specialization/Composition instead (spec §7.2)")
                 continue
             missing = [mod for mod in (ms, mt) if mod is None or mod.level is None]
             if missing:
-                self.add("Violation", "L1", f"{short(r)}: arch:Refines endpoint notation {', '.join(map(name, missing))} "
+                self.add("Violation", "L1", f"{self.display(r)}: arch:Refines endpoint notation {', '.join(map(name, missing))} "
                          f"declares no aisep:notationLevel; refines only links notations of the code -> design -> hub "
                          f"levels (spec §7.2)")
                 continue
             if ms.level >= mt.level:
-                self.add("Violation", "L1", f"{short(r)}: arch:Refines must point to a higher notation level (code -> "
-                         f"design -> hub): {short(s)} is {ms.name} ({LEVEL_NAME[ms.level]}), {short(t)} is {mt.name} "
+                self.add("Violation", "L1", f"{self.display(r)}: arch:Refines must point to a higher notation level (code -> "
+                         f"design -> hub): {self.display(s)} is {ms.name} ({LEVEL_NAME[ms.level]}), {self.display(t)} is {mt.name} "
                          f"({LEVEL_NAME[mt.level]}) (spec §7.2)")
                 continue
             anchors.setdefault((s, mt.name), set()).add(t)
         for (s, n), ts in sorted(anchors.items()):
             if len(ts) > 1:
-                self.add("Violation", "L1", f"{short(s)}: refines more than one {n} node ({', '.join(sorted(map(short, ts)))}); "
+                self.add("Violation", "L1", f"{self.display(s)}: refines more than one {n} node ({', '.join(sorted(map(self.display, ts)))}); "
                          f"at most one primary anchor per notation (spec §7.2)")
 
     # ---------------- L2
@@ -980,15 +1017,15 @@ class Ctx:
             tgt = closure(t)
             # SHACL semantics (spike la.py): every asserted source type must permit it; the target needs one match
             if not allowed(perm, s, tgt):
-                self.add("Violation", "L2", f"{short(r)}: illegal by ArchiMate 4.0 relationship table ({short(perm)}): "
-                         f"{short(s)} ({'+'.join(map(short, asserted[s]))}) -[{short(c)}]-> {short(t)} "
+                self.add("Violation", "L2", f"{self.display(r)}: illegal by ArchiMate 4.0 relationship table ({short(perm)}): "
+                         f"{self.display(s)} ({'+'.join(map(short, asserted[s]))}) -[{short(c)}]-> {self.display(t)} "
                          f"({'+'.join(map(short, asserted[t]))})")
                 continue
             # spec §6.4: permitted only as the conclusion of a derivation (am4rt:permits… but not permitsDirect…)
             direct = self.nearest(c, am4_direct)
             if direct and not allowed(direct, s, tgt) and not shortcut & set(self.ancestors(c)):
-                self.add("Warning", "L2", f"{short(r)}: derived-only relationship asserted — the ArchiMate 4.0 table "
-                         f"permits {short(s)} ({'+'.join(map(short, asserted[s]))}) -[{short(c)}]-> {short(t)} "
+                self.add("Warning", "L2", f"{self.display(r)}: derived-only relationship asserted — the ArchiMate 4.0 table "
+                         f"permits {self.display(s)} ({'+'.join(map(short, asserted[s]))}) -[{short(c)}]-> {self.display(t)} "
                          f"({'+'.join(map(short, asserted[t]))}) only as a derivation ({short(direct)} does not list it); "
                          f"model the underlying chain, or declare aisep:assertedShortcut true on the relationship class")
 
@@ -1155,7 +1192,7 @@ def l4(ctx):
                                 ?v2 a/rdfs:subClassOf* aisep:Verification ; arch:target ?ac } }"""):
         ctx.add("Warning", "L4", f"{short(x)} ({ctx.label(x)}): trace gap — Must requirement/acceptance criterion has no "
                 "verifying test case (aisep:Verification), directly or via an aggregated acceptance criterion")
-    # spec §6.2 (D4): a node of a non-hub notation (BPMN, UML) that is verified or implemented must reach the hub
+    # spec §6.2 (D4): a node of a non-hub notation (BPMN, UML, C4) that is verified or implemented must reach the hub
     # (a module with inheritsHubRules=true) through arch:Refines
     refines = {}
     for s, t in ctx.rows("SELECT ?s ?t WHERE { ?r a/rdfs:subClassOf* arch:Refines ; arch:source ?s ; arch:target ?t }"):

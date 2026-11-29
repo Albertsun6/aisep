@@ -8,7 +8,7 @@ import contextlib, fcntl, hashlib, os, re
 
 import pyoxigraph as ox
 
-from aisep import calllog, core, gitio
+from aisep import calllog, core, gitio, querybox
 from aisep.errors import AisepError
 
 TTL = ox.RdfFormat.TURTLE
@@ -239,9 +239,9 @@ def rewrite_blocks(text, remove, add_by_subject):
         if not keep and not extra:  # nothing left: drop the statement and its line break
             nxt = s1 + (1 if text[s1:s1 + 1] == "\n" else 0)
             # and the blank line append_block put before it, when a blank line or the end follows (add then remove
-            # gives back the same bytes)
-            cut = s0 - 1 if s0 - 2 >= pos and text[s0 - 2:s0] == "\n\n" and text[nxt:nxt + 1] in ("", "\n") else s0
-            out.append(text[pos:cut])
+            # gives back the same bytes). Judged on the text written so far: the statement before may be dropped too
+            head = "".join(out) + text[pos:s0]
+            out = [head[:-1] if head.endswith("\n\n") and text[nxt:nxt + 1] in ("", "\n") else head]
             pos = nxt
             continue
         out.append(text[pos:s0] + render_block(subj, keep + extra, pfx))
@@ -288,11 +288,17 @@ class Workspace:
                     raise AisepError("PATH_OUTSIDE_ROOT", f"{f} 的路径经过符号链接，拒绝写入", details={"file": f}) from None
                 raise AisepError("PARSE_FAILED", f"{f} 读不了（{e}），先修好再写", details={"file": f, "error": str(e)}) from None
 
-    def ctx(self, overrides=None):
+    def ctx(self, overrides=None, session=None):
         files = dict(self.data, **(overrides or {}))
         mods = core.discover(self.root)
         return core.Ctx(mods, [os.path.join(self.root, f) for f in sorted(files)], root=self.root,
-                        read=lambda p: files[os.path.relpath(p, self.root)])
+                        read=lambda p: files[os.path.relpath(p, self.root)], session=session)
+
+    @contextlib.contextmanager
+    def check_ctx(self, overrides=None):
+        """ctx() for a caller that will core.run_check it in this block (one shape_hits child instead of two)."""
+        with querybox.Session() as session:
+            yield self.ctx(overrides, session)
 
     def text(self, f):
         return self.data[f].decode("utf-8") if f in self.data else ""
@@ -474,11 +480,41 @@ def check_governance(base_ctx, cand_ctx, removed, added):
     touched = {s for rem in removed.values() for s, _, _ in rem} | {t.subject.value for add in added.values() for t in add}
     hits = sorted((touched & (before.keys() | after.keys())) | (before.keys() ^ after.keys()))
     if hits:
-        x = hits[0]
-        kinds = [core.short(k) for k in after.get(x) or before.get(x)]
-        raise AisepError("PROTECTED_RESOURCE", f"{core.short(x)} 是治理记录（{'、'.join(kinds)}），写工具与动作不能新增、修改或删除",
-                         hint="批准只能由批准人经 governance_record_approval 记录；AI 代理声明改动走合并前评审的 PR",
-                         details={"reason": "governance-type", "iri": x, "types": kinds, "iris": hits})
+        raise _governance_error(base_ctx, cand_ctx, before, after, hits)
+
+
+def _governance_error(base_ctx, cand_ctx, before, after, hits):
+    """The refusal of check_governance, for the same hits. A blank node is never named by its label (an anonymous one
+    gets a fresh random label on every parse, so base and candidate never match and every changing write is refused):
+    message and details show its file and triples (Ctx.display), identical on every call."""
+    kinds = {x: [core.short(k) for k in after.get(x) or before.get(x)] for x in hits}
+    blank, moved = {}, {}  # label -> (text, file, types); text -> how often it is in base only minus in candidate only
+    for x in hits:
+        ctx = base_ctx if x in before else cand_ctx
+        if x in ctx._bnodes():
+            text = ctx.display(x)
+            blank[x] = (text, ctx._bnodes()[x][2], kinds[x])
+            moved[text] = moved.get(text, 0) + (x in before) - (x in after)
+    name = lambda x: blank[x][0] if x in blank else x
+    order = sorted(hits, key=lambda x: (x not in blank, name(x)))
+    x = order[0]
+    details = {"reason": "governance-type", "iri": name(x), "types": kinds[x], "iris": list(dict.fromkeys(map(name, order)))}
+    hint = "批准只能由批准人经 governance_record_approval 记录；AI 代理声明改动走合并前评审的 PR"
+    if x not in blank:
+        return AisepError("PROTECTED_RESOURCE", f"{core.short(x)} 是治理记录（{'、'.join(kinds[x])}），写工具与动作不能新增、修改或删除",
+                          hint=hint, details=details)
+    # one entry per node of the workspace: an anonymous one is a hit under its base label and again under its candidate label
+    had = {blank[y][0] for y in blank if y in before}
+    nodes = [blank[y] for y in order if y in blank and (y in before or blank[y][0] not in had)]
+    details["blankNodes"] = [{"file": f, "node": t, "types": k} for t, f, k in nodes]
+    text, file, types = blank[x]
+    why = "" if moved[text] or (x in before and x in after) else (
+        "；匿名节点每次解析的标识都不同，写入前后无法比对，判断不了这次写入有没有动到它，所以它在工作区里时 model_* 写工具与动作的改动一律拒绝")
+    more = f"（另有 {len(nodes) - 1} 处，见 details.blankNodes）" if len(nodes) > 1 else ""
+    return AisepError("PROTECTED_RESOURCE", f"{text} 是用空白节点写的治理记录（{'、'.join(types)}）{more}，"
+                      f"写工具与动作不能新增、修改或删除{why}",
+                      hint=f"直接编辑 {file}，把这段本地手写内容改成命名 IRI，或删掉，然后重试；批准记录不要手写，" + hint,
+                      details=details)
 
 
 def transaction(cfg, repo, build, dry_run=False):
@@ -489,12 +525,12 @@ def transaction(cfg, repo, build, dry_run=False):
     calllog.note(worktree=root)
     with lock(root):
         ws = Workspace(root)
-        base_ctx = ws.ctx()
-        if any(p[1] == "L0" for p in base_ctx.problems):
-            from aisep.tools import _findings
-            raise AisepError("PARSE_FAILED", "工作区里有模型文件解析失败，先修好再写",
-                             details={"findings": _findings(base_ctx, ("L0",))})
-        core.run_check(base_ctx)
+        with ws.check_ctx() as base_ctx:
+            if any(p[1] == "L0" for p in base_ctx.problems):
+                from aisep.tools import _findings
+                raise AisepError("PARSE_FAILED", "工作区里有模型文件解析失败，先修好再写",
+                                 details={"findings": _findings(base_ctx, ("L0",))})
+            core.run_check(base_ctx)
         plan = build(ws, base_ctx)
         check_paths(plan)
         result = plan["result"]
@@ -505,10 +541,10 @@ def transaction(cfg, repo, build, dry_run=False):
                 result = dict(result, preexistingViewProblems=_view_judge(base_ctx, base_ctx, views)[1])
             return dict(result, changed=False, filesChanged=[], findings=findings, preexistingViolations=pre)
         check_equivalence(ws, plan["edits"], plan.get("removed", {}), plan.get("added", {}))
-        cand = ws.ctx({f: t.encode("utf-8") for f, t in plan["edits"].items()})
-        check_governance(base_ctx, cand, plan.get("removed", {}), plan.get("added", {}))
-        if not any(p[1] == "L0" for p in cand.problems):
-            core.run_check(cand)
+        with ws.check_ctx({f: t.encode("utf-8") for f, t in plan["edits"].items()}) as cand:
+            check_governance(base_ctx, cand, plan.get("removed", {}), plan.get("added", {}))
+            if not any(p[1] == "L0" for p in cand.problems):
+                core.run_check(cand)
         findings, new, pre = judge(base_ctx, cand)
         if new:
             raise AisepError("WRITE_REJECTED", f"写入会新增 {len(new)} 个违规，已拒绝：{new[0]['message'][:200]}",

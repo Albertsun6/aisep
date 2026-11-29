@@ -1,4 +1,5 @@
-"""Acceptance test for spec §15 ("本规范的可执行验证（原型）") on the cross-notation example models/procurement.
+"""Acceptance test for spec §15 ("本规范的可执行验证（原型）") on the cross-notation example
+(the frozen copy of models/procurement, aisep-mcp/tests/data/README.md).
 
 Each claim is executed through tools/aisep.py (subprocess) and printed as CONFIRMED / REFUTED with evidence.
 Exit 0 only if every claim is CONFIRMED. Known spec inconsistencies are printed as SPEC-DEVIATION lines: their
@@ -11,7 +12,7 @@ from collections import deque
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 AISEP = os.path.join(ROOT, "tools", "aisep.py")
-MODEL_DIR = os.path.join(ROOT, "models", "procurement")
+MODEL_DIR = os.path.join(ROOT, "aisep-mcp", "tests", "data", "procurement-frozen")
 MODEL_FILES = sorted(glob.glob(os.path.join(MODEL_DIR, "*.ttl")))
 P = "procurement:"  # how aisep.py prints https://aisep.example/model/procurement/<local>
 

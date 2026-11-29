@@ -162,7 +162,7 @@
   - `aisep:decision` ∈ {Approved, Rejected}；
   - `aisep:approvedBy` → 人（必须是 `arch:Stakeholder` 的实例，且不能是 `aisep:AIAgent`；AI 不能批准，原则五）；
   - `prov:generatedAtTime`；
-  - `aisep:approves` → 一个或多个元素、模型或 ADR。允许集合：带 `arch:inModel` 的元素（不含 `aisep:ApprovalRecord`、`aisep:AgentActivity`、`arch:Stakeholder`）、`arch:Model` 实例、ADR（`ad:Decision`）；限定关系和视图不可被批准，它们的改动只计入所属模型、不计入端点元素。目标存在但类型不在集合内的记录不合法（L1 报错，不参与推导；ADR-016）；目标不存在的按原口径处理（不因此报 L1）；
+  - `aisep:approves` → 一个或多个元素、模型或 ADR。允许集合：带 `arch:inModel` 的元素（不含 `aisep:ApprovalRecord`、`aisep:AgentActivity`、`arch:Stakeholder`）、`arch:Model` 实例、ADR（`ad:Decision`）；限定关系和视图不可被批准，它们的改动只计入所属模型、不计入端点元素。目标必须写成 IRI：写成空白节点或任何字面量（含看起来像 IRI 的）的记录不合法（L1 报错，整条不参与推导）；目标存在但类型不在集合内的记录不合法（L1 报错，不参与推导；ADR-016）；目标不存在的按原口径处理（不因此报 L1）；
   - `aisep:evidence`（**必填**，恰好一个）：批准时那次校验报告对应的 git commit（40 位十六进制）或 `sha256:<64 位十六进制>`，证明"批准的是哪个版本"。经 MCP 写入时自动填写：取调用方给出的 headCommit（人评审的那个提交；有活动时等于该活动的 `aisep:headCommit`），写入层核对它与分支头之间只有批准提交：其间不得有合并提交，每个提交都恰好带一个值等于所新增记录 evidence 的 `AISEP-Evidence` trailer、恰好新增一个 `models/<slug>/governance/` 下的 `.ttl` 普通文件（不进子目录，不修改、不删除已有文件）、且源图只新增一条批准记录（可另带一条被它引用的 AI 活动；无修改、无删除）；该核对在提交前持锁复做一次，提交后父提交不是被核对的分支头时撤回。写入前在该提交上运行 `gate`，结论为 Approved 而 gate 未通过时拒绝写入。
 
     批准提交判据：一个提交只有一个父提交，恰好带一个 `AISEP-Evidence` trailer 且其值等于该提交新增记录的 evidence，相对父提交恰好新增一个文件（路径为 `models/<slug>/governance/<文件名>.ttl`，不在子目录，文件模式 100644），不修改、不删除已有文件，且相对父提交源图只新增一条批准记录，另可带至多一条被它引用的 AI 活动（无修改、无删除）；新文件里只能有这条记录及其活动，文件名等于记录 IRI 的本地名。批准记录的 evidence（有活动时即活动的 headCommit）到所在分支头之间只允许出现满足该判据的提交；evidence 等于分支头是其特例。写入时由写入层核对；合并进受保护分支前由 CI 用同一判据再核对一次（范围 `evidence..分支头`，不含合并提交本身），查本次合并新增的全部合法记录（同一合并请求内被同关口、`approves` 为其超集、时间（按时区归一化）更晚的新记录取代的除外）。合并时另要求：新记录的 evidence 必须是 40 位 commit，结论为 Approved 的新记录在 evidence 上运行 `gate` 须通过，生成时间不得晚于检查时的当前时间 5 分钟以上（不与可伪造的提交时间比）；被批准对象必须在 evidence 中存在，且其内容（模型按它自身、全部成员及以成员为端点的关系，ADR 按它及其直接引用的组成节点）在 evidence 与合并结果中必须相同；目标分支上已有的批准记录和 AI 活动不得修改或删除；修改目标分支上已批准的元素，或新增目标分支上已显示为批准但尚不存在的元素，须在同一合并请求里有新的、结论为 Approved 的合法批准记录覆盖（关口不限），且它须是该对象在合并结果中生效的那条记录；删除目标分支上已批准的元素一律拒绝（被批准过的元素只能退役，Q6④）；新增 AI 活动的 baseCommit、branch 须与按目标分支重算的值一致；合并请求头与合并结果的模型源文件里不得有空白节点形式的批准记录或 AI 活动；在合并结果上运行 `gate`。任一不通过即拒绝合并，须在新的提交上重新过关口。CI 通过后目标分支可能前进，执行合并的人在合并前用同一检查对当前目标分支头重算，不过不合。只含批准提交、至少新增一条批准记录、且新增的 AI 活动都被新记录引用的合并请求不要求再过关口，上述核对、`gate` 与人工合并批准照常；夹带其他提交的按普通合并请求处理。
@@ -303,11 +303,16 @@
 | UML `uml:InformationFlow`、`uml:ActivityEdge`（ControlFlow、ObjectFlow 继承） | Forward | 同 Flow：信息项、控制令牌、对象令牌从源流向目标，下游依赖上游（§20.2、§15.2） |
 | UML `uml:PackageImport`、`uml:PackageMerge` | Backward | 导入方按名字引用被导入包的成员；接收包并入被合并包的内容；都是源依赖目标（§12.2） |
 | 决策 `ad:IncludesConcept` | Backward | 同 `arch:HasPart`：从方案画向它包含的模型概念（`ad:includesConcept` ⊑ `arch:hasPart`），方案依赖这些概念 |
+| 决策 `ad:HasSelectedOption`、`ad:HasAlternative` | Backward | 从决策画向选中的方案、考虑过的候选方案：决策依赖它权衡过的方案，方案变了要重看决策 |
+| 决策 `ad:AddressesForce` | Backward | 从方案画向它应对的驱动力或约束（`ad:Force`）：方案依赖它；与上一行相接，约束变了能走到决策 |
+| 决策 `ad:RelatedConcept` | None | 上游定义「相关或受影响」没有给出方向，不传播；在第 1 跳两头都列出，标为"相关" |
 | `aisep:verifies`、`aisep:implements` | Backward | 测试、代码依赖设计 |
 
 **两种模式**：
 - **`depends`（默认）**：沿上表的依赖方向找，默认深度 3。回答"谁会被改坏"。
-- **`ripple`**：除 Association 外一律双向，默认深度 3。回答"谁可能要一起改"，范围更大。
+- **`ripple`**：声明为 Forward、Backward、Both 的关系类一律双向，默认深度 3。回答"谁可能要一起改"，范围更大。
+
+两种模式下，声明为 None 和没有声明方向的关系类都不遍历，只在第 1 跳列为"相关"。没有声明方向的类由测试 `aisep-mcp/tests/test_impact_undeclared.py` 逐个列明（#181）：上游多出新类，或 `models/` 用到其中的类，测试就变红，要先定方向。
 
 **模型有 L1/L2 违规时，impact 拒绝输出**（脏数据会污染影响结论），除非显式加 `--allow-invalid`，此时会在结果顶部打印警告。
 

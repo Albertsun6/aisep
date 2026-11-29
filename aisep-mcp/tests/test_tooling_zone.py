@@ -241,6 +241,8 @@ def test_4_manifest_file_references_must_be_relative(tmp_path, prop):
         (root / d).mkdir(parents=True, exist_ok=True)
     (root / "modules" / "foo" / "a.ttl").write_text("")
     (tmp_path / "out.ttl").write_text("")
+    (tmp_path / "repo2").mkdir()
+    (tmp_path / "repo2" / "x.ttl").write_text("")
     mk = lambda p: core.Module("foo", str(root / "modules" / "foo"), "urn:test:foo", {AI + prop: [p]}, str(root))
     assert [os.path.relpath(f, root) for f in getattr(mk("a.ttl"), FILE_PROPS[prop])] == ["modules/foo/a.ttl"]
     assert [os.path.relpath(f, root) for f in getattr(mk("../foo/a.ttl"), FILE_PROPS[prop])] == ["modules/foo/a.ttl"]
@@ -248,11 +250,24 @@ def test_4_manifest_file_references_must_be_relative(tmp_path, prop):
         mk(str(root / "modules" / "foo" / "a.ttl"))
     assert e.value.code == "PARSE_FAILED" and "must be a relative path" in e.value.message, e.value.message
     assert e.value.details == {"file": "modules/foo/a.ttl"}, e.value.details
-    for p in ("../../../out.ttl", "vendor/../../out.ttl"):
+    # repo2: a sibling directory whose name starts with the root's own name
+    for p, want in (("../../../out.ttl", "../out.ttl"), ("vendor/../../out.ttl", "../out.ttl"),
+                    ("../../../repo2/x.ttl", "../repo2/x.ttl"), ("vendor/../../repo2/x.ttl", "../repo2/x.ttl")):
         with pytest.raises(AisepError) as e:
             mk(p)
         assert e.value.code == "PARSE_FAILED" and "outside the repository root" in e.value.message, e.value.message
-        assert e.value.details == {"file": "../out.ttl"}, e.value.details
+        assert e.value.details == {"file": want}, e.value.details
+
+
+@pytest.mark.parametrize("prop", sorted(FILE_PROPS))
+def test_4_manifest_reference_to_a_missing_file_names_it(tmp_path, prop):
+    """mcp-interface §5.4: details.file is the repository-relative path, for both kinds of reference."""
+    (tmp_path / "modules" / "foo").mkdir(parents=True)
+    for p, want in (("sub/no.ttl", "modules/foo/sub/no.ttl"), ("vendor/no.ttl", "vendor/no.ttl")):
+        with pytest.raises(AisepError) as e:
+            core.Module("foo", str(tmp_path / "modules" / "foo"), "urn:test:foo", {AI + prop: [p]}, str(tmp_path))
+        assert e.value.code == "PARSE_FAILED" and "references missing file" in e.value.message, e.value.message
+        assert e.value.details == {"file": want}, e.value.details
 
 
 def test_4_repository_manifests_use_relative_file_references():

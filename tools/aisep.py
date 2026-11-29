@@ -1,4 +1,4 @@
-"""AISEP metamodel prototype CLI (implements CONTRACT.md / spec "AISEP 第二步：元模型规范（草案）").
+"""AISEP metamodel CLI (implements docs/module-contract.md / docs/metamodel-spec.md).
 
 Usage (run with $PY = main checkout .venv/bin/python, see AGENTS.md):
   aisep.py build    [model files...]   -> build/graph.nq (sources + generated direct triples + derived aisep:notation and
@@ -15,14 +15,16 @@ Usage (run with $PY = main checkout .venv/bin/python, see AGENTS.md):
   aisep.py impact <element IRI or prefixed name> [--mode depends|ripple] [--depth N] [--allow-invalid] [model files...]
                                           (spec §9; runs L1+L2 first and refuses an invalid model unless --allow-invalid)
   aisep.py diagram (--view IRI | --viewpoint NAME --model SLUG | --viewpoint C4NAME --of SCOPE |
-                    --uml ClassDiagram --model SLUG | --uml list) [-o OUT.svg] [model files...]
+                    --uml ClassDiagram --model SLUG) [-o OUT.svg] [model files...]
                                        -> ArchiMate 4, C4 or UML view as SVG (default build/views/<model>/<view>.svg; layout by elkjs,
                                           needs Node and `npm ci --prefix tools/elk --ignore-scripts`); a declared
                                           arch:Diagram, every element of the model the am4 viewpoint includes, or a C4 view
                                           (C4NAME: SystemContext|ContainerDiagram --of <system>, ComponentDiagram --of
                                           <container>, C4Deployment --of <environment> [--model SLUG]); --uml: a UML class
                                           diagram of every classifier of the model (build/views/<model>/uml-ClassDiagram.svg),
-                                          --view of an arch:Diagram with a umlvp: viewpoint, `--uml list` lists them
+                                          --view of an arch:Diagram with a umlvp: viewpoint
+  aisep.py diagram --uml list [--model SLUG] [model files...]
+                                       -> the UML class diagrams that can be drawn
   aisep.py diagram --process IRI [-o OUT.bpmn] [model files...]
                                        -> one bpmn:Process as BPMN 2.0 XML with BPMNDI (default build/views/<model>/<process>.bpmn;
                                           layout by elkjs as above; open it with a BPMN viewer such as bpmn-js); unsupported
@@ -44,7 +46,8 @@ Usage (run with $PY = main checkout .venv/bin/python, see AGENTS.md):
                                           --check 只跑给出的检查项文件（可重复，adm-phase 须是该阶段），调试单条或新查询用
   aisep.py test [--no-pytest]          -> every modules/*/tests fixture + tests/acceptance/*.py + aisep-mcp/tests (pytest);
                                           exit 1 on failure. --no-pytest skips aisep-mcp/tests (CI runs it in its own job)
-Default model files = models/**/*.ttl. Problem lines start with [Violation], [Warning] or [Info].
+Default model files = the workspace file set (gitio.model_files, docs/mcp-interface.md §3.3): .ttl files under models/ that
+are tracked or untracked-and-not-ignored; only outside a Git checkout every models/**/*.ttl. Problem lines start with [Violation], [Warning] or [Info].
 
 Engines: pyoxigraph for everything (parse, store, SPARQL, L1/L2/L4, build, impact); pyshacl only for L3.
 """

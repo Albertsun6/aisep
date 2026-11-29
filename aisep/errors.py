@@ -18,6 +18,12 @@ INTERNAL
 ACTION_CODES = frozenset({"PLAN_REQUIRED", "PRECONDITION_FAILED"})
 # raised only by model_render_view (§5.16): likewise only in its enum, so the earlier tools/list entries stay as they were
 VIEW_CODES = frozenset({"RENDERER_UNAVAILABLE"})
+# every code view_set_layout (§5.20) can raise: no new code, so this is its whole enum, not an addition to the others
+LAYOUT_CODES = frozenset("""
+INVALID_ARGUMENT PATH_OUTSIDE_ROOT NOT_A_GIT_REPO REF_NOT_FOUND MODULES_NOT_IN_REF MODEL_NOT_FOUND ELEMENT_NOT_FOUND
+BRANCH_NOT_CHECKED_OUT WORKTREE_NOT_FOUND NO_MERGE_BASE AMBIGUOUS_MERGE_BASE DETACHED_HEAD DIRTY_WORKTREE WRITE_REJECTED
+STALE_HEAD COMMIT_FAILED LOCKED CONFLICT PARSE_FAILED INTERNAL
+""".split())
 # §7.1 rule 4: retrying unchanged makes sense only for these (callers override for the exceptions §7.1 names)
 RETRYABLE = frozenset({"LOCKED", "CONFLICT", "WORKTREE_CHANGED", "QUERY_TIMEOUT"})
 

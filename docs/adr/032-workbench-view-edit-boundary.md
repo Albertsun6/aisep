@@ -104,3 +104,40 @@
      - 协调会话在合并前机械核对四条（核对命令写进巡检提示词），拿不准按合并前评审；`AGENTS.md`「分支与合并」第 2 条随本补记同步。本项是治理规则改动，按 ADR-033 第 3 款经两个独立 agent 评审后合入，合并后汇总告知 Albert。
   7. **不做的两项。** 不给出图工具加「草稿预览」参数（Q6 A）：拖动时只看客户端的框，保存后才看到新连线；Albert 反馈「保存前看不到连线」影响使用，或同一张图经常保存后马上又改时再加。不给布局文件加 `.gitattributes merge=binary`（Q7 A）：Git 行级合并出的布局仍受第 6 款不变式约束、藏不住成员，合坏的 JSON 由 gate 拦下，几何问题只给 Warning，记为残余风险；发现一次合并后布局明显错乱时再加。
   8. **新铸 IRI：0 个。**
+- **补记（2026-11-29，P3 实现回填）：标定结果、新增规则与实现差别。** 上一条补记合入时 P3 的代码还没合，本条按已合入的 #212（S0+S1：格式与 gate 校验）、#216（S2：出图）、#222（S3：`view_set_layout`）回填，只记事实，不新增拍板。上文原文不改，与本补记不一致处以本补记为准；字段与错误的完整口径仍看规范 §4「布局」与接口文档 §5.16、§5.20。
+  1. **阈值标定结果**（上一条补记第 4 项「阈值先用初值，开工前标定」）。用两张 procurement 声明视图的自动布局标定，要求离每个阈值至少 3 倍；最终值在 `aisep/layout.py`：
+     - `MIN_EDGE_VISIBLE = 15`，设计稿初值 16。#210 给「报价审批的应用使用」加了角色与两条关系之后，自动布局里最短的连线是两层之间的一条直线，可见 46 个图单位（ELK 层距）：46/16 约 2.9 倍，不到 3 倍；46/15 约 3.07 倍。余量很小：层距低于 45 就又不到 3 倍，届时要重新标定。
+     - `SPARSE_GAP = 1200`、`SPARSE_RATIO = 40`、遮挡比例 `OCCLUDED_RATIO = 0.5` 都沿用初值。两张图中离阈值最近的：框到最近邻框的最大距离 199（约 6 倍），外接框与叶子面积之比 4.02（约 10 倍），没有遮挡。
+  2. **新增一条 Warning 规则 `layout-notation-unsupported`**（补进上一条补记第 3 项的 Warning 清单）：视图存在，但不是出图器能排的 ArchiMate 或 C4 声明视图（如 UML 视图），它的布局文件不会被使用；gate 仍 PASS。规则名以 `layout-` 开头，所以自动落在第 6 项条件④的「零 Warning」里。
+     - 另有几处对 Violation 判据的落实：`layout-view` 也管路径里的名字：直接放在 `models/<slug>/views/` 下的 `*.layout.json`，主干不是 `[a-z][a-z0-9-]*`（如有大写、下划线）或 slug 不是 `[A-Za-z0-9][A-Za-z0-9_-]*` 时报它，其它位置的 `*.layout.json` 不算布局文件、不检查；嵌套过深、解析器放弃的 JSON 报 `layout-json`；绝对 IRI 的字符集比设计稿多排除孤立代理字符。键写成视图里的关系 IRI 仍是 `layout-orphan`（Warning），说明改为关系没有自己的框。CLI gate 只在不带文件参数、且在 Git 检出里时查布局（CI 与 pre-commit 都是这种调用）。
+  3. **出口⑥的对照组（T6b）改了**。设计稿的对照是「布局提交再加一条 `arch:inView`」，预期报 `unapproved-change-to-approved`。按 ADR-017 R3，`arch:inView` 计入视图、不计入元素，视图又不在已批准的模型里，这样的 PR 报不出问题（回填时另行实测：对已批准元素加一条 `arch:inView`，`problems` 为空）。对照组因此改成「布局提交 + 改已批准元素的标签」，报 `unapproved-change-to-approved`，证明探针能证伪。R3 的口径不变。
+  4. **影响契约的实现差别**（全部清单在 #222、#216 的 PR 正文）。
+     - **干净检查（第 7 款②）**：`git status` 再加 `--ignore-submodules=none`、`--no-renames`；目标文件与分支顶端用逐级不跟随符号链接的读取直接比字节，不用会跟随符号链接目录的 `git hash-object`。写盘前再核对一次 HEAD，工作区这时被切走或有了新提交，就在写盘前拒绝（`worktree-switched` / `concurrent-commit`），不靠事后撤回。
+     - **批准检查（第 7 款③）**：按提交比用 `git log --diff-merges=separate` 代替上一条补记写的 `git log -m`，后者受 `log.diffMerges` 配置影响，可能被设成不看合并提交。同一理由，提交与读取 trailer 时固定 `trailer.*` 的相关配置。
+     - **撤回的范围**：找落错的提交时，排除调用前任何分支已能到达的提交，也不看别的 worktree 检出的分支顶端，免得把以前同内容的保存当成本次的来撤回。钩子改了布局内容或提交信息时报 `commit-not-found`，提交留给人看，不自动撤回。回滚另有 `file-kept`、`taken-by-other-commit`、`rollback-stuck` 三种出口，原来的原因在 `details.cause`。
+     - **审计（第 8 款）**：调用日志不加 `commit` 字段（行格式是对外契约），成功时提交号就是 `measured.target.head`；删除布局时 `files[].after` 为 `null`。
+     - **拒绝的 `details.iris`**：遮挡给 [被盖住的, 盖住它的]；关系看不见给 [起点, 终点]，关系 IRI 在 `problems[].relationships`；稀释给 [离得远的节点]，整图外接框过大时为空数组。成功出参的 `warnings` 是字符串数组，与 `model_render_view` 同形。
+     - **`etag` 为 `"unsafe"` 的范围**：凡不是模式 100644 的普通文件都是（含 100755），不只上一条补记写的符号链接；`source` 为 `"invalid"`。被 Git 忽略的布局文件在出图与 gate 里当作不存在，写工具则拒绝（`unsafe-path`）。本地名不是 `view-<小写主干>` 的声明视图，出图不给 `layout` 字段。
+     - **出图**：ArchiMate 某层没有任何已存节点时，缺坐标的一组放在已存内容下方并左对齐；C4 新建外框放置时把内边距、标题高与最小尺寸计入占位；保留区平移取整单位，`hits − origin` 与存的整数精确相等。出图的几何 warning 按全部成员的最终位置算，gate 只算已存的框。同一对端点的多条连线会重合，没有 warning（C4 的标签已错开）；是否错开或加 warning 留作后续。
+  5. **已知后果：自动布局原样存下也达不到「零 Warning」（Q1 A 与 Q3 A 叠加）。** 回填时在 `16cfcc8` 上复测：把 procurement「报价审批的应用使用」（`quote-approval-app-usage`，7 个元素、7 条关系）自动布局的坐标原样写成布局文件，工作区 `model_gate` 与 CLI gate 都是 PASS，但各报 4 条 `edge-crosses-node` Warning，别的布局规则没有报：
+
+     | 连线（关系） | 穿过的框 |
+     |---|---|
+     | `rel-procurementSystem-realizes-quoteManagementService` | `procurementManager` |
+     | `rel-procurementSystem-realizes-quoteManagementService` | `quoteApproval` |
+     | `rel-quoteApproval-accesses-quotation` | `procurementManager` |
+     | `rel-quoteApproval-realizes-reqTwoLevelApproval` | `procurementManager` |
+
+     - 原因：没有布局文件时连线由 ELK 避障走线；有布局文件时改由服务端画不避障的直角折线（Q3 A），同样的框位就穿框了。第 6 项条件④要求零 Warning（Q1 A），所以这张图保存自动位置的 PR 走不了免合并前评审的通道。对照：同样做法下 C4 的 `procurement-platform-containers` 是零 Warning。
+     - 范围：现有声明视图只有这两张，别的 ArchiMate 视图没有测。也不是任何摆法都不行：把这张图的层距和框距拉开，实测能摆出零 Warning 的布局；达不到的是「保留自动排布、原样存下」。
+     - 这是 Q1 与 Q3 两个拍板叠加的结果，定的时候没有看到这组数。怎么处理**待 Albert 定**，本补记不替他定；定之前第 6 项四条照旧，这类 PR 走合并前评审。
+  6. **新铸 IRI：0 个。**
+- **补记（2026-11-29，连线穿框只提醒）：布局文件类的条件④放过 `edge-crosses-node` Warning（Albert 2026-11-29 定）。** 了结上一条补记第 5 项「待 Albert 定」，修订 2026-11-29（拍板第 33 条）补记第 6 项条件④；上文原文不改，不一致处以本补记为准。
+  1. **条件④改为**：PR 头上 gate 的布局校验零 Violation，且除 `edge-crosses-node` 以外零 Warning。布局校验的规则范围不变（以 `layout-` 开头的，以及 `edge-crosses-node`、`layer-band-overlap`），「PR 头上的 gate 还没有布局校验，或问题无法按规则名区分时，④不成立」不变；①②③、混了别的路径就从严、三步合并都不变。只放过这一条规则的 Warning：`edge-crosses-node` 若报 Violation 照挡，以后新增的以 `layout-` 开头的规则默认照挡；新增不带该前缀的布局规则时，要同时补进条件④的规则范围与巡检核对命令。
+  2. **`edge-crosses-node` 照常报出**：gate 的判据、级别（Warning）、出图与 `view_set_layout` 的 `warnings` 都不改，只是不再让 PR 落到合并前评审。
+  3. **其余 Warning 仍挡**：成员被盖住（`layout-overlap`、`layout-occluded`）、关系看不见（`layout-relationship-hidden`）、稀释（`layout-sparse`）、归属误导（`layout-foreign-in-container`）、层带交叠（`layer-band-overlap`）、有成员缺坐标（`layout-incomplete`），以及孤儿键与孤儿文件、外框键、未规范化、记法不支持。
+  4. **理由**：有布局时连线是服务端画的、不避障的直角折线（Q3 A），不是保存的人选的；连自动布局的位置原样存下都会穿框（上一条补记第 5 项：`quote-approval-app-usage` 4 条），按原条件这张图保存自动位置走不了这条通道，条件拦下的是画线方式，不是摆放方式。
+  5. **代价（接受的残余风险）**：第 6 项理由里「只剩看起来没有误导的布局」不再完全成立。框盖在连线上面，穿框的关系可能被看成以中间那个框为端点的两段；关系可见长度不足 15 个图单位时仍由 `layout-relationship-hidden` 挡住，框的位置与归属由第 3 项各条挡住。穿框由合并后的独立评审人看，gate 照样列出每一条。
+  6. **纯流程规则，没有代码按它判断**：仓库里没有代码、CI 或脚本按布局 Warning 决定是否免评审（gate 只看 Violation，`mergecheck` 不看布局）；条件④由协调会话在合并前机械核对，核对命令在巡检提示词里，随本补记同步。ADR-019、ADR-024 原文没有「零 Warning」的说法，不受影响；规范 §4「布局」与接口文档 §5.16、§5.20 只写规则与级别、不写评审条件，不改。
+  7. **留后续**：工作台保存布局后的提示「这次保存有提示，有提示的布局会走合并前评审」对只有 `edge-crosses-node` 的保存不再准确，由工作台另改。重新评估的入口条件：合并后评审发现穿框让人读错关系，或出图改为避障走线（届时可收回本补记）。
+  8. **新铸 IRI：0 个。**
