@@ -83,13 +83,14 @@
      - 有布局时连线由服务端按最终坐标画直角折线、不避障，穿过无关叶子框时给 Warning（Q3 A），不再用 ELK 的走线；没有布局文件时出图输出逐字节不变。
   2. **成员含关系。** 第 6 款的唯一不变式所说的「成员」按第 3 款与规范 §4 包括关系：布局不能让关系看不见（两框贴紧使连线长度为零、两框重叠使连线整段落在重叠区里、连线整段被第三个框盖住）。出图、gate 与写工具用同一个「可见长度」判据。
   3. **第 6 款 gate 布局校验的 Violation 集合（解释与扩展）。** 第 6 款列举的「JSON 不合法、`format` 不认识、`view` 与文件名不对应」解释为下面四条 Violation：`layout-json`（不是 UTF-8、带 BOM、JSON 不合法、含 `NaN`/`Infinity`、有重复键）；`layout-format`（`format` 不是 `aisep-layout/1`，或违反 schema：坐标不是整数、是 bool、越出取值域、有多余的键、键不是绝对 IRI）；`layout-view`（`view` 不等于 `{模型基址}view-{文件主干}`，或本地名不是 `view-*`）；`layout-file-mode`（不是 100644 的普通文件，如符号链接）。它们都会让读取方的行为不确定，与「JSON 不合法」同一性质。其余一律只给 Warning：孤儿键、外框键、未规范化、视图已不存在（孤儿文件）、有叶子成员没有已存坐标（`layout-incomplete`），以及全部几何问题（部分重叠、盖住一半以上、关系不可见、稀释、连线穿框、ArchiMate 层带交叠、C4 叶子或外框跨边界）。「视图已不存在」与几何问题只给 Warning，理由同第 6 款末句：两条分支各改一处，合并后不应让 `main` 变红；拦截靠写工具的拒绝（本补记第 4 项）与评审分级（第 6 项）。schema 只允许绝对 IRI 与整数，颜色、z 序、隐藏标志与自由文本都存不进来。
-  4. **第 7 款的契约加法。** 第 7 款的入参与三种拒绝不变，下面是加法或加严，不改变条文意图：
+  4. **第 7 款的契约加法。** 第 7 款的三种拒绝不变，入参只加一个可选的 `repo`（见下面「路径与入参收紧」），其余是加法或加严，不改变条文意图：
      - **三种「藏东西」的情形写入时拒绝（Q4 A）**，均为 `WRITE_REJECTED`：叶子被另一个叶子盖住一半以上（`layout-occludes-member`）、关系的可见长度不足（`layout-hides-relationship`）、图面被稀释（`layout-too-sparse`）。其余几何问题只放进出参 `warnings`，不拒。判据的阈值先用初值，开工前用现有两张 procurement 视图的自动布局标定。
      - **路径与入参收紧**：目标路径是符号链接（从 `models` 起逐级 `lstat`）、被 Git 忽略或越出 `models/` 时拒绝（`INVALID_ARGUMENT` / `unsafe-path`）；视图本地名不是 `view-*`、记法不是 ArchiMate 或 C4、`layout.view` 不等于 `view` 时拒绝；可选的 `repo` 必须与服务器 `--repo` 是同一个仓库（`repo-outside-server`），只对本工具收紧。
      - **②干净检查加严**：在第 7 款的 `git status --porcelain --untracked-files=all` 之外（关掉 fsmonitor 与 untracked cache），任何条目带 skip-worktree 或 assume-unchanged 标志也拒绝，并逐字节核对目标文件与分支顶端相同。评审实测这两个标志下改过的文件 `git status` 输出为空。
      - **③批准检查加严**：merge-base 之后新增的 governance 文件按树比（`git diff`，能看见经合并提交带进来的）与按提交比（`git log -m`）取并集，并关掉改名识别。
      - **`ifMatch` 先比、再判 `unchanged`**：`ifMatch` 不符一律 `CONFLICT`（附 `currentEtag`，不回对方内容）；相符且内容与磁盘相同才返回 `unchanged`、不提交。成功后用旧 `ifMatch` 重放得到 `CONFLICT`，客户端在 `currentEtag` 等于本次内容的哈希时当作已保存。
-     - **etag 由只读出图给出**：布局文件读不进 `model_query`（第 6 款），所以 `model_render_view` 输出 `layout.etag`（文件不存在时为 `"absent"`）与图坐标原点 `origin`，这是只读工具的加法式契约。
+     - **etag 由只读出图给出**：布局文件读不进 `model_query`（第 6 款），所以 `model_render_view` 输出 `layout.etag`（文件不存在时为 `"absent"`；布局文件是符号链接时为特殊值 `"unsafe"`，写工具对它一律拒绝 `unsafe-path`）与图坐标原点 `origin`，这是只读工具的加法式契约。
+     - **坐标系与保留区平移**：布局存图坐标，不存 SVG 里 `hits` 的坐标，客户端按「布局坐标 = hit 坐标 − `origin`」换算。内容压进保留区时（ArchiMate 叶子压住层带标签列、C4 外框压住标题），整张图平移，平移量由 `origin` 吸收，`hits − origin` 仍等于存值，存的坐标不用改。
      - **「复用提交和并发撤回路径」按写法复用**：`approval.py` 的 `_adds_only`、`_landed`、`_misplaced` 都假定「恰好新增一个 governance 文件」，不能字面复用；布局写另写布局版，沿用「只读 `refs/heads/<分支>` 判是否落对、落错分支用 CAS 撤回」的原则，不改 `approval.py`。
      - **审计**：`view_set_layout` 进被审计集合（第 8 款），同时从 `DRY_RUN_TOOLS` 减掉，免得日志给它记 `dryRun`。
   5. **补记 1 留给 P3 的非 `view-*` 视图：暂不支持（Q5 A）。** 本地名不是 `view-{slug}` 形式的手写视图不能存布局：写工具拒绝（`view-name-unsupported`），gate 对这样的布局文件报 `layout-view` Violation。布局文件主干只允许小写 `[a-z][a-z0-9-]*`，与视图 `.ttl` 主干相同。现有视图都满足；出现这类视图时再补规则。
