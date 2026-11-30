@@ -18,7 +18,7 @@ if __name__ == "__main__":  # 和 tools/lifecycle.py 一样：只从源码加载
     with open(pyrun.__file__, encoding="utf-8") as _f:
         exec(compile(_f.read(), pyrun.__file__, "exec"), pyrun.__dict__)
 
-import argparse, contextlib, fcntl, http.client, json, re, shutil, signal, socket, subprocess, tempfile, time  # noqa: E402
+import argparse, contextlib, contextvars, fcntl, http.client, json, re, shutil, signal, socket, subprocess, tempfile, time  # noqa: E402
 from datetime import datetime, timezone  # noqa: E402
 
 from aisep import core, gitio, mergecheck as mc  # noqa: E402
@@ -391,6 +391,9 @@ def unreadable(site, reads):
 
 def operate(a, repo, main):
     infos = approvals(repo, main)
+    if a.release not in infos:  # 短名：先装载主分支的模型，core.short 才认得它登记的根；写全称的不依赖模型能不能装载
+        with lifecycle.clean_checkout(repo, main) as top:
+            lifecycle.load(top)
     release = next((x for x in infos if a.release in (x, core.short(x))), a.release)
     info = infos.get(release) or {"grants": [], "now": None, "why": "没有列了它的发布关口记录"}
     g = info["now"]
@@ -472,6 +475,17 @@ def links(side, release):
     return {x: v for x, v in rels.items() if v[1] in seen}
 
 
+def approved_side(repo, ctx, r, release):
+    """(发布缺口数, 主链) 按被批的提交 r 的模型算，不受主分支上后来改的需求影响；批后另补的测试结果（只增不改）从主分支取来一起算。"""
+    with lifecycle.clean_checkout(repo, r) as top:
+        then = contextvars.copy_context().run(lifecycle.load, top)  # 另开上下文：core.short 照旧按主分支的根显示
+    for (x,) in ctx.rows("SELECT DISTINCT ?x WHERE { ?x aisep:resultOf ?tc }"):
+        then.store.extend(ctx.store.quads_for_pattern(core.ox.NamedNode(x), None, None, None))
+    label = lambda x: next((v for (v,) in then.rows(f"SELECT ?v WHERE {{ <{x}> skos:prefLabel ?v }} ORDER BY lang(?v) ?v")), "")
+    return len(lifecycle.query(then, "release-gaps.rq", release)), \
+        [f"{core.short(q)} {label(q)} → {core.short(c)} {label(c)}" for _, _, q, c in lifecycle.query(then, "release-to-capability.rq", release)]
+
+
 def status(a, repo, main):
     infos = approvals(repo, main)
     records, bad = deploy_records(repo, a.env, infos)
@@ -487,10 +501,17 @@ def status(a, repo, main):
     agreed = 0
     for x in chosen:
         info = infos.get(x) or {"grants": [], "now": None, "why": "没有列了它的发布关口记录"}
-        g, n = info["now"], sum(1 for r in gaps if r[0] == x)
+        g = info["now"]
+        if g:
+            n, chain = approved_side(repo, ctx, g["r"], x)
+        else:
+            n, chain = sum(1 for r in gaps if r[0] == x), None
         print(f"\n{core.short(x)}")
         print(f"  1 批了没：{f'是，提交 {g['commit']}（{g['tag']}）' if g else ('记录已批，但不能用：' if info.get('approved') else '否：') + info['why']}")
-        print(f"  2 测试过没：{'否：主分支模型里没有它' if x not in units else f'否：{n} 个发布缺口' if n else '是，没有发布缺口（读记录，没现跑）'}")
+        print(f"  2 测试过没：{'否：主分支模型里没有它' if not g and x not in units else f'否：{n} 个发布缺口' if n else '是，没有发布缺口（读记录，没现跑）'}"
+              + (f"，按被批的提交 {g['r'][:7]}" if g else ""))
+        for c in chain or ():
+            print(f"    主链（被批的提交 {g['r'][:7]}）：{c}")
         app = (g or (info["grants"] or [{"app": None}])[-1])["app"]
         cur, last = current(records, app), [r for r in records if r["release"] == x][-1:]
         mine = cur and cur["release"] == x

@@ -1,0 +1,21 @@
+# 密钥扫描规则：gitleaks 自带的，加两条它漏的。推送前怎么跑见 docs/lifecycle.md 第 8 节。
+[extend]
+useDefault = true
+
+[[rules]]
+id = "chinese-password"
+description = "中文写的口令"
+regex = '''(?:密码|口令)\s*(?:[:：=＝]|是|为)\s*["'“「`]?([A-Za-z0-9!@#$%^&*_+.~/-]{6,})'''
+secretGroup = 1
+entropy = 2
+keywords = ["密码", "口令"]
+
+[[rules]]
+id = "connection-string-password"
+description = "连接串里的口令"
+regex = '''[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@"'<>]*:([^\s/"'<>]{3,})@[A-Za-z0-9\[]'''
+secretGroup = 1
+keywords = ["://"]
+[[rules.allowlists]]
+description = "占位写法：环境变量、星号、中文"
+regexes = ['''^\$''', '''^\*+$''', '''^[^A-Za-z0-9]+$''']

@@ -1,8 +1,14 @@
-"""全生命周期骨架的本机命令（docs/lifecycle.md）。只读仓库，不写模型、不打标签、不推送；不是合并检查，绕开它仍能发布。
+"""全生命周期骨架的本机命令（docs/lifecycle.md）。除 release 外只读仓库；不写模型，不是合并检查，绕开它仍能发布。
 
-  lifecycle.py check [--release IRI]        骨架有没有断档、部署标签格式对不对、发布单元查到哪些能力；--release 的那个必须查得到
+  lifecycle.py check [--release IRI] [--at 提交]
+                                            骨架有没有断档、部署标签格式对不对、发布单元查到哪些能力；--release 的那个必须查得到；
+                                            --at 时按那个提交的模型查能力
   lifecycle.py release-check --release IRI [--at 提交]
-                                            在 --at（缺省 HEAD）的干净检出上查发布缺口，并检出版本里的提交真跑应用测试
+                                            在 --at（缺省 HEAD）的干净检出上查发布缺口、需求与验收批了没，并检出版本里的提交真跑应用测试
+  lifecycle.py release --release IRI [--worktree DIR]
+                                            发布准备：在远端主分支上先 release-check，过了才 aisep.release prepare
+  lifecycle.py release --release IRI --branch approval/release-…
+                                            人点完之后：先 release-check，并核对批的就是这一个版本，过了才 aisep.release publish
   lifecycle.py old-tags                     每个 release/* 标签：用当时的规则必须过，用今天的规则只报告
   lifecycle.py selftest                     A1–A7、apps/quote、部署与状态（tools/deploy.py）的正反例（pytest 两个文件）
 
@@ -17,10 +23,10 @@ if __name__ == "__main__":  # 和 tools/aisep.py 一样：只从源码加载 ais
     with open(pyrun.__file__, encoding="utf-8") as _f:
         exec(compile(_f.read(), pyrun.__file__, "exec"), pyrun.__dict__)
 
-import argparse, contextlib, re, subprocess, tempfile  # noqa: E402
-from datetime import datetime  # noqa: E402
+import argparse, contextlib, json, re, subprocess, tempfile  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
 
-from aisep import core, gitio  # noqa: E402
+from aisep import core, gitio, mergecheck as mc, release as release_gate  # noqa: E402
 from aisep.errors import AisepError  # noqa: E402
 
 PHASES = ("战略与组合", "需求", "架构与设计", "编码与测试", "发布与部署", "运行与反馈", "演进与退役")
@@ -129,12 +135,34 @@ def run_tests(top, subpath):
     return []
 
 
-def release_problems(repo, release, at="HEAD"):
-    with clean_checkout(repo, gitio.resolve_commit(repo, at)) as top:
+def unapproved(repo, commit, ctx, release):
+    """主链上的需求和它们的验收标准里，需求关口没批的：commit 的模型里，列了它或它所在整个模型的需求关口记录，最新的要是批准，
+    且被批的提交里它就是现在这份内容（整模型批准之后新加的、批后又改的都不算）。"""
+    reqs = {r[2] for r in query(ctx, "release-to-capability.rq", release)}
+    objs = reqs | {ac for (ac,) in ctx.rows(f"""SELECT DISTINCT ?ac WHERE {{ VALUES ?req {{ {" ".join(f"<{r}>" for r in reqs)} }}
+        ?g a/rdfs:subClassOf* am4:Aggregation ; arch:source ?req ; arch:target ?ac . ?ac a/rdfs:subClassOf* aisep:AcceptanceCriterion }}""")}
+    side, classes, bad, out = mc._side(repo, commit), mc._subclasses(mc.RECORD, ctx), ctx.approval_problems(), []
+    recs = [mc._record(side, i) for i in side.sig if mc._has_type(side, i, mc.RECORD, classes) and i not in bad]
+    recs = [r for r in recs if r["gate"] == core.AISEP + "GateRequirements"]
+    seen = {ev: mc._side(repo, ev).sig for ev in {r["evidence"] for r in recs} if mc._is_commit(repo, ev) and mc._is_ancestor(repo, ev, commit)}
+    for x in sorted(objs):
+        mine = [r for r in recs if {x, *mc._named(side, x, mc.IN_MODEL)} & set(r["approves"])]
+        newest = [r for r in mine if r["time"] == max(m["time"] for m in mine)]
+        if not newest or any(r["decision"] != mc.APPROVED or seen.get(r["evidence"], {}).get(x) != side.sig[x] for r in newest):
+            out.append(f"需求关口没批过现在这份内容：{core.short(x)}")
+    return out
+
+
+def release_problems(repo, release, at="HEAD", approves=None):
+    at = gitio.resolve_commit(repo, at)
+    with clean_checkout(repo, at) as top:
         ctx = load(top)
         release = core.expand(ctx, release)
         purl = ctx.rows(f"SELECT ?p WHERE {{ <{release}> aisep:packageUrl ?p }}")
         out = [f"{gap}：{core.short(what)}" for _, gap, what in query(ctx, "release-gaps.rq", release)]
+        out += unapproved(repo, at, ctx, release)
+        if approves not in (None, [release]):
+            out.append(f"批准记录批的不是这一个版本：{'、'.join(map(core.short, approves))}")
         if not purl:
             return out + [f"模型里没有发布单元 {release}"]
         m = PURL.fullmatch(purl[0][0])
@@ -146,6 +174,29 @@ def release_problems(repo, release, at="HEAD"):
             return out + run_tests(top, subpath)
     except AisepError as e:
         return out + [f"读不到版本里的提交：{e.message}"]
+
+
+def release_step(repo, release, branch, worktree):
+    """先 release-check，过了才调用 aisep.release 的 prepare（没给分支）或 publish（给了分支）。驳回的记录照样 publish：不打标签。"""
+    if branch:
+        _, at, rec = release_gate._release_record(repo, branch)
+        problems = release_problems(repo, release, at, rec["approves"]) if rec["decision"] == mc.APPROVED else []
+    else:
+        at = release_gate._fetch_main(repo, "origin", "main")
+        problems = release_problems(repo, release, at)
+    now = datetime.now(timezone.utc)
+    if problems:
+        return problems
+    if branch:
+        out = release_gate.publish(repo, branch, now=now, gh=os.environ.get("AISEP_GH", "gh"))
+    else:
+        out = release_gate.prepare(repo, now=now, worktree=worktree)
+        if out["evidence"] != at:  # 查完之后主分支前进了：没查过的提交不留发布分支
+            _git(repo, "worktree", "remove", out["worktree"])
+            _git(repo, "branch", "-D", out["branch"])
+            return [f"查完之后主分支从 {at[:7]} 前进到了 {out['evidence'][:7]}，再跑一次"]
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return []
 
 
 def old_tags(repo):
@@ -166,10 +217,17 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="tools/lifecycle.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--repo", default=ROOT)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("check").add_argument("--release")
+    ck = sub.add_parser("check")
+    ck.add_argument("--release")
+    ck.add_argument("--at")
     rc = sub.add_parser("release-check")
     rc.add_argument("--release", required=True)
     rc.add_argument("--at", default="HEAD")
+    rs = sub.add_parser("release")
+    rs.add_argument("--release", required=True)
+    step = rs.add_mutually_exclusive_group()
+    step.add_argument("--worktree", help="准备发布分支时放哪，缺省在 .claude/worktrees 下")
+    step.add_argument("--branch", help="人点完批准或驳回的发布分支")
     sub.add_parser("old-tags")
     sub.add_parser("selftest")
     a = ap.parse_args(argv)
@@ -185,10 +243,16 @@ def main(argv=None):
         return 0 if all(r[1] for r in rows) else 1
     if a.cmd == "release-check":
         problems = release_problems(repo, a.release, a.at)
+    elif a.cmd == "release":
+        try:
+            problems = release_step(repo, a.release, a.branch, a.worktree)
+        except release_gate.ReleaseError as e:
+            problems = [f"{e.reason}：{e.message}"]
     else:
         with open(os.path.join(repo, "docs", "lifecycle.md"), encoding="utf-8") as f:
             problems = skeleton_problems(f.read()) + deploy_tag_problems(repo)
-        ctx = load(repo)
+        with clean_checkout(repo, gitio.resolve_commit(repo, a.at)) if a.at else contextlib.nullcontext(repo) as top:
+            ctx = load(top)
         for r in query(ctx, "release-to-capability.rq"):
             print("\t".join(core.short(v) for v in r))
         if a.release and not query(ctx, "release-to-capability.rq", core.expand(ctx, a.release)):
