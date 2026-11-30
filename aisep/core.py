@@ -3,13 +3,13 @@ server (docs/mcp-interface.md §3.1). Functions return data and raise AisepError
 
 Engines: pyoxigraph for everything (parse, store, SPARQL, L1/L2/L4, build, impact); pyshacl only for L3.
 """
-import glob, os, re, threading
+import contextvars, glob, os, re, threading
 from collections import OrderedDict, deque
 from datetime import datetime, timezone
 
 import pyoxigraph as ox
 
-from aisep import querybox
+from aisep import querybox, roots
 from aisep.errors import AisepError
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -31,7 +31,7 @@ NS = {
     "aisep": "https://aisep.example/ont/aisep#", "ddd": "https://aisep.example/ont/ddd#",
     "dcterms": "http://purl.org/dc/terms/",
 }
-MODEL_BASE = "https://aisep.example/model/"
+MODEL_BASE = roots.DEFAULT  # the root of every model that models/roots.json does not list (ADR-036)
 SPARQL_PREFIXES = "".join(f"PREFIX {k}: <{v}>\n" for k, v in NS.items())
 A, ARCH, AM4, AISEP, RT = NS["rdf"] + "type", NS["arch"], NS["am4"], NS["aisep"], NS["am4rt"]
 JUNCTIONS = {AM4 + "AndJunction", AM4 + "OrJunction"}
@@ -106,10 +106,14 @@ def _ox_term(t):
     return ox.Literal(t["value"], datatype=ox.NamedNode(t["datatype"]))
 
 
+# the roots short() abbreviates with: those of the last Ctx opened in this context (display only, never a verdict)
+_SHOWN = contextvars.ContextVar("aisep_roots", default=roots.Roots())
+
+
 def short(v):
     s = v if isinstance(v, str) else getattr(v, "value", str(v))
-    if s.startswith(MODEL_BASE) and "/" in s[len(MODEL_BASE):]:
-        slug, local = s[len(MODEL_BASE):].split("/", 1)
+    if "/" in (tail := _SHOWN.get().tail(s) or ""):
+        slug, local = tail.split("/", 1)
         if local:  # a model IRI itself (".../<slug>/") stays a full IRI, like a bare namespace below
             return f"{slug}:{local}"
     for k, ns in NS.items():
@@ -256,6 +260,12 @@ class Ctx:
         self.instances = []  # (severity, layer, text, focus, rule, file): one per add(), structured (§7.3)
         self.src_quads = {}  # file -> [Quad in default graph]
         self.prefixes = dict(NS)
+        try:
+            self.roots = roots.load(self.root)
+        except AisepError as e:
+            self.roots = roots.Roots()
+            self.add("Violation", "L0", e.message, file=roots.FILE)
+        _SHOWN.set(self.roots)
         for f in sources:  # L0
             try:
                 parser = ox.parse(path=f, format=TTL) if read is None else ox.parse(read(f), format=TTL)
@@ -729,6 +739,7 @@ class Ctx:
                              f"source {self.rel(f)} — approval state is derived by `aisep build` from aisep:ApprovalRecord "
                              f"(aisep:approves/aisep:decision/prov:generatedAtTime); record an approval instead")
         self.l1_model_schema()
+        self.l1_model_roots()
         self.l1_tooling_terms()
         self.l1_closed_predicates(set(direct_of))
         self.l1_property_domains()
@@ -808,6 +819,31 @@ class Ctx:
                     self.add("Violation", "L1", f"{short(c)}: {head} specialised class {short(root)} is {why}; a model class "
                              f"must specialise a CONCRETE class of a Language or Extension module (not arch:Element, "
                              f"arch:QualifiedRelationship, arch:ModelConcept or an arch:isAbstractClass class)")
+
+    def l1_model_roots(self):
+        """ADR-036: every IRI a file under models/ describes, and every model it names with arch:inModel, is under the
+        root of its model: the default root, or the one models/roots.json registers. A model concept under a registered
+        root must have arch:inModel too (MembershipShape covers only the default root)."""
+        done = set()
+        for f, qs in self.src_quads.items():
+            if not self.rel(f).startswith("models/"):
+                continue
+            for q in qs:
+                for x in [q.subject] + ([q.object] if q.predicate.value == ARCH + "inModel" else []):
+                    # a triple about a module or upstream term is l1_model_schema's
+                    if isinstance(x, ox.NamedNode) and x not in done and not self.roots.known(x.value) \
+                            and owner(self.mods, x.value) is None:
+                        done.add(x)
+                        self.add("Violation", "L1", f"{x.value}: IRI is not under a registered model root in {self.rel(f)} "
+                                 f"(spec §3: the default root {MODEL_BASE}, or the root {roots.FILE} registers for that "
+                                 f"model)", focus=x.value, rule="model-root", file=self.rel(f))
+                if q.predicate.value == A and isinstance(q.subject, ox.NamedNode) \
+                        and not q.subject.value.startswith(MODEL_BASE) and self.roots.known(q.subject.value) \
+                        and ARCH + "ModelConcept" in self.ancestors(q.object.value) \
+                        and not self.rows(f"SELECT ?m WHERE {{ {q.subject} arch:inModel ?m }} LIMIT 1"):
+                    self.add("Violation", "L1", f"{short(q.subject)}: AISEP: model concept of type {short(q.object)} has no "
+                             f"arch:inModel (exactly one required).", focus=q.subject.value, rule="model-root",
+                             file=self.rel(f))
 
     def pname(self, iri):
         """Prefixed name using the source files' own prefixes (falls back to short())."""
@@ -1304,7 +1340,7 @@ def expand(ctx, name):
     else:
         p, _, local = name.partition(":")
         if p not in ctx.prefixes and re.fullmatch(r"[\w-]+", p):
-            iri = f"{MODEL_BASE}{p}/{local}"  # the slug:local form that short() prints for model instances
+            iri = f"{ctx.roots.model_iri(p)}{local}"  # the slug:local form that short() prints for model instances
         elif p not in ctx.prefixes:
             raise AisepError("INVALID_ARGUMENT", f"unknown prefix '{p}:' (known: {', '.join(sorted(ctx.prefixes))})")
         else:
@@ -1316,16 +1352,21 @@ def expand(ctx, name):
     return iri
 
 
-MODEL_SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+MODEL_SLUG_RE = roots.SLUG_RE
 
 
-def model_slug(model):
+def foreign_model(model):
+    """A full IRI outside the default root: only the roots of the repository can say whether it names a model."""
+    return isinstance(model, str) and "://" in model and not model.startswith(MODEL_BASE)
+
+
+def model_slug(model, known=roots.Roots()):
     """The ONE model-name rule of the MCP tools (write, read and approval paths): a bare slug or the full model IRI
     (trailing '/' optional) -> the slug. Anything path-like ('procurement/', '../x', './x', '.../a/../b/') is
     INVALID_ARGUMENT naming `model`; whether models/<slug>/ exists is the caller's MODEL_NOT_FOUND."""
     slug = model
-    if isinstance(model, str) and model.startswith(MODEL_BASE):
-        slug = model[len(MODEL_BASE):]
+    if known.tail(model) is not None:
+        slug = known.tail(model)
         slug = slug[:-1] if slug.endswith("/") else slug
     if not isinstance(slug, str) or not MODEL_SLUG_RE.fullmatch(slug):
         raise AisepError("INVALID_ARGUMENT", f"model {model!r} 须为模型 slug（^[A-Za-z0-9][A-Za-z0-9_-]*$）或完整模型 IRI",

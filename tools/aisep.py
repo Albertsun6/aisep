@@ -72,7 +72,7 @@ import pyoxigraph as ox  # noqa: E402
 
 from aisep.core import (AISEP, ARCH, Ctx, dependencies, discover, expand, impact, l3, l4, rel,  # noqa: E402
                         model_slug, run_check, short, shown)
-from aisep import adm, gitio, layout  # noqa: E402
+from aisep import adm, gitio, layout, roots  # noqa: E402
 from aisep.errors import AisepError  # noqa: E402
 
 
@@ -396,14 +396,14 @@ def cmd_diagram(args):
     elif ddd:
         vp = opts["--viewpoint"]
         if vp == "ContextMap":
-            scope, model = None, f"https://aisep.example/model/{opts['--model']}/"
+            scope, model = None, ctx.roots.model_iri(opts['--model'])
         else:
             try:
                 scope, model = expand(ctx, opts["--of"]), None
             except AisepError as e:
                 print(f"[Violation] diagram: --of {e.message}"); return 1
             if "--model" in opts and not ctx.rows(f"SELECT ?m WHERE {{ <{scope}> arch:inModel "
-                                                  f"<https://aisep.example/model/{opts['--model']}/> }}"):
+                                                  f"<{ctx.roots.model_iri(opts['--model'])}> }}"):
                 print(f"[Violation] diagram: --of {opts['--of']} is not in model {opts['--model']} "
                       f"(AggregateDiagram takes its model from --of; drop --model or name the model --of is in)")
                 return 2
@@ -416,7 +416,7 @@ def cmd_diagram(args):
         vp = opts["--viewpoint"]
         if vp == "C4Deployment":
             scope = opts["--of"]
-            model = f"https://aisep.example/model/{opts['--model']}/" if "--model" in opts else None
+            model = ctx.roots.model_iri(opts['--model']) if "--model" in opts else None
         else:
             scope = expand(ctx, opts["--of"]); model = None
         try:
@@ -426,7 +426,7 @@ def cmd_diagram(args):
         model = sel[5]
         return _write_c4(sel, model, f"{vp}-{diagram.local(scope) if vp != 'C4Deployment' else scope}", opts)
     else:
-        model, name = f"https://aisep.example/model/{opts['--model']}/", opts["--viewpoint"].rsplit("#", 1)[-1]
+        model, name = ctx.roots.model_iri(opts['--model']), opts["--viewpoint"].rsplit("#", 1)[-1]
     try:
         title, sub, elements, rels, warnings = diagram.select(ctx, model, view=opts.get("--view") and view,
                                                               viewpoint=opts.get("--viewpoint"))
@@ -513,7 +513,7 @@ def _view_layout(view):
     if rc != 0 or os.path.realpath(top.strip()) != os.path.realpath(ROOT):
         return None, []
     try:
-        _, nodes, notes = layout.load(gitio.layout_files(ROOT), view)
+        _, nodes, notes = layout.load(gitio.layout_files(ROOT), view, roots.load(ROOT))
     except ValueError:
         return None, []
     return nodes, notes
@@ -586,7 +586,7 @@ def _list_ddd(args):
     ctx = Ctx(discover(), files, read=read)
     if report(ctx, ("L0",))[0]:
         return 1
-    found = diagram_ddd.views(ctx, f"https://aisep.example/model/{slug}/")
+    found = diagram_ddd.views(ctx, ctx.roots.model_iri(slug))
     for vp, scope, title in found:
         print(f"VIEW --viewpoint {vp} " + (f"--of {scope}" if scope else f"--model {slug}") + f"  # {title}")
     print(f"SUMMARY diagram-list model={slug} views={len(found)}")
@@ -609,20 +609,20 @@ def _diagram_uml(opts, args):
     if report(ctx, ("L0",))[0]:
         return 1
     if kind != "list":
-        return _write_uml(ctx, f"https://aisep.example/model/{opts['--model']}/", f"uml-{kind}", opts, kind=kind)
+        return _write_uml(ctx, ctx.roots.model_iri(opts['--model']), f"uml-{kind}", opts, kind=kind)
     models = sorted(m for (m,) in ctx.rows("SELECT DISTINCT ?m WHERE { ?m a arch:Model }"))
     if "--model" in opts:
-        models = [m for m in models if m == f"https://aisep.example/model/{opts['--model']}/"]
+        models = [m for m in models if m == ctx.roots.model_iri(opts['--model'])]
     n = 0
     for m in models:
         try:
-            slug = model_slug(m)
-        except AisepError:  # not https://aisep.example/model/<slug>/: --model cannot name it
+            slug = model_slug(m, ctx.roots)
+        except AisepError:  # not <model root><slug>/: --model cannot name it
             slug = None
         for k in diagram_uml.DIAGRAMS:
             nodes = diagram_uml.select(ctx, m, diagram=k)[2]
             if nodes and slug is None:
-                print(f"[Warning] diagram {m}: 模型 IRI 不是 https://aisep.example/model/<slug>/ 形式，"
+                print(f"[Warning] diagram {m}: 模型 IRI 不是 <模型根><slug>/ 形式，"
                       f"不能用 --model 出 {k}（{len(nodes)} 个类元）")
             elif nodes:
                 n += 1

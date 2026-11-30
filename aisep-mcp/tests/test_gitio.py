@@ -1,6 +1,6 @@
 """S1: Git access and workspace reading (docs/mcp-interface.md §3.3). Acceptance: T10, T14 (main-branch resolution),
 T19 (MODULES_NOT_IN_REF), T20 (ref errors), and the §3.3 file-set / safe-open rules (R2-10, R2-12, R2-16)."""
-import glob, os, shutil, signal, time
+import glob, os, shutil, signal, subprocess, time
 
 import pyoxigraph as ox
 import pytest
@@ -242,3 +242,69 @@ def test_safe_read_parses_like_path_read(tmp_path):
     a = core.Ctx(mods, [str(bad)], root=str(tmp_path)).problems
     b = core.Ctx(mods, [str(bad)], root=str(tmp_path), read=lambda f: open(f, "rb").read()).problems
     assert a == b and "(bad.ttl, line 3)" in a[0][2]
+
+
+# ---------------------------------------------------------------- snapshot: every file is the committed blob, byte for byte
+
+BODY = "# $Format:%H$\n# a\n"
+
+
+def snapshot_bytes(repo, commit):
+    """{path: bytes} of every regular file of the snapshot; a file the tree has and the snapshot has not is missing."""
+    with gitio.snapshot(str(repo), commit) as (snap, _):
+        return {os.path.relpath(p, snap): open(p, "rb").read() for p in glob.glob(snap + "/**", recursive=True, include_hidden=True)
+                if os.path.isfile(p)}
+
+
+def committed_bytes(repo, commit):
+    paths = [p for p in git(repo, "ls-tree", "-r", "--name-only", commit, "models", "modules", "vendor").splitlines()]
+    return {p: subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"{commit}:{p}"], capture_output=True, check=True).stdout
+            for p in paths}
+
+
+@pytest.mark.parametrize("rel, attr", [
+    ("models/procurement/zz.ttl", "export-subst"), ("models/procurement/governance.ttl", "export-subst"),
+    ("modules/ext-governance/zz.ttl", "export-ignore"), ("models/procurement/am4.ttl", "text eol=crlf")])
+def test_snapshot_ignores_attributes(repo, rel, attr):
+    with open(repo / rel, "a") as f:
+        f.write(BODY)
+    commit_all(repo, "content")
+    (repo / ".gitattributes").write_text(f"{rel} {attr}\n")
+    c1 = commit_all(repo, "attribute")
+    with open(repo / "models/procurement/am4.ttl", "a") as f:  # a later commit on top of the attribute
+        f.write(BODY)
+    c2 = commit_all(repo, "later")
+    for c in (c1, c2):
+        assert snapshot_bytes(repo, c) == committed_bytes(repo, c)
+
+
+def test_snapshot_keeps_modes_links_and_names(repo):
+    os.symlink("am4.ttl", repo / "models/procurement/link.ttl")
+    (repo / "models/procurement/空 格\t名.ttl").write_text("")
+    (repo / "modules/run.sh").write_text("x")
+    os.chmod(repo / "modules/run.sh", 0o755)
+    with gitio.snapshot(str(repo), commit_all(repo, "odd")) as (snap, files):
+        assert os.readlink(os.path.join(snap, "models/procurement/link.ttl")) == "am4.ttl"
+        assert os.access(os.path.join(snap, "modules/run.sh"), os.X_OK)
+        assert os.path.exists(os.path.join(snap, "models/procurement/空 格\t名.ttl")) and "models/procurement/空 格\t名.ttl" in files
+
+
+def test_snapshot_missing_object_names_the_file(repo):
+    (repo / "models/procurement/zz.ttl").write_text("# only here\n")
+    c = commit_all(repo, "c")
+    oid = git(repo, "rev-parse", f"{c}:models/procurement/zz.ttl")
+    os.remove(repo / ".git/objects" / oid[:2] / oid[2:])
+    e = raises("INTERNAL", lambda: gitio.snapshot(str(repo), c).__enter__())
+    assert "models/procurement/zz.ttl" in e.message and oid in e.message and e.details["object"] == oid
+
+
+@pytest.mark.parametrize("keep", [20, 200000])
+def test_snapshot_refuses_a_truncated_last_object(repo, keep):
+    (repo / "vendor/zzzz.bin").write_bytes(os.urandom(400000))
+    c = commit_all(repo, "c")
+    oid = git(repo, "rev-parse", f"{c}:vendor/zzzz.bin")
+    obj = repo / ".git/objects" / oid[:2] / oid[2:]
+    data = obj.read_bytes()
+    obj.chmod(0o644)
+    obj.write_bytes(data[:keep])
+    raises("INTERNAL", lambda: gitio.snapshot(str(repo), c).__enter__())

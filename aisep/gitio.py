@@ -7,7 +7,7 @@
   `read_file` (component-wise O_NOFOLLOW open from the worktree root; symlinks and non-regular files refused)
 - view layout files: `layout_files` (workspace or a commit's tree; content only of regular 100644 files)
 """
-import contextlib, errno, os, shutil, stat, subprocess, tarfile, tempfile
+import contextlib, errno, io, os, shutil, stat, subprocess, tarfile, tempfile
 
 from aisep.errors import AisepError
 
@@ -231,7 +231,8 @@ def snapshot(repo, commit, inert_links=False):
     """Materialise models/ modules/ vendor/ of `commit` into a temp dir (deleted on exit). Yields (dir, model files
     relative to dir). A commit without modules/ or vendor/ cannot be checked with its own metamodel. inert_links:
     symlinks under models/ lose their target instead of making the data filter refuse the whole commit when one
-    leaves it (the read tools; mergecheck and the approval gate keep the refusal, tools.Config.strict_links)."""
+    leaves it (the read tools; mergecheck and the approval gate keep the refusal, tools.Config.strict_links).
+    Every file is the blob's bytes as committed: no checkout or export attribute applies."""
     rc, out, err = git(repo, "ls-tree", "-z", "--name-only", commit, "--", "models", "modules", "vendor")
     if rc != 0:
         raise AisepError("REF_NOT_FOUND", f"读不了提交 {commit} 的树：{err.strip()}", details={"ref": commit})
@@ -242,14 +243,45 @@ def snapshot(repo, commit, inert_links=False):
                          details={"commit": commit, "missing": missing})
     rc, out, _ = git(repo, "ls-tree", "-r", "-z", "--name-only", commit, "--", "models/")
     files = sorted(p for p in out.split("\0") if p.endswith(".ttl"))
+    rc, out, err = git(repo, "ls-tree", "-r", "-t", "-z", commit, "--", *present, binary=True)
+    if rc != 0:
+        raise AisepError("INTERNAL", f"git ls-tree {commit[:7]} 失败：{err.decode(errors='replace').strip()}")
+    entries = []
+    for rec in out.split(b"\0"):
+        if rec:
+            meta, path = rec.split(b"\t", 1)
+            entries.append((*meta.decode().split(" "), os.fsdecode(path)))
+    p = subprocess.run([*GIT, "-C", repo, "cat-file", "--batch"], capture_output=True,
+                       input="".join(f"{oid}\n" for _, typ, oid, _ in entries if typ == "blob").encode())
+    buf, pos, packed = p.stdout, 0, io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w") as tar:  # unpacked below, so the extraction filters see every member
+        for mode, typ, oid, path in entries:
+            info = tarfile.TarInfo(path)
+            if typ != "blob":  # a directory, or a gitlink (an empty directory)
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
+                tar.addfile(info)
+                continue
+            nl = buf.find(b"\n", pos)
+            head = buf[pos:nl].split() if nl >= 0 else []
+            if len(head) != 3 or head[1] != b"blob":
+                raise AisepError("INTERNAL", f"提交 {commit[:7]} 的 {path} 缺对象 {oid}，读不了这个提交"
+                                 f"{'：' + p.stderr.decode(errors='replace').strip() if p.stderr else ''}",
+                                 hint="补齐本仓库的对象（git fetch）后重试", details={"commit": commit, "file": path, "object": oid})
+            data, pos = buf[nl + 1:nl + 1 + int(head[2])], nl + 1 + int(head[2]) + 1
+            if mode == "120000":
+                info.type, info.linkname = tarfile.SYMTYPE, os.fsdecode(data)
+                tar.addfile(info)
+            else:
+                info.mode, info.size = 0o755 if mode == "100755" else 0o644, len(data)
+                tar.addfile(info, io.BytesIO(data))
+    if p.returncode or pos != len(buf):  # a damaged object: its content is cut short, or git stopped on it
+        raise AisepError("INTERNAL", f"git cat-file 读提交 {commit[:7]} 的文件没有读完整（退出码 {p.returncode}）：{p.stderr.decode(errors='replace').strip()}",
+                         hint="本仓库的对象可能已损坏，先跑 git fsck", details={"commit": commit})
+    packed.seek(0)
     tmp = tempfile.mkdtemp(prefix="aisep-snap-")
     try:
-        p = subprocess.Popen([*GIT, "-C", repo, "archive", "--format=tar", commit, "--", *present],
-                             stdout=subprocess.PIPE)
-        with tarfile.open(fileobj=p.stdout, mode="r|") as tar:
+        with tarfile.open(fileobj=packed) as tar:
             tar.extractall(tmp, filter=_inert_model_links if inert_links else "data")
-        if p.wait() != 0:
-            raise AisepError("INTERNAL", f"git archive {commit[:7]} 失败")
         yield tmp, files
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

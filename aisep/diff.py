@@ -8,7 +8,7 @@ import hashlib
 
 import pyoxigraph as ox
 
-from aisep import core, gitio
+from aisep import core, gitio, roots
 from aisep.errors import AisepError
 
 ARCH, AISEP_NS = core.ARCH, core.AISEP
@@ -212,10 +212,6 @@ def model_diff(cfg, head, base=None, mainRef=None, detail="summary", model=None,
     if base is not None and not isinstance(base, str):
         raise AisepError("INVALID_ARGUMENT", "base 只接受 Git 引用字符串", details={"rejectedFields": ["base"]})
     root = gitio.locate_repo(repo, cfg.allow_roots, cfg.repo)
-    slug = None if model is None else model[len(core.MODEL_BASE):].strip("/").split("/")[0] \
-        if model.startswith(core.MODEL_BASE) else model
-    prefixes_all = (f"models/{slug}/",) if slug else ("models/",)
-
     if isinstance(head, dict):
         extra = sorted(set(head) - {"worktree"})
         if extra or "worktree" not in head:
@@ -228,6 +224,14 @@ def model_diff(cfg, head, base=None, mainRef=None, detail="summary", model=None,
         head_info = {"kind": "ref", "ref": head, "commit": head_commit}
     else:
         raise AisepError("INVALID_ARGUMENT", "head 须为 Git 引用字符串或 {worktree: 分支名}", details={"rejectedFields": ["head"]})
+
+    slug = model
+    if core.foreign_model(model):
+        tail = (roots.load(w) if w is not None else roots.at(root, head_commit)).tail(model)
+        slug = model if tail is None else tail.strip("/").split("/")[0]
+    elif model is not None and model.startswith(core.MODEL_BASE):
+        slug = model[len(core.MODEL_BASE):].strip("/").split("/")[0]
+    prefixes_all = (f"models/{slug}/",) if slug else ("models/",)
 
     if base is not None:
         base_commit, main_full = gitio.resolve_commit(root, base), None

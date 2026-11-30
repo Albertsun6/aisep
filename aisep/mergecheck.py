@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 
 import pyoxigraph as ox
 
-from aisep import core, diff, gitio, tools
+from aisep import core, diff, gitio, roots, tools
 from aisep.errors import AisepError
 
 AISEP, ARCH = core.AISEP, core.ARCH
@@ -246,7 +246,11 @@ def _commit_shape(repo, c):
         return f"(c) 新文件里的主语须只有新记录及其活动，实际：{sorted(file_subjects)}（第四轮 R4-8）"
     if any(after.files.get(s) != {path} for s in file_subjects):
         return "(c) 新记录或活动有三元组写在别的文件里（第四轮 R4-8）"
-    if rec != f"{core.MODEL_BASE}{slug}/{stem}":
+    try:
+        base = roots.at(repo, c).model_iri(slug)
+    except AisepError as e:
+        return f"(c) {e.message}"
+    if rec != f"{base}{stem}":
         return f"(c) 文件名 {stem}.ttl 不等于记录本地名（第四轮 R4-8）"
     return None
 
@@ -451,6 +455,16 @@ class _Analysis:
                 out.append(_problem("governance-approver-retyped",
                                     "目标分支上已有批准记录引用的批准人，其类型改动使它能否当批准人的判定变了（会让已有批准记录失效或生效）", iri=x))
         return out
+
+    # ADR-036: each commit's content is read with its own models/roots.json, so a PR must not move or drop the root of
+    # a model the target branch uses (T's .ttl files under models/<slug>/): its records and elements would then be read
+    # differently than on T. A root for a model T does not have yet may be added.
+    def check_roots(self):
+        used = {self.ctx_T.rel(f).split("/")[1] for f in self.ctx_T.sources}
+        used |= {(self.ctx_T.roots.tail(m) or "").split("/")[0] for (m,) in self.ctx_T.rows("SELECT DISTINCT ?m WHERE { ?x arch:inModel ?m }")}
+        return [_problem("model-root-changed", f"模型 {s} 在目标分支上的根是 {self.ctx_T.roots.base(s)}，合并结果里是 "
+                         f"{self.ctx_M.roots.base(s)}：在用的模型根不许删改（{roots.FILE}，ADR-036）")
+                for s in sorted(used) if self.ctx_T.roots.base(s) != self.ctx_M.roots.base(s)]
 
     # check 3 (per selected record) + approval-only / release rules
     def check3(self):
@@ -660,7 +674,7 @@ def merge_check(repo, pr_head, target_ref, *, head_ref, now, remote="origin"):
                 if e.code != "DIFF_BNODE_UNSUPPORTED":
                     raise
                 return _bnode_fallback(r, h, t, e)
-            return (a.check_bnodes() + a.check_type_outside_models() + a.check1() + a.check_approvers() + a.check3() + a.check4(head_ref) + a.check5() + a.check6()
+            return (a.check_bnodes() + a.check_type_outside_models() + a.check1() + a.check_approvers() + a.check_roots() + a.check3() + a.check4(head_ref) + a.check5() + a.check6()
                     + a.check7() + a.release_tags(remote))
     return _run(run)
 
@@ -702,7 +716,7 @@ def post_merge_verify(repo, new_head, t_used, pr_head, *, head_ref, now):
         with contextlib.ExitStack() as stack:
             a = _Analysis(r, h, parents[0] if parents else m, m, now, stack)
             a.check3()  # covers must pass check 3; its own verdict was given before the merge
-            return a.check_bnodes((("合并后的新头", m),)) + a.check_type_outside_models() + a.check5() + a.check6() + a.check7()
+            return a.check_bnodes((("合并后的新头", m),)) + a.check_type_outside_models() + a.check_roots() + a.check5() + a.check6() + a.check7()
     return _run(run)
 
 
