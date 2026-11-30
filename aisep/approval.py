@@ -131,12 +131,12 @@ def _find_activity(side, session, head, branch):
     return None
 
 
-def _taken_everywhere(root, slug):
+def _taken_everywhere(root, slug, base):
     """Local names already used for subjects of models/<slug>/governance/ on any local or remote-tracking branch tip:
     a record or activity created on another branch must not get the same IRI here (they would merge into one subject).
     Two approvals in the same second on branches that have not committed yet can still collide (R4-7 residual risk)."""
     rc, out, _ = gitio.git(root, "for-each-ref", "--format=%(objectname)", "refs/heads", "refs/remotes")
-    taken, base = set(), f"{core.MODEL_BASE}{slug}/"
+    taken = set()
     for tip in sorted(set(out.split())):
         for path, data in gitio.commit_files(root, tip, (f"models/{slug}/{GOV_DIR}/",)).items():
             taken.add(os.path.splitext(os.path.basename(path))[0])
@@ -325,7 +325,8 @@ def governance_record_approval(cfg, model, gate, decision, approvedBy, approves,
         raise _bad("approves", "approves 须为非空数组")
     if slug is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]*", slug):
         raise _bad("slug", "slug 只接受小写字母、数字和 -")
-    core.model_slug(model)  # MCP-5: the same model-name rule as the write and read tools, before any git work
+    if not core.foreign_model(model):  # an IRI under another root is checked with the roots of headCommit below
+        core.model_slug(model)  # MCP-5: the same model-name rule as the write and read tools, before any git work
     root = gitio.locate_repo(repo, cfg.allow_roots, cfg.repo)
     main_full, main_commit = gitio.resolve_main(root, mainRef or cfg.main_branch)
     _check_branch(root, branch, main_full)
@@ -352,8 +353,8 @@ def governance_record_approval(cfg, model, gate, decision, approvedBy, approves,
 
     # step 3 + input checks on the headCommit snapshot (the gate the human approves is THIS content)
     with tools.loaded(dataclasses.replace(cfg, strict_links=True), repo=root, ref=head, check=True) as (ctx, _):
-        mslug = core.model_slug(model)
-        model_iri = f"{core.MODEL_BASE}{mslug}/"
+        mslug = core.model_slug(model, ctx.roots)
+        model_iri = ctx.roots.model_iri(mslug)
         if not any(ctx.rel(f).startswith(f"models/{mslug}/") for f in ctx.sources):
             raise AisepError("MODEL_NOT_FOUND", f"{head[:7]} 里没有模型 {model}", details={"model": model})
         gates = {g: l for g, l in ctx.rows("SELECT ?g ?l WHERE { ?g skos:inScheme aisep:Gates ; skos:prefLabel ?l "
@@ -432,7 +433,7 @@ def governance_record_approval(cfg, model, gate, decision, approvedBy, approves,
                     "baseCommit": base, "commit": tip2, "branch": branch, "duplicate": True, "gate": gres,
                     "derivedApprovalState": [], "findings": []}
         stamp = now.astimezone(timezone.utc).strftime("%Y%m%d%H%M%S")
-        taken = {k[len(model_iri):] for k in side.sig if k.startswith(model_iri)} | _taken_everywhere(root, mslug)
+        taken = {k[len(model_iri):] for k in side.sig if k.startswith(model_iri)} | _taken_everywhere(root, mslug, model_iri)
         taken |= {os.path.splitext(n)[0] for n in os.listdir(os.path.join(w, "models", mslug, GOV_DIR))} \
             if os.path.isdir(os.path.join(w, "models", mslug, GOV_DIR)) else set()
         rec_local = _free(f"approval-{stamp}-{slug or (gate[4:].lower() + '-' + head[:7])}", taken)

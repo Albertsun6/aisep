@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import pyoxigraph as ox
 
-from aisep import core, gitio, layout, querybox
+from aisep import core, gitio, layout, querybox, roots
 from aisep.errors import AisepError
 
 LAYERS = ("L0", "build", "L1", "L2", "L3", "L4")
@@ -30,7 +30,8 @@ def loaded(cfg, repo=None, ref=None, model=None, check=False):
     """Yields (ctx, source). Without ref: the worktree's files (§3.3 file set, safe open). With ref: that commit's
     models/ modules/ vendor/ materialised to a temp dir. model: only models/<slug>/ files.
     check: the caller will core.run_check the context in this block (one shape_hits child instead of two)."""
-    slug = None if model is None else core.model_slug(model)
+    foreign = core.foreign_model(model)  # needs the roots of the repository
+    slug = None if model is None or foreign else core.model_slug(model)
     root = gitio.locate_repo(repo, cfg.allow_roots, cfg.repo)
     with contextlib.ExitStack() as stack:
         if ref is None:
@@ -43,6 +44,8 @@ def loaded(cfg, repo=None, ref=None, model=None, check=False):
             commit = gitio.resolve_commit(root, ref)
             base, files = stack.enter_context(gitio.snapshot(root, commit, inert_links=not cfg.strict_links))
             stack.callback(core.forget_paths, base)
+        if foreign:
+            slug = core.model_slug(model, roots.load(base))
         if slug is not None:
             files = [f for f in files if f.startswith(f"models/{slug}/")]
             if not files:
@@ -159,7 +162,7 @@ def model_gate(cfg, repo=None, ref=None, model=None):
             core.l4(ctx)
         layouts = gitio.layout_files(source["repo"], source["commit"])
         if model is not None:
-            layouts = [e for e in layouts if e["path"].startswith(f"models/{core.model_slug(model)}/")]
+            layouts = [e for e in layouts if e["path"].startswith(f"models/{core.model_slug(model, ctx.roots)}/")]
         layout.check(ctx, layouts, model_ok=ok)  # view layout files (ADR-032 point 6), rules layout-*
         fs = _findings(ctx, LAYERS)
     summary = _summary(fs, t0)

@@ -124,7 +124,7 @@
 | 输入 | 读的内容 | 谁用 |
 |---|---|---|
 | 不传 `ref` | `repo` 这个 worktree 的磁盘文件（含未提交改动）。缺 `modules/` 或 `vendor/` 目录 → `MODULES_NOT_IN_REF`（目录在但内容不全仍可能报 `INTERNAL`） | 编码代理 |
-| `ref: "<分支/标签/sha>"` | 该 commit 的快照：先 `git ls-tree <commit> -- models modules vendor` 查哪些路径存在，再 `git archive` 存在的那些，解到系统临时目录，调用结束删除。缺 `modules/` 或 `vendor/`（附录 C 的独立模型仓库）→ `MODULES_NOT_IN_REF`，不静默改用服务器自带模块。`models/` 下的符号链接不保留目标（快照里写成指向自己的链接，谁也不能跟随），读到时与工作区一样记 `symlink`；其余成员照 tar 的 data 过滤器，`modules/`、`vendor/` 里指向快照外的链接让整次读取失败（`INTERNAL`）；这两处的链接若要经过 `models/` 里的链接才到目标，也一样（`ELOOP`，不管这个文件是否被加载）。mergecheck 与 `record_approval` 的快照不做这一改写：这三个目录里任何指向快照外的链接都拒绝 | 工作台、`record_approval` 的 gate |
+| `ref: "<分支/标签/sha>"` | 该 commit 的快照：先 `git ls-tree <commit> -- models modules vendor` 查哪些路径存在，再把存在的那些按 blob 原样落到系统临时目录（不受检出、导出属性影响；缺对象报 `INTERNAL` 并指出文件），调用结束删除。缺 `modules/` 或 `vendor/`（附录 C 的独立模型仓库）→ `MODULES_NOT_IN_REF`，不静默改用服务器自带模块。`models/` 下的符号链接不保留目标（快照里写成指向自己的链接，谁也不能跟随），读到时与工作区一样记 `symlink`；其余成员照 tar 的 data 过滤器，`modules/`、`vendor/` 里指向快照外的链接让整次读取失败（`INTERNAL`）；这两处的链接若要经过 `models/` 里的链接才到目标，也一样（`ELOOP`，不管这个文件是否被加载）。mergecheck 与 `record_approval` 的快照不做这一改写：这三个目录里任何指向快照外的链接都拒绝 | 工作台、`record_approval` 的 gate |
 
 - 快照里的 `modules/`、`vendor/` 也取自同一个 commit，所以"某 commit 上的 gate"可复现（vendor 8.4 MB，modules 0.9 MB；耗时在验收 T10 里量）。
 - `model_diff` 不物化快照：Git 引用模式只读 Git 对象；worktree 模式 base 侧读 Git 对象，head 侧读**按分支名定位到的那个工作区**的 `models/**/*.ttl`（§5.8）。它不用上表"不传 `ref` 读 `repo` 磁盘文件"的规则：读谁的工作区由 `head.worktree` 的分支名决定，与调用方从哪个 worktree 调用无关。
@@ -256,7 +256,7 @@
 
 **IRI 输入**：接受完整 IRI，也接受原型 `short()` 打印的 `slug:local`（如 `procurement:quotation`），展开规则同原型 `expand()`。展开结果必须是合法 IRI（含空格、`<>{}` 等字符的不算），否则 `INVALID_ARGUMENT`；IRI 先校验再用，不拼进 SPARQL 文本。**输出**一律完整 IRI。
 
-**模型名 `model`**（写工具、四个只读工具、`governance_record_approval` 共用一个口径）：裸 slug（`^[A-Za-z0-9][A-Za-z0-9_-]*$`）或完整模型 IRI（末尾 `/` 可有可无）。其他形状（`procurement/`、`./procurement`、`../x`、`…/procurement/../x/`）→ `INVALID_ARGUMENT`，`details.rejectedFields` 含 `model`，不可重试；形状合法但没有 `models/<slug>/`（含大小写不符）→ `MODEL_NOT_FOUND`。
+**模型名 `model`**（写工具、四个只读工具、`governance_record_approval` 共用一个口径）：裸 slug（`^[A-Za-z0-9][A-Za-z0-9_-]*$`）或完整模型 IRI（末尾 `/` 可有可无；在该模型的根下，根按所读内容的 `models/roots.json`，元模型规范 §3、ADR-036）。其他形状（`procurement/`、`./procurement`、`../x`、`…/procurement/../x/`）→ `INVALID_ARGUMENT`，`details.rejectedFields` 含 `model`，不可重试；形状合法但没有 `models/<slug>/`（含大小写不符）→ `MODEL_NOT_FOUND`。
 
 **公共输出**（`structuredContent`；每个工具声明 `outputSchema`）
 
@@ -920,7 +920,7 @@ Albert 2026-11-25 放行动作机制阶段 A，本工具随之加入：新增为
 | id | `dcterms:identifier` | 恰好一个，`^[a-z][a-z0-9-]{0,63}` 且到此为止（不放过结尾换行），目录内唯一（重复的都判无效）（EA2、X9） |
 | 标题、说明 | `skos:prefLabel`@zh 恰好一个、`skos:definition`@zh 至多一个 | EA3；列表输出里叫 `title`、`description` |
 | 版本 | `owl:versionInfo` | 恰好一个，形如 `1.0.0`（EA4）；历史靠 Git |
-| 参数 | `sh:parameter [ sh:path ap:<名> ; sh:datatype xsd:string 或 sh:nodeKind sh:IRI ; sh:optional true? ; sh:description "…"@zh? ]` | 参数名 = `sh:path` 的本地名（SHACL 的约定），本动作内唯一；只认这几个键（EA8、X7）。IRI 参数只接受完整 IRI，且在 `https://aisep.example/model/<模型>/<本地名>` 之下（本地名限 `[A-Za-z0-9._~%-]`），不接受 `slug:local` 短写 |
+| 参数 | `sh:parameter [ sh:path ap:<名> ; sh:datatype xsd:string 或 sh:nodeKind sh:IRI ; sh:optional true? ; sh:description "…"@zh? ]` | 参数名 = `sh:path` 的本地名（SHACL 的约定），本动作内唯一；只认这几个键（EA8、X7）。IRI 参数只接受完整 IRI，且在 `<模型根><模型>/<本地名>` 之下（默认根 `https://aisep.example/model/`，ADR-036）（本地名限 `[A-Za-z0-9._~%-]`），不接受 `slug:local` 短写 |
 | 前置检查 | `aisep:guard [ a sh:SPARQLAskValidator ; dcterms:identifier "…" ; sh:ask "ASK { … }" ; sh:message "…"@zh ]` | `sh:ask` 是只读 SPARQL ASK 正文（不带 `PREFIX`，前缀由执行器补；不许 `SERVICE`），**结果为 true 即通过**（SHACL 原义）；查询里写作 `$名` 的本动作参数被预绑定（SHACL-SPARQL 的约定），预绑定的变量须出现在图模式里（只出现在 `FILTER` 或 `FILTER NOT EXISTS { … }` 里都不行，例如 `ASK { FILTER(isLiteral($label)) }` 判无效；要写成 `$x a ?type . FILTER NOT EXISTS { … }`）；加载时用哑值试跑一次，跑不了即判无效（EA9、X8）。`sh:message` 是中文修法，列表与错误里叫 `hint` |
 | 步骤 | `aisep:steps ( <步骤> … )`，每步 `[ a aisep:ActionStep ; dcterms:identifier "…" ; aisep:invokes <基本动作> ; aisep:binding … ]` | 非空的良构 `rdf:List`，按表的顺序执行；步骤 id 本动作内唯一；基本动作只能是 `aisep:BasicAddElement`、`aisep:BasicAddRelationship`、`aisep:BasicSetLabels`、`aisep:BasicSetAttributes`、`aisep:BasicRemove` 之一（EA5、EA6、X2、X3） |
 | 绑定 | `aisep:binding [ aisep:argument "<入参名>" ; <取值来源> ; aisep:attributePredicate <谓词>? ]` | 取值来源恰好一个：`aisep:constant <IRI 或字面量>`、`aisep:fromParameter ap:<名>`（本动作的参数）、`aisep:fromStep <前面某步>`（取该步产出的 IRI，删除步骤不产出）、`aisep:modelOf ap:<名>`（该 IRI 参数所指成员的 `arch:inModel`）（EA7、X4、X5） |

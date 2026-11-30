@@ -90,7 +90,7 @@ def test_short_keeps_slash_terminated_model_iri():
 
 
 # 评审 #56 第一、二轮（major）：检出里的伪 .git 子目录（嵌套仓库）不能执行它 config 里的命令：fsmonitor（ls-files）、
-# filter.<x>.smudge（带 ref 的快照走 git archive）、filter.<x>.clean（model_diff 的 worktree 模式走 git status）。
+# filter.<x>.smudge（带 ref 的快照）、filter.<x>.clean（model_diff 的 worktree 模式走 git status）。
 # 伪仓库带齐 modules/ vendor/ models/，免得在 git 命令之前就因缺目录被拒、测不到开关。
 def _planted_repo(repo, marker):
     import shutil

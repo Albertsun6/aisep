@@ -6,7 +6,7 @@ import difflib, os, re
 
 import pyoxigraph as ox
 
-from aisep import core, writer
+from aisep import core, roots, writer
 from aisep.errors import AisepError
 
 SKOS = core.SKOS
@@ -52,15 +52,23 @@ def _bad(field, msg):
     return AisepError("INVALID_ARGUMENT", msg, details={"rejectedFields": [field]})
 
 
-def _model(ws, model):
+def _model(ws, ctx, model):
     """A bare slug or the full model IRI (with or without its trailing '/'); anything path-like is an argument error,
     and the slug must name an existing models/<slug>/ directory with exactly that spelling (case-insensitive file
     systems would otherwise accept 'Procurement')."""
-    slug = core.model_slug(model)
+    slug = core.model_slug(model, ctx.roots)
     mdir = os.path.join(ws.root, "models")
     if slug not in (os.listdir(mdir) if os.path.isdir(mdir) else ()) or not os.path.isdir(os.path.join(mdir, slug)):
         raise AisepError("MODEL_NOT_FOUND", f"没有模型 {model}（models/{slug}/ 不存在）", details={"model": model})
-    return slug, f"{core.MODEL_BASE}{slug}/"
+    return slug, ctx.roots.model_iri(slug)
+
+
+def _slug_of(ctx, model_iri):
+    """The slug of the model an arch:inModel value names; an IRI under no registered root is refused (ADR-036)."""
+    tail = ctx.roots.tail(model_iri)
+    if tail is None:
+        raise AisepError("WRITE_REJECTED", f"模型 {model_iri} 不在登记的模型根下（{roots.FILE}），已拒绝")
+    return tail.strip("/")
 
 
 def _check_text(field, v, limit, allow_newline=False):
@@ -262,7 +270,7 @@ def add_element_build(model, type, prefLabel, altLabel=None, slug=None, definiti
         raise _bad("slug", f"slug {slug!r} 须匹配 ^[A-Za-z][A-Za-z0-9]*$")
 
     def build(ws, ctx):
-        mslug, model_iri = _model(ws, model)
+        mslug, model_iri = _model(ws, ctx, model)
         cls = _resolve_class(ctx, type)
         if PROTECTED_TYPES & set(ctx.ancestors(cls)):  # approval records and AI activities never come from a write tool
             raise AisepError("PROTECTED_RESOURCE", f"{core.short(cls)} 是批准记录、AI 活动或动作定义，不能经写工具新增",
@@ -342,7 +350,7 @@ def add_relationship_build(type, source, target, model=None, file=None):
             m = next(t.object.value for _, t in st[s_iri] if t.predicate.value == IN_MODEL)
         else:
             m = model
-        mslug, model_iri = _model(ws, m)
+        mslug, model_iri = _model(ws, ctx, m)
         for r, ts in st.items():  # idempotent: same class, same endpoints -> the existing resource
             p = {(t.predicate.value, t.object.value) for _, t in ts}
             if (core.A, cls) in p and (SOURCE, s_iri) in p and (TARGET, t_iri) in p:
@@ -398,7 +406,7 @@ def set_labels_build(iri, prefLabel=UNSET, altLabel=UNSET, definition=UNSET):
         if any(PROTECTED_TYPES & set(ctx.ancestors(c)) for c in types):
             raise AisepError("PROTECTED_RESOURCE", f"{core.short(x)} 是批准记录、AI 活动或动作定义，只追加不修改",
                              hint="改结论请写一条更晚的批准记录")
-        mslug = next(t.object.value for _, t in st[x] if t.predicate.value == IN_MODEL)[len(core.MODEL_BASE):].strip("/")
+        mslug = _slug_of(ctx, next(t.object.value for _, t in st[x] if t.predicate.value == IN_MODEL))
         outside = sorted({f for f, _ in st[x] if not f.startswith(f"models/{mslug}/")})
         if outside:
             raise AisepError("PROTECTED_RESOURCE", f"{core.short(x)} 的三元组有一部分在别的模型目录里，不改别人的模型",
@@ -456,7 +464,7 @@ def _kind(ctx, st, iri):
 def remove_plan(ctx, st, target):
     """§5.5 steps 1-4 on the SOURCE graph: (delete entries, detach entries, blockers, triples to remove per file)."""
     model_iri = next(t.object.value for _, t in st[target] if t.predicate.value == IN_MODEL)
-    mdir = f"models/{model_iri[len(core.MODEL_BASE):].strip('/')}/"
+    mdir = f"models/{_slug_of(ctx, model_iri)}/"
     D, reason = [target], {target: "target"}
     blockers = {}
 
@@ -651,7 +659,7 @@ def _set_attributes_build(iri, new, drop):  # not set/unset: the body uses the b
         if any(PROTECTED_TYPES & set(ctx.ancestors(c)) for c in types):
             raise AisepError("PROTECTED_RESOURCE", f"{core.short(x)} 是批准记录、AI 活动或动作定义，只追加不修改",
                              hint="改结论请写一条更晚的批准记录")
-        mslug = next(t.object.value for _, t in st[x] if t.predicate.value == IN_MODEL)[len(core.MODEL_BASE):].strip("/")
+        mslug = _slug_of(ctx, next(t.object.value for _, t in st[x] if t.predicate.value == IN_MODEL))
         outside = sorted({f for f, _ in st[x] if not f.startswith(f"models/{mslug}/")})
         if outside:
             raise AisepError("PROTECTED_RESOURCE", f"{core.short(x)} 的三元组有一部分在别的模型目录里，不改别人的模型",
@@ -844,7 +852,7 @@ def add_view_build(model, slug, viewpoint, prefLabel, altLabel=None, definition=
         raise _bad("members", f"members 最多 {VIEW_MEMBERS_MAX} 个（现为 {len(members)}）")
 
     def build(ws, ctx):
-        mslug, model_iri = _model(ws, model)
+        mslug, model_iri = _model(ws, ctx, model)
         vp = _check_viewpoint(ctx, _expand_viewpoint(ctx, viewpoint), "viewpoint")
         iri = f"{model_iri}view-{slug}"
         st = _subject_triples(ctx)
@@ -932,7 +940,7 @@ def update_view_members_build(view, add=None, remove=None):
             raise AisepError("INVALID_ARGUMENT", f"视图 {core.short(v)} 的视点不是恰好一个可写视点，不经写工具编辑",
                              hint="先手工修好视图的 arch:viewConformsToViewpoint",
                              details={"rejectedFields": ["view"], "reason": "view-not-editable", "viewpoints": vps})
-        mslug = m[len(core.MODEL_BASE):].strip("/")
+        mslug = _slug_of(ctx, m)
         adds = [_view_member(ctx, st, x, "add") for x in add]
         drops = [expand(x) for x in remove]  # need not be a member of any model, nor exist: dangling members go too
         where = {}  # current member -> files holding its `<x> arch:inView <v>`

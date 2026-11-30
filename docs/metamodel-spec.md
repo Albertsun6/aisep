@@ -1,7 +1,7 @@
 # AISEP 第二步：元模型规范（v0.4）
 
 状态：§14 的 D1–D10 已于 2026-11-19 全部按建议拍板（ADR-011）；v0.3 = v0.2 + 三轮审计和第二次 GPT 评审之后补的 R1–R4、G1–G10，全部已在原型里实现并验证。v0.4 = v0.3 + “AI 进行中”的数据来源（ADR-013）：新增 `aisep:AgentActivity`（§6.7）、批准记录的 `aisep:activity`（§6.6）、MCP 的 `model.diff` 与 `governance.record_approval` 改动（§8.3）；AgentActivity 与 `model.diff`、`governance.record_approval` 已在《MCP Server 接口设计》中定稿（ADR-014）。v0.4 之后补入动作扩展（ADR-026）：新增扩展模块 ext-actions（§6.9），动作定义建进元模型，MCP 增加 `model.list_actions`、`model.apply_action`（§8.3）。依据：`spike-linked-archi/spike-result.md`（第一步结论）、《方法论总纲（草案1）》§6/§6a、《AISEP 架构原则》、`adr/`（ADR-003/004/007/008/009/010）。
-基线：Linked.Archi core 0.7.0 + ArchiMate 4.0（vendored，按 SHA256 锁定）。命名空间先用占位符 `https://aisep.example/`，第三步建正式仓库前统一替换。
+基线：Linked.Archi core 0.7.0 + ArchiMate 4.0（vendored，按 SHA256 锁定）。命名空间：字典（模块本体）根是占位符 `https://aisep.example/`，等第一次正式给外部用之前再换；模型根按模型可配置，没登记的用 `https://aisep.example/model/`（§3，ADR-036）。
 原型：`metamodel-prototype/`（179 项测试全部通过，详见 [`docs/history/metamodel-spec-prototype-and-revisions.md`](history/metamodel-spec-prototype-and-revisions.md) 的「§15」）。修订与辩论记录见同一文件的「附 B」，已知限制见本文附 C。
 
 ## 0. 一页摘要
@@ -34,13 +34,16 @@
 | 对象 | 格式 | 例子 |
 |---|---|---|
 | AISEP 模块本体 | `{base}ont/{module}#` | `https://aisep.example/ont/ddd#BoundedContext` |
-| 模型 | `{base}model/{model-slug}/` | `https://aisep.example/model/procurement/` |
+| 模型 | `{模型根}{model-slug}/` | `https://aisep.example/model/procurement/` |
 | 元素 | `{model}{slug}` | `…/procurement/quoteApproval` |
 | 关系 | `{model}rel-{源slug}-{直连谓词本地名}-{目标slug}`，重名时加 `-2`。直连谓词本地名取关系类最近的 `arch:unqualifiedForm`；类没有声明时取类本地名，首字母小写。 | `…/procurement/rel-supplier-assignedTo-quoteApproval` |
 | 视图 | `{model}view-{slug}` | `…/procurement/view-quote` |
 | 批准记录 | `{model}approval-{yyyymmddHHMMSS}-{slug}`（UTC；2026-11-20 前的存量记录按 `{yyyymmdd}` 命名，不改） | `…/procurement/approval-20261119-arch-baseline` |
 | AI 活动 | `{model}activity-{yyyymmddHHMMSS}-{headCommit 前 7 位}`（UTC），重名时加 `-2` | `…/procurement/activity-20261120093015-9c41e07` |
 
+- **模型根**（ADR-036）：默认 `https://aisep.example/model/`。`models/roots.json` 可以给单个模型登记别的根，格式 `{"models": {"<slug>": {"root": "https://…/", "purpose": "<用途>"}}}`，只写根与用途，不写个人信息；没有这个文件时全部模型用默认根。根是以 `/` 结尾的 https 网址，互不为前缀；一个模型只在自己的根下，同一个 slug 不能再用默认根。文件写坏是 L0 Violation。
+- **没登记的根判错**（L1，规则名 `model-root`）：`models/` 下的源文件里，作主语的 IRI 与 `arch:inModel` 的取值都要在它那个模型的根下（默认根，或登记的根）；登记的根下的模型概念缺 `arch:inModel` 同样是 Violation（默认根下由 MembershipShape 查）。
+- **读哪一份配置**：与所查的内容同源（工作区读磁盘，提交读它自己的树），不读工具所在检出的。合并检查另比目标分支与合并结果：目标分支上有模型在用的根不许删改（`model-root-changed`），给还没有的模型新增登记可以，走合并前评审。
 - slug 用可读英文 camelCase。**一经创建不改**：改名只改标签。改标签经 `model.set_labels` 写入（§8.3）。IRI 由写入层生成（§8），不靠人记规则。
 - 跨模型引用直接写对方的 IRI；被引用元素被删除时 L1 报错（原型已验证）。
 - 修订历史交给 Git。
@@ -51,7 +54,7 @@
 
 **元素**
 - `rdf:type`：**恰好一个最具体的类**，必须是已加载模块里声明过的类，或者其子类链能回到已声明的类。允许额外断言它的超类（导入器常这样做，语义上是冗余的）；**不允许出现两个互不为超类的类型**。
-- `arch:inModel`：恰好 1 个。只对 `{base}model/` 下的 IRI 强制，避免误伤本体里的个体。
+- `arch:inModel`：恰好 1 个。只对模型根（默认根与登记的根，§3）下的 IRI 强制，避免误伤本体里的个体。
 - 名称：`skos:prefLabel` **恰好一个 `@zh`**；英文名放 `skos:altLabel "…"@en`。上游 BPMN/UML 的 shapes 要求 prefLabel 最多一个，用这个办法两边都满足。junction、gateway、关系资源可以没有名称（`aisep:labelOptional`）。
 - 可选：`skos:definition`、`arch:conceptOwner`、`arch:architectureState`。`arch:approvalState` **不手填**（§6.6）；`aisep:notation` 由类型推出，也不手填。
 
