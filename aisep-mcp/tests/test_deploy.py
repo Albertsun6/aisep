@@ -140,7 +140,7 @@ def test_main_line(shop, tmp_path):
                         "action=rollback result=ok", "action=disable result=ok", "action=resume result=ok"]
 
     again = tmp_path / "again"
-    git(tmp_path, "clone", "-q", str(s.t.origin), str(again))
+    git(tmp_path, "clone", "-q", "-b", "main", str(s.t.origin), str(again))
     out = s.ok("status", 0, repo=again)
     assert "已上线" in out and "agreed=1" in out and deploy.lifecycle.deploy_tag_problems(str(again)) == []
     s.ok("deploy", 2, repo=again)
@@ -220,7 +220,7 @@ def test_same_name_push_bad(shop, tmp_path):
     """别处已推过同名部署标签：再推被拒，远端那条不变。"""
     shop.release()
     c, other = shop.commits[0], tmp_path / "other"
-    git(tmp_path, "clone", "-q", str(shop.t.origin), str(other))
+    git(tmp_path, "clone", "-q", "-b", "main", str(shop.t.origin), str(other))
     now = datetime.now(timezone.utc)
     names = [f"deploy/{now + timedelta(seconds=i):%Y%m%dT%H%M%SZ}-local" for i in range(30)]
     for n in names:
