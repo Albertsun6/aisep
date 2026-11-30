@@ -636,7 +636,7 @@
     arch:inModel <https://aisep.example/model/workbench/> ;
     skos:prefLabel "批准发布记一条发布关口批准记录"@zh ;
     aisep:priority aisep:Must ;
-    aisep:gherkin "Given 发布批准分支的关口页，gate 通过，已选批准人\nWhen 批准发布\nThen 分支上新增一个批准提交，记录关口为发布、结论为批准、evidence 为 R、批准对象为被批模型\nAnd 记录不带 AI 活动" .
+    aisep:gherkin "Given 发布批准分支的关口页，gate 通过，已选批准人，已选一个发布版本\nWhen 批准发布\nThen 分支上新增一个批准提交，记录关口为发布、结论为批准、evidence 为 R、批准对象只有选中的那一个发布版本（aisep:Deployable）\nAnd 记录不带 AI 活动" .
 
 :rel-reqApproveRelease-aggregates-acReleaseApproveRecorded a am4:Aggregation ;
     arch:inModel <https://aisep.example/model/workbench/> ;
@@ -680,7 +680,7 @@
     arch:inModel <https://aisep.example/model/workbench/> ;
     skos:prefLabel "发布批准分支的关口页只提供发布关口"@zh ;
     aisep:priority aisep:Must ;
-    aisep:gherkin "Given 发布批准分支的头是 origin/main 最新提交 R\nWhen 打开它的关口页\nThen 关口只有「发布」\nAnd 批准对象是整个被批模型" .
+    aisep:gherkin "Given 发布批准分支的头是 origin/main 最新提交 R\nWhen 打开它的关口页并选定被批模型\nThen 关口只有「发布」\nAnd 列出被批模型在 R 上的发布版本（aisep:Deployable），不预选；发布关口列了该版本的最新记录是批准的，不能选\nAnd 批准对象是选中的一个发布版本；没有发布版本时说明原因，不能批准也不能驳回" .
 
 :rel-reqApproveRelease-aggregates-acReleaseOnlyReleaseGate a am4:Aggregation ;
     arch:inModel <https://aisep.example/model/workbench/> ;
@@ -779,8 +779,8 @@
 
 :tcReleaseGateOnlyRelease a aisep:TestCase ;
     arch:inModel <https://aisep.example/model/workbench/> ;
-    skos:prefLabel "发布批准分支只提供发布关口并批准整个模型测试"@zh ;
-    skos:definition "aisep-workbench 仓库 frontend/src/renderer/aisep/AisepGatePage.test.tsx 中 describe「AisepGatePage on a release approval branch」 里的测试「offers the release gate only and approves the whole model on R (acReleaseOnlyReleaseGate, acReleaseApproveRecorded)」（vitest）。"@zh .
+    skos:prefLabel "发布批准分支只提供发布关口并只批准选中的版本测试"@zh ;
+    skos:definition "aisep-workbench 仓库 frontend/src/renderer/aisep/AisepGatePage.test.tsx 中 describe「AisepGatePage on a release approval branch」 里的测试「offers the release gate only and approves only the picked version on R (acReleaseOnlyReleaseGate, acReleaseApproveRecorded)」（vitest）。"@zh .
 
 :rel-tcReleaseGateOnlyRelease-verifies-acReleaseOnlyReleaseGate a aisep:Verification ;
     arch:inModel <https://aisep.example/model/workbench/> ;
@@ -1163,3 +1163,102 @@
     aisep:ciRun <https://github.com/Albertsun6/aisep-workbench/actions/runs/45551964777> ;
     schema:codeRepository <https://github.com/Albertsun6/aisep-workbench> ;
     skos:definition "aisep-workbench 仓库 aisep-main 分支提交 606c9a0c2a15fa12bb6e70835fba6a871cb3a952（合并 PR #30）上，GitHub Actions CI 运行 45551964777（push 触发）：「frontend / vitest (2)」任务（138995039110）里 frontend/src/renderer/aisep/AisepGatePage.test.tsx 整个文件通过（53 tests），日志时间 2026-11-25T05:14:21Z，其中包括「says main's approval state could not be read and offers no approval, even for a relationship-only change」。CI 日志只打印文件级结果（vitest 默认报告器），所以这里按文件全部通过推出这一条通过。"@zh .
+
+:acGateScopePreselect a aisep:AcceptanceCriterion ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    skos:prefLabel "内容关口只预选归本关口的元素"@zh ;
+    aisep:priority aisep:Must ;
+    aisep:gherkin "Given 分支改了需求、应用、测试用例等\nWhen 打开关口页并选一个内容关口\nThen 只勾归该关口的元素，其余列出但不勾\nAnd 批准时 approves 只含勾选的元素" .
+
+:acFactsVersionsNoCheckbox a aisep:AcceptanceCriterion ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    skos:prefLabel "批后事实与发布版本没有勾选框"@zh ;
+    aisep:priority aisep:Must ;
+    aisep:gherkin "Given 分支新增测试结果、反馈和发布版本\nWhen 打开任一内容关口\nThen 它们没有勾选框，页面说明事实不需要批准、版本在发布关口批\nAnd 主分支已批准的发布版本被改时也没有勾选框，提示撤回改动、登记新版本" .
+
+:acGateScopeUnknownBlocks a aisep:AcceptanceCriterion ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    skos:prefLabel "读不到元素归属时不能批准"@zh ;
+    aisep:priority aisep:Must ;
+    aisep:gherkin "Given 读不到元素归属或主分支批准状态\nWhen 打开关口页\nThen 不给批准也不给驳回" .
+
+:acPendingListsGate a aisep:AcceptanceCriterion ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    skos:prefLabel "待批列表写明归哪个关口"@zh ;
+    aisep:priority aisep:Must ;
+    aisep:gherkin "Given 主分支有待批准元素\nWhen 打开工作台首页\nThen 每个元素写明待哪个关口，不列批后事实\nAnd 读不到归属时照旧列出全部并说明" .
+
+:rel-reqGateScopePreselect-aggregates-acGateScopePreselect a am4:Aggregation ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    arch:source :reqGateScopePreselect ;
+    arch:target :acGateScopePreselect .
+
+:rel-reqGateScopePreselect-aggregates-acFactsVersionsNoCheckbox a am4:Aggregation ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    arch:source :reqGateScopePreselect ;
+    arch:target :acFactsVersionsNoCheckbox .
+
+:rel-reqGateScopePreselect-aggregates-acGateScopeUnknownBlocks a am4:Aggregation ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    arch:source :reqGateScopePreselect ;
+    arch:target :acGateScopeUnknownBlocks .
+
+:rel-reqGateScopePreselect-aggregates-acPendingListsGate a am4:Aggregation ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    arch:source :reqGateScopePreselect ;
+    arch:target :acPendingListsGate .
+
+:tcGateScopePreselect a aisep:TestCase ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    skos:prefLabel "内容关口按关口预选并只批准所勾元素测试"@zh ;
+    skos:definition "aisep-workbench 仓库 frontend/src/renderer/aisep/AisepGateScope.test.tsx 中 describe「a content gate preselects its own elements」 里的测试「%s ticks and sends only its own」与「does not carry a manual tick to another gate」（vitest）。"@zh .
+
+:rel-tcGateScopePreselect-verifies-acGateScopePreselect a aisep:Verification ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    arch:source :tcGateScopePreselect ;
+    arch:target :acGateScopePreselect .
+
+:tcFactsVersionsNoCheckbox a aisep:TestCase ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    skos:prefLabel "批后事实与发布版本没有勾选框测试"@zh ;
+    skos:definition "aisep-workbench 仓库 frontend/src/renderer/aisep/AisepGateScope.test.tsx 中 describe「a content gate preselects its own elements」 里的测试「offers no checkbox for facts and versions at %s, and says why」与「never offers an approved version that was changed at %s: register a new one」（vitest）。"@zh .
+
+:rel-tcFactsVersionsNoCheckbox-verifies-acFactsVersionsNoCheckbox a aisep:Verification ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    arch:source :tcFactsVersionsNoCheckbox ;
+    arch:target :acFactsVersionsNoCheckbox .
+
+:tcGateScopeUnknownBlocks a aisep:TestCase ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    skos:prefLabel "读不到元素归属时不能批准测试"@zh ;
+    skos:definition "aisep-workbench 仓库 frontend/src/renderer/aisep/AisepGateScope.test.tsx 中 describe「a content gate preselects its own elements」 里的测试「approves nothing while %s cannot be read whole」与「approves nothing while the ownership has not arrived」（vitest）。"@zh .
+
+:rel-tcGateScopeUnknownBlocks-verifies-acGateScopeUnknownBlocks a aisep:Verification ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    arch:source :tcGateScopeUnknownBlocks ;
+    arch:target :acGateScopeUnknownBlocks .
+
+:tcPendingListsGate a aisep:TestCase ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    skos:prefLabel "待批列表写明归哪个关口测试"@zh ;
+    skos:definition "aisep-workbench 仓库 frontend/src/renderer/aisep/AisepGateScope.test.tsx 中 describe「the pending gates on the home page」 里的测试「names the gate each element waits for and leaves out facts」「says so when an element is in no gate's default scope」「keeps the whole list and says so when the ownership cannot be read」（vitest）。"@zh .
+
+:rel-tcPendingListsGate-verifies-acPendingListsGate a aisep:Verification ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    arch:source :tcPendingListsGate ;
+    arch:target :acPendingListsGate .
+
+:tcReleaseVersionPick a aisep:TestCase ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    skos:prefLabel "发布关口选一个版本测试"@zh ;
+    skos:definition "aisep-workbench 仓库 frontend/src/renderer/aisep/AisepGateScope.test.tsx 中 describe「the release gate approves one version」与「the release gate's queries, run as SPARQL」 里的测试（vitest）。"@zh .
+
+:rel-tcReleaseVersionPick-verifies-acReleaseOnlyReleaseGate a aisep:Verification ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    arch:source :tcReleaseVersionPick ;
+    arch:target :acReleaseOnlyReleaseGate .
+
+:rel-tcReleaseVersionPick-verifies-acReleaseApproveRecorded a aisep:Verification ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    arch:source :tcReleaseVersionPick ;
+    arch:target :acReleaseApproveRecorded .

@@ -14,7 +14,7 @@
 
 - 使用者：在工作台关口页做批准的人，目前只有项目负责人；批准人规则同其他关口（只列被批模型的人类干系人）。→ `:approverRole`（复用）
 - 目的：发布关口的规则已写进接口规范 §5.9 和合并校验，但从没走过一次：仓库里没有发布批准记录，也没有 release 标签；工作台关口页不提供发布关口。→ `:drvReleaseNeverExercised`、`:goalIdentifiableRelease`、`:outReleaseTagged`
-- 主流程：会话从 origin/main（模型服务所读仓库最近一次 fetch 时）的最新提交 R 拉出发布批准分支 → 首页关口区列出它 → 关口页只提供发布关口，批准对象是整个被批模型 → Albert 批准或驳回 → 结论是批准时，会话打 `release/{yyyymmdd}-{R 前 7 位}` 标签 → 会话推送分支与标签、开批准专用 PR，按 AGENTS.md 三步合并；结论是驳回时不打标签，只推送分支、开 PR。→ `:gateApprovalFlow`（复用已有流程）
+- 主流程：会话从 origin/main（模型服务所读仓库最近一次 fetch 时）的最新提交 R 拉出发布批准分支 → 首页关口区列出它 → 关口页只提供发布关口，批准对象是被批模型的一个发布版本（2026-11-30 起，见第 9 节）→ Albert 批准或驳回 → 结论是批准时，会话打 `release/{yyyymmdd}-{R 前 7 位}` 标签 → 会话推送分支与标签、开批准专用 PR，按 AGENTS.md 三步合并；结论是驳回时不打标签，只推送分支、开 PR。→ `:gateApprovalFlow`（复用已有流程）
 - 分工：工作台前端只调 MCP，不做 git 写操作。拉分支、打标签、推送、开 PR 由会话做；这一点和规范 §5.9 第 5 步「由工作台做」不同，在设计 PR 的 ADR 里记录。
 - 边界条件：只能发布 origin/main 最新提交；标签只用日期加短提交号；同名标签已指向 R 时复用。
 - 异常情况：分支准备好后 origin/main 又前进了 → 既不能批准也不能驳回，提示重新准备分支；gate 不通过 → 不能批准（驳回属于 Should 的 `:reqRejectRelease`）；同名标签指向别的提交 → 停下由人处理，不移动标签。
@@ -81,3 +81,4 @@
 - 问题：发布批准的是整个模型。按 §5.9 检查项 6 与「对象的比较范围」，此后改动该模型的任何成员，都须新增一条覆盖模型 IRI 的 Approved 记录。关口页原来只能逐个勾选元素，这类 PR（第一个是 #94）无法放行。
 - Albert 选方向 2：规则不变，工作台加功能（aisep-workbench #30）。新增 `:reqReapproveChangedApprovedModel`（Must），聚合 `:acWholeModelOffered` 和 `:acApprovedModelsUnknownBlocks`；由 `:gateApprovalFlow` 实现，并实现 `:outReleaseTagged`，因为发布之后模型还能继续改、再发布。
 - 测试用例 4 个（`:tcWholeModelOffered`、`:tcWholeModelRelationshipOnly`、`:tcApprovedModelsPending`、`:tcApprovedModelsFailed`），测试结果取自 aisep-workbench aisep-main 上合并 #30 的 CI。
+- 2026-11-30 起发布只批一个版本（Albert 题 4=A，aisep-workbench #50），新的发布不再造成整模型重批；2026-11-24 那条整模型发布批准仍有效，改 workbench 模型仍须整模型再批。没有发布版本的模型（workbench 目前没有）须先登记版本才能发布。内容关口按关口预选：`:reqGateScopePreselect`（Must），聚合 `:acGateScopePreselect`、`:acFactsVersionsNoCheckbox`、`:acGateScopeUnknownBlocks`、`:acPendingListsGate`，由 `:gateApprovalFlow` 实现。
