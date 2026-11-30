@@ -190,7 +190,15 @@ def _drop(t):
     os.remove(t.path(roots.FILE))
 
 
-def _drop_with_model(t):
+def _on_main(t, change):
+    t.checkout("main")
+    change()
+    t.commit_all("main moves on")
+    t.git("checkout", "-q", "-B", "feat/x")
+
+
+def _drop_with_model(t):  # on main the model has no member yet: "in use" is also its files under models/<slug>/
+    _on_main(t, lambda: t.write("models/ent/am4.ttl", ent().split(":g a ")[0]))
     _drop(t)
     t.git("rm", "-rq", "models/ent")
 
@@ -201,10 +209,7 @@ def _move(t):
 
 
 def _move_dir(t):  # on main the files of model ent are in models/ent2/: "in use" is also what arch:inModel names
-    t.checkout("main")
-    t.git("mv", "models/ent", "models/ent2")
-    t.commit_all("another directory")
-    t.git("checkout", "-q", "-B", "feat/x")
+    _on_main(t, lambda: t.git("mv", "models/ent", "models/ent2"))
     _move(t)
     t.git("rm", "-qf", "models/ent2/am4.ttl")
 
