@@ -296,3 +296,15 @@ def test_snapshot_missing_object_names_the_file(repo):
     os.remove(repo / ".git/objects" / oid[:2] / oid[2:])
     e = raises("INTERNAL", lambda: gitio.snapshot(str(repo), c).__enter__())
     assert "models/procurement/zz.ttl" in e.message and oid in e.message and e.details["object"] == oid
+
+
+@pytest.mark.parametrize("keep", [20, 200000])
+def test_snapshot_refuses_a_truncated_last_object(repo, keep):
+    (repo / "vendor/zzzz.bin").write_bytes(os.urandom(400000))
+    c = commit_all(repo, "c")
+    oid = git(repo, "rev-parse", f"{c}:vendor/zzzz.bin")
+    obj = repo / ".git/objects" / oid[:2] / oid[2:]
+    data = obj.read_bytes()
+    obj.chmod(0o644)
+    obj.write_bytes(data[:keep])
+    raises("INTERNAL", lambda: gitio.snapshot(str(repo), c).__enter__())

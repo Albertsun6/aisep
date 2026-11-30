@@ -274,6 +274,9 @@ def snapshot(repo, commit, inert_links=False):
             else:
                 info.mode, info.size = 0o755 if mode == "100755" else 0o644, len(data)
                 tar.addfile(info, io.BytesIO(data))
+    if p.returncode or pos != len(buf):  # a damaged object: its content is cut short, or git stopped on it
+        raise AisepError("INTERNAL", f"git cat-file 读提交 {commit[:7]} 的文件没有读完整（退出码 {p.returncode}）：{p.stderr.decode(errors='replace').strip()}",
+                         hint="本仓库的对象可能已损坏，先跑 git fsck", details={"commit": commit})
     packed.seek(0)
     tmp = tempfile.mkdtemp(prefix="aisep-snap-")
     try:

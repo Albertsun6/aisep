@@ -226,6 +226,23 @@ def test_merge_check_refuses_changing_a_root_in_use(t, change, gate_red):
     assert "model-root-changed" in rs and ("merge-result-gate-failed" in rs) == gate_red
 
 
+def test_post_merge_verify_refuses_changing_a_root_in_use(t):
+    _on_main(t, lambda: t.write("models/procurement/extra.ttl", ""))  # the parents are not [T, H]: the full analysis runs
+    _move(t)
+    h = t.commit_all("change")
+    t.git("checkout", "-q", "main")
+    t.git("merge", "-q", "--no-ff", "-m", "merge", h)
+    m = t.git("rev-parse", "HEAD").strip()
+    rs = [p["reason"] for p in mergecheck.post_merge_verify(str(t.root), m, t.base, h, head_ref="feat/x", now=NOW)]
+    assert "model-root-changed" in rs
+
+
+@pytest.mark.parametrize("name", ["Roots.json", "ROOTS.JSON"])
+def test_config_under_another_case_is_not_the_config(repo, name):
+    put(repo, f"models/{name}", config(ent=ROOT))
+    assert roots.load(str(repo)).models == {}
+
+
 def record(t, base, evidence):
     local = f"approval-20261120110000-architecture-{evidence[:7]}"
     t.write(f"models/ent/governance/{local}.ttl", PFX + f"""@prefix : <{base}> .

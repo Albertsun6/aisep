@@ -3,7 +3,7 @@
 models/roots.json: {"models": {"<slug>": {"root": "https://…/", "purpose": "…"}}}. A model listed there has the IRI
 `{root}{slug}/` and members under it, nothing else; a model not listed is under DEFAULT. The file is model content: it
 is read from the same workspace or commit as the models it describes, never from the tool's own checkout."""
-import json, re
+import json, os, re
 
 from aisep import gitio
 from aisep.errors import AisepError
@@ -75,6 +75,9 @@ def parse(data):
 
 def load(root):
     """The roots of a workspace or a snapshot directory."""
+    d = os.path.join(root, os.path.dirname(FILE))  # the exact name: a case-insensitive disk also opens Roots.json
+    if os.path.isdir(d) and os.path.basename(FILE) not in os.listdir(d):
+        return Roots()
     try:
         data = gitio.read_file(root, FILE)
     except FileNotFoundError:
