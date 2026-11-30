@@ -1,0 +1,68 @@
+# 固定查询：发布缺口，一行一个缺口，没有行才可以去申请发布
+# 从发布单元沿三条路（同 release-to-capability.rq）追得到的需求查起，每条需求要有验收标准，每条验收标准要是必须项（Must）、
+# 有测试用例，每个测试用例在这个版本的提交上最近一次结果是通过。版本的提交取 aisep:packageUrl 里 @ 后面的 40 位提交号；
+# 没有提交号（如镜像摘要）总报缺口。别的提交的结果不算；时间按 xsd:dateTime 比，比不出先后的按没通过算。
+# 每行只报第一个缺口，补上后再查。
+# 用法：tools/lifecycle.py release-check（另在干净检出上真跑测试），或经 MCP 工具 model_query 原样传入。
+PREFIX rdfs:  <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX prov:  <http://www.w3.org/ns/prov#>
+PREFIX arch:  <https://meta.linked.archi/core#>
+PREFIX am4:   <https://meta.linked.archi/archimate4/onto#>
+PREFIX aisep: <https://aisep.example/ont/aisep#>
+
+SELECT DISTINCT ?release ?gap ?what WHERE {
+  ?release a/rdfs:subClassOf* aisep:Deployable .
+  OPTIONAL { ?release aisep:packageUrl ?purl }
+  BIND(COALESCE(IF(REGEX(?purl, "^[^@]+@[0-9a-f]{40}([?#].*)?$"), REPLACE(?purl, "^[^@]+@([0-9a-f]{40})([?#].*)?$", "$1"), ""), "") AS ?commit)
+  OPTIONAL {
+    SELECT DISTINCT ?release ?last0 ?req0 WHERE {
+      ?first a/rdfs:subClassOf* am4:Realization ; arch:source ?release ; arch:target ?x .
+      {
+        ?x a/rdfs:subClassOf* am4:ApplicationComponent .
+        ?rr a/rdfs:subClassOf* am4:Realization ; arch:source ?x ; arch:target ?req0 .
+        BIND(?x AS ?last0)
+      } UNION {
+        ?x a/rdfs:subClassOf* am4:ApplicationComponent .
+        ?a1 a/rdfs:subClassOf* am4:Assignment ; arch:source ?x ; arch:target ?role .
+        ?role a/rdfs:subClassOf* am4:Role .
+        ?a2 a/rdfs:subClassOf* am4:Assignment ; arch:source ?role ; arch:target ?fun .
+        ?fun a/rdfs:subClassOf* am4:Function .
+        ?r2 a/rdfs:subClassOf* am4:Realization ; arch:source ?fun ; arch:target ?last0 .
+        ?last0 a/rdfs:subClassOf* am4:Service .
+        ?rr a/rdfs:subClassOf* am4:Realization ; arch:source ?last0 ; arch:target ?req0 .
+      } UNION {
+        ?x a/rdfs:subClassOf* am4:DataObject .
+        ?r2 a/rdfs:subClassOf* am4:Realization ; arch:source ?x ; arch:target ?bo .
+        ?bo a/rdfs:subClassOf* am4:BusinessObject .
+        ?ac0 a/rdfs:subClassOf* am4:Access ; arch:source ?last0 ; arch:target ?bo .
+        ?last0 a/rdfs:subClassOf* am4:Process .
+        ?rr a/rdfs:subClassOf* am4:Realization ; arch:source ?last0 ; arch:target ?req0 .
+      }
+      ?req0 a/rdfs:subClassOf* am4:Requirement .
+    }
+  }
+  # 追不到需求时 ?req0 没有值；先换成占位，免得下面的 OPTIONAL 把别的需求接上来
+  BIND(COALESCE(?req0, <urn:aisep:none>) AS ?req) BIND(COALESCE(?last0, <urn:aisep:none>) AS ?last)
+  OPTIONAL { ?rc a/rdfs:subClassOf* am4:Realization ; arch:source ?last ; arch:target ?cap . ?cap a/rdfs:subClassOf* am4:Capability }
+  OPTIONAL {
+    ?agg a/rdfs:subClassOf* am4:Aggregation ; arch:source ?req ; arch:target ?ac .
+    ?ac a/rdfs:subClassOf* aisep:AcceptanceCriterion .
+    OPTIONAL { ?ver a/rdfs:subClassOf* aisep:Verification ; arch:source ?tc ; arch:target ?ac }
+  }
+  BIND(IF(!BOUND(?req0), "追不到需求",
+       IF(!BOUND(?cap), "需求没有连到能力",
+       IF(!BOUND(?ac), "需求没有验收标准",
+       IF(!EXISTS { ?ac aisep:priority aisep:Must }, "验收标准不是必须项",
+       IF(!BOUND(?tc), "验收标准没有测试用例",
+       IF(?commit = "", "版本没有提交号",
+       IF(!EXISTS { ?p aisep:resultOf ?tc ; aisep:testedCommit ?commit }, "这个提交没有测试结果",
+       IF(!EXISTS {
+            ?p aisep:resultOf ?tc ; aisep:testedCommit ?commit ; aisep:verdict aisep:VerdictPassed ; prov:generatedAtTime ?pt .
+            FILTER NOT EXISTS {
+              ?q aisep:resultOf ?tc ; aisep:testedCommit ?commit ; aisep:verdict ?qv ; prov:generatedAtTime ?qt .
+              FILTER(?qv != aisep:VerdictPassed && COALESCE(?qt >= ?pt, true)) } },
+          "最近一次测试结果不是通过", "")))))))) AS ?gap)
+  FILTER(?gap != "")
+  BIND(COALESCE(?tc, ?ac, ?req0, ?release) AS ?what)
+}
+ORDER BY ?release ?gap ?what

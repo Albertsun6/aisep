@@ -1,0 +1,46 @@
+# 固定查询：主链，发布单元 → 需求与业务能力
+# 起点是 aisep:Deployable（自建、镜像、云服务的配置包、流程的规程都用它）。允许三条路（docs/lifecycle.md 第 2 节）：
+#   直连：发布单元 → 应用 → 需求
+#   分层：发布单元 → 应用 → 角色 → 功能 → 服务 → 需求
+#   流程：发布单元（规程）→ 数据对象 → 业务对象 ← 流程 → 需求
+# 实现需求的那个元素（应用、服务、流程）同时要实现一个能力。断掉任何一条连线，这条路就没有行。
+# 只用限定关系资源（arch:source / arch:target），不依赖直连三元组。
+# 用法：tools/lifecycle.py check，或经 MCP 工具 model_query 原样传入。
+PREFIX rdfs:  <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX arch:  <https://meta.linked.archi/core#>
+PREFIX am4:   <https://meta.linked.archi/archimate4/onto#>
+PREFIX aisep: <https://aisep.example/ont/aisep#>
+
+SELECT DISTINCT ?release ?route ?req ?cap WHERE {
+  ?release a/rdfs:subClassOf* aisep:Deployable .
+  ?first a/rdfs:subClassOf* am4:Realization ; arch:source ?release ; arch:target ?x .
+  {
+    ?x a/rdfs:subClassOf* am4:ApplicationComponent .
+    ?rr a/rdfs:subClassOf* am4:Realization ; arch:source ?x ; arch:target ?req .
+    ?rc a/rdfs:subClassOf* am4:Realization ; arch:source ?x ; arch:target ?cap .
+    BIND("直连" AS ?route)
+  } UNION {
+    ?x a/rdfs:subClassOf* am4:ApplicationComponent .
+    ?a1 a/rdfs:subClassOf* am4:Assignment ; arch:source ?x ; arch:target ?role .
+    ?role a/rdfs:subClassOf* am4:Role .
+    ?a2 a/rdfs:subClassOf* am4:Assignment ; arch:source ?role ; arch:target ?fun .
+    ?fun a/rdfs:subClassOf* am4:Function .
+    ?r2 a/rdfs:subClassOf* am4:Realization ; arch:source ?fun ; arch:target ?svc .
+    ?svc a/rdfs:subClassOf* am4:Service .
+    ?rr a/rdfs:subClassOf* am4:Realization ; arch:source ?svc ; arch:target ?req .
+    ?rc a/rdfs:subClassOf* am4:Realization ; arch:source ?svc ; arch:target ?cap .
+    BIND("分层" AS ?route)
+  } UNION {
+    ?x a/rdfs:subClassOf* am4:DataObject .
+    ?r2 a/rdfs:subClassOf* am4:Realization ; arch:source ?x ; arch:target ?bo .
+    ?bo a/rdfs:subClassOf* am4:BusinessObject .
+    ?ac a/rdfs:subClassOf* am4:Access ; arch:source ?proc ; arch:target ?bo .
+    ?proc a/rdfs:subClassOf* am4:Process .
+    ?rr a/rdfs:subClassOf* am4:Realization ; arch:source ?proc ; arch:target ?req .
+    ?rc a/rdfs:subClassOf* am4:Realization ; arch:source ?proc ; arch:target ?cap .
+    BIND("流程" AS ?route)
+  }
+  ?req a/rdfs:subClassOf* am4:Requirement .
+  ?cap a/rdfs:subClassOf* am4:Capability .
+}
+ORDER BY ?release ?route ?req ?cap
