@@ -1,7 +1,7 @@
 # 全生命周期骨架（一页）
 
 从目标到退役，每个阶段放什么、怎么连、过哪一关、算什么时候出去。只定骨架，不是新的方法论；不加元素类型，不改元模型。
-核对与查询用一条本机命令 `tools/lifecycle.py`（第 8 节），它只读仓库，不是合并检查。
+核对与查询用一条本机命令 `tools/lifecycle.py`，部署与状态用 `tools/deploy.py`（第 8 节）；都不是合并检查。
 
 ## 1 七个阶段
 
@@ -52,13 +52,13 @@
 
 ## 5 部署记录：`deploy/` 标签
 
-每次部署、失败、退回、停用都推一个带说明的 git 标签，指向被部署的提交：
+每次部署、失败、退回、停用、恢复都打一个带说明的 git 标签，指向被部署的提交（包地址里的提交）；`tools/deploy.py` 先写在本地，带 `--push` 才推送：没推的重新克隆就没有了：
 
 ```
-git tag -a deploy/<yyyymmddThhmmssZ>-<环境> <提交> -m "action=<deploy|rollback|disable> result=<ok|fail> release=<发布单元 IRI> commit=<40 位提交>"
+git tag -a deploy/<yyyymmddThhmmssZ>-<环境> <提交> -m "action=<deploy|rollback|disable|resume> result=<ok|fail> release=<发布单元 IRI> commit=<40 位提交>"
 ```
 
-时间用 UTC，带 Z；环境用小写字母、数字、短横线，如 `local`。说明只有一行。同名标签再推会被 git 拒绝，不强推、不删。它防误报，不防故意造假。
+时间用 UTC，带 Z；环境用小写字母、数字、短横线，如 `local`。说明只有一行。同名标签再推会被 git 拒绝，不强推、不删。写只写 Z；读的时候带时区偏移的先解析，按瞬间排序。它防误报，不防故意造假。
 
 ## 6 发布清单模板（填好放进发布 PR 的说明）
 
@@ -83,9 +83,33 @@ release-check 的 SUMMARY 行：
 | `$PY tools/lifecycle.py check [--release IRI]` | 核对第 1 节的表、部署标签格式；列出各发布单元查到的需求和能力 |
 | `$PY tools/lifecycle.py release-check --release IRI` | 发布前跑：在提交的干净检出上查发布缺口，并检出版本里的提交真跑应用测试；有缺口退出码 1，就不去申请发布 |
 | `$PY tools/lifecycle.py old-tags` | 旧发布标签用当时的规则必须过；用今天的规则只报告，变红的话，在改规则的那个 PR 里写搬迁步骤 |
-| `$PY tools/lifecycle.py selftest` | 上面各条的正反例 |
+| `$PY tools/lifecycle.py selftest` | 本表各条的正反例 |
+| `$PY tools/deploy.py deploy --release IRI [--port N] [--push]` | 只部署到本机 127.0.0.1：从发布标签的提交取干净检出，新版先在临时端口健康，才停旧版、在正式端口起新版；不健康旧版照旧在线 |
+| `$PY tools/deploy.py rollback --release <当前版本>` | 退到上一个曾成功部署、仍为已批、批得比它早的版本 |
+| `$PY tools/deploy.py stop --release <当前版本>`、`resume --release <当前版本>` | 停用；把停用的（或进程没了的）当前版本起回来，起之前再核一次批准。切换到一半命令被强杀（SIGKILL）时：先 `stop` 在跑的那个，再 `resume` 当前版本 |
+| `$PY tools/deploy.py status [--release IRI]` | 四问加「批准后连线变了什么」，只读、只列不拦 |
 
-`release-check` 会执行被查提交里的测试代码，只对自己仓库的提交跑。
+`release-check` 会执行被查提交里的测试代码，只对自己仓库的提交跑。`deploy.py` 读批准、标签、模型都以主分支为准（有 `origin/main` 就用它），先 `git fetch --tags`。
+
+**部署的口径**（`tools/deploy.py`）
+
+- 已批：发布关口（`GateRelease`）里逐个列出这个版本的最新一条记录是批准；记录的提交有 `release/*` 标签、在主分支上；那个提交的模型里，这个版本的包地址提交在它的历史里，应用目录两处内容相同。缺一样就拒绝。批整个模型不算批版本，`approvalState` 推导状态不看。
+- 只能部署同一应用里发布关口最新批准的版本；往回走只用 `rollback`。
+- 健康：`/health` 的 `status` 是 `ok`，且 `/version` 的 `commit` 等于包地址的提交。
+- 应用约定：应用目录 `<目录>/<名>` 里有 `<名>.py --port N`，只听 127.0.0.1；环境变量 `<名大写>_COMMIT` 是提交，`<名大写>_DATA` 是数据目录。存数据的应用在目录里放 `deploy.json`：`{"dataDir": "<目录名>", "reads": ["<还能读的目录名>"]}`，数据格式不兼容就换目录名。非空的数据目录，目标版本没声明能读，`deploy`、`rollback` 都拒绝：只停用并叫人。
+- 记录：每次动手后成功或失败各写一条；被拒绝的没动手，不写。
+- 进程：只管 `run.json` 里自己起的，按 PID 停，发信号前核对启动时间，对不上就不动。状态目录在用户缓存目录（`--state` 可改），缓存会被清；真有应用要存数据之前先换地方。
+
+**状态的口径**（`status`）
+
+| 问 | 数据源 | 怎么算是 |
+|---|---|---|
+| 批了没 | 发布关口记录 | 上面的「已批」 |
+| 测试过没 | `docs/queries/release-gaps.rq`，按主分支的模型 | 没有发布缺口；只读记录，真跑用 `release-check` |
+| 部署在哪一版 | `deploy/*` 标签 | 只认作数的标签：格式对，打标签时那个版本的那个提交已被发布关口批过（成功的部署、退回、恢复还要当时最新的记录仍是批准），时间不在将来，标签没换过名；不作数的另列，不影响结果 |
+| 是否与批准一致 | 上面三样加现场 | 现在仍为已批，记录的提交与现场 `/version` 的提交都等于被批的，`/health` 是 `ok`；本机没有它的进程就说核不到 |
+
+「批准后连线变了」：从发布单元顺着连线走得到的关系（访问、验证两种也反着走），比较被批提交与 HEAD，只列不拦。
 
 ## 9 取代哪几段旧文
 
