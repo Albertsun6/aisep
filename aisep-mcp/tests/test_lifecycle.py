@@ -222,6 +222,12 @@ def test_a4_release_check_ok(tmp_path):
 def test_a4_hand_written_pass_but_broken_bad(tmp_path):
     p = release_check(tmp_path, "200000")
     assert p.returncode == 1 and "gaps=1 " in p.stdout and "应用测试没有真过" in p.stdout, p.stdout + p.stderr
+    # 只要有一条预期失败就算缺口（下面直接测判据，不依赖某条用例恰好失败）
+    d = tmp_path / "app"
+    d.mkdir()
+    (d / "test_x.py").write_text("import unittest\n\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    @unittest.expectedFailure\n"
+                                 "    def test_bad(self):\n        self.fail()\n", encoding="utf-8")
+    assert lifecycle.run_tests(os.path.realpath(tmp_path), "app"), "预期失败也要算缺口"
 
 
 # ---------------------------------------------------------------- A5 骨架不断档

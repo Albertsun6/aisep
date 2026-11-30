@@ -74,7 +74,7 @@ release-check 的 SUMMARY 行：
 
 ## 7 反馈一行登记
 
-写成 `am4:Assessment` 的名称：`<日期> <版本> <谁> <说了什么>`，定义里写去处（转哪条需求，或为什么不做）。
+写成 `am4:Assessment` 的名称：`<日期> <版本> <谁（写角色，不写真名）> <说了什么>`，定义里写去处（转哪条需求，或为什么不做）。
 
 ## 8 命令
 
@@ -95,4 +95,4 @@ release-check 的 SUMMARY 行：
 |---|---|
 | `docs/methodology.md` §10.7「DevOps 延伸……未定」 | 第 3、5 节：部署发布用发布单元和标签接进追溯链 |
 | `docs/methodology.md` §10.1 的推荐元素与关系，用在要发布的应用上时 | 第 2 节：起点改成发布单元；已有三条链路的模型不动 |
-| `docs/adm/governance/template.md` 第 3 节「发布上线」一行 | 第 4 节发布缺口：多要求结果对上版本的提交 |
+| `docs/adm/governance/template.md` 第 3 节「发布上线」一行 | 第 4 节发布缺口：多要求结果对上版本的提交；追得到的需求下非 Must 的验收标准也算缺口 |

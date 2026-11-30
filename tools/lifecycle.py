@@ -115,7 +115,7 @@ def clean_checkout(repo, commit):
 
 
 def run_tests(top, subpath):
-    """在检出 top 的应用目录里跑 unittest；没有测试、跳过、失败都算缺口。"""
+    """在检出 top 的应用目录里跑 unittest；没有测试、跳过、预期失败、失败都算缺口。"""
     path = os.path.realpath(os.path.join(top, subpath))
     if not path.startswith(top + os.sep) or not os.path.isdir(path):
         return [f"这个提交里没有应用目录 {subpath}"]
@@ -123,7 +123,7 @@ def run_tests(top, subpath):
     p = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover"], cwd=path, env=env, capture_output=True, text=True,
                        timeout=600)
     ran = re.search(r"^Ran (\d+) tests? ", p.stderr, re.M)
-    if p.returncode or not ran or ran.group(1) == "0" or "skipped=" in p.stderr:
+    if p.returncode or not ran or ran.group(1) == "0" or "skipped=" in p.stderr or "expected failures=" in p.stderr:
         return [f"应用测试没有真过（退出码 {p.returncode}）：{(p.stderr.strip().splitlines() or ['没有输出'])[-1]}"]
     return []
 

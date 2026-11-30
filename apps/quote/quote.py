@@ -67,8 +67,12 @@ class Handler(BaseHTTPRequestHandler):
         pass  # 不存数据，访问日志也不留
 
 
+class Server(ThreadingHTTPServer):
+    request_queue_size = 128  # 默认 5，十来个连接同时进来会被断开一部分
+
+
 def make_server(port):
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return Server(("127.0.0.1", port), Handler)
 
 
 if __name__ == "__main__":
