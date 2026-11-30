@@ -218,6 +218,7 @@ SELECT ?code ?repo ?path ?design ?designLabel ?cap ?capLabel WHERE {
 - **测试结果回写模型**：第二条链路起，回写真实 CI 的测试结果（§10.3）。测试结果指不到 CI 运行或提交的限制已解决：验证扩展 v0.3.0 给测试结果加了 `aisep:testedCommit`、`aisep:ciRun`（Albert 2026-11-21 定）。代码位置批准后补不上 `swhid` 的限制保留，提交信息由测试结果承载。第二、三条链路的回写都已用这两个属性（§10.3、§10.8）。
 - **改已批准元素**：第三条链路实跑过一次（§10.8）。名称、英文名、定义经 `model_set_labels` 改，其他属性经 `model_set_attributes` 改（实跑时还没有后者，见 §10.8）。
 - **DevOps 延伸**（CI/CD、部署发布进追溯链）：未定。元模型已有 `aisep:Deployable`（`aisep:packageUrl`），但不在本期链路里。
+- 从目标到退役的阶段、连法、发布单元与部署记录，见一页骨架 `docs/lifecycle.md`（它写明取代本文哪几段）。
 
 ### 10.8 第三条链路：改已批准元素并重批
 
