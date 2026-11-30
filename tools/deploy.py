@@ -70,7 +70,7 @@ def grant(repo, main, sides, tags, rec, release):
 
 
 def approvals(repo, main):
-    """{发布单元: {"grants": [曾经的每次有效批准], "approved": 最新记录是不是批准, "now": 现在有效的批准或 None, "why": 没有的原因}}。只看 GateRelease
+    """{发布单元: {"grants": [曾经的每次有效批准], "log": [(时间, 那条记录的有效批准或 None)], "approved": 最新记录是不是批准, "now": 现在有效的批准或 None, "why": 没有的原因}}。只看 GateRelease
     记录，且记录要逐个列出这个发布单元；最新的一条说了算（时间相同又有不是批准的，按没批）。"""
     sides, tags, recs, out = {main: mc._side(repo, main)}, {}, {}, {}
     for line in lifecycle._git(repo, "for-each-ref", "--format=%(refname:strip=2) %(objectname) %(*objectname)",
@@ -83,7 +83,7 @@ def approvals(repo, main):
             for x in rec["approves"]:
                 recs.setdefault(x, []).append(rec)
     for release, rs in recs.items():
-        info = out[release] = {"grants": [], "approved": False, "now": None, "why": None}
+        info = out[release] = {"grants": [], "log": [], "approved": False, "now": None, "why": None}
         if any(r["time"] is None for r in rs):
             info["why"] = "有一条记录没有合法的时间"
             continue
@@ -98,6 +98,7 @@ def approvals(repo, main):
                     g, why = None, str(e)
             else:
                 g, why = None, f"最新的发布关口记录不是批准（{core.short(r['iri'])}）"
+            info["log"].append((r["time"], g))
             if r["time"] == newest and info["why"] is None:
                 info["now"], info["why"], info["approved"] = g, None if g else why, approved
         if info["why"]:
@@ -105,14 +106,21 @@ def approvals(repo, main):
     return out
 
 
+def granted_at(info, when, commit):
+    """when 那一刻最新的发布关口记录（同刻的全部）都是这个提交的有效批准。"""
+    past = [(t, g) for t, g in info["log"] if t <= when]
+    return bool(past) and all(g and g["commit"] == commit for t, g in past if t == max(x for x, _ in past))
+
+
 # ---------------------------------------------------------------- 部署记录
 
 def deploy_records(repo, env, infos):
-    """(按瞬间排序的可信记录, [(标签, 不作数的原因)])。可信：格式对，而且打标签时那个版本的那个提交已被发布关口批过。"""
+    """(按瞬间排序的可信记录, [(标签, 不作数的原因)])。可信：格式对，打标签时那个版本的那个提交已被发布关口批过；
+    成功的 deploy、rollback、resume 还要当时没被驳回（停用与失败不要求）。"""
     good, bad = [], []
     for name in lifecycle._git(repo, "for-each-ref", "--format=%(refname:strip=2)", "refs/tags/deploy/").split():
-        kind, commit, message = lifecycle._git(repo, "for-each-ref", "--format=%(objecttype)%0a%(*objectname)%0a%(contents)",
-                                               f"refs/tags/{name}").split("\n", 2)
+        kind, inner, commit, message = lifecycle._git(repo, "for-each-ref", "--format=%(objecttype)%0a%(tag)%0a%(*objectname)%0a%(contents)",
+                                                      f"refs/tags/{name}").split("\n", 3)
         m, line = TAG_READ.fullmatch(name), lifecycle.DEPLOY_LINE.fullmatch(message.strip())
         if m and m.group(2) != env:
             continue
@@ -120,12 +128,15 @@ def deploy_records(repo, env, infos):
             when = datetime.strptime(m.group(1), "%Y%m%dT%H%M%S%z") if m else None
         except ValueError:
             when = None
-        if not when or kind != "tag" or not line or line["commit"] != commit:
-            bad.append((name, "格式不对，或说明里的提交不是标签指的提交"))
+        if not when or kind != "tag" or inner != name or not line or line["commit"] != commit:
+            bad.append((name, "格式不对，或说明里的提交不是标签指的提交，或标签换过名"))
             continue
-        g = next((g for g in infos.get(line["release"], {"grants": []})["grants"] if g["commit"] == commit and g["time"] <= when), None)
+        info = infos.get(line["release"], {"grants": [], "log": []})
+        g = next((g for g in info["grants"] if g["commit"] == commit and g["time"] <= when), None)
         if not g:
             bad.append((name, "指向的版本与提交当时没被发布关口批过"))
+        elif line["action"] != "disable" and line["result"] == "ok" and not granted_at(info, when, commit):
+            bad.append((name, "当时最新的发布关口记录不是这个提交的批准"))
         elif when > datetime.now(timezone.utc) + mc.FUTURE_SLACK:
             bad.append((name, "时间在将来"))
         else:
@@ -147,7 +158,7 @@ def current(records, app):
 
 
 def write_record(repo, env, action, ok, g, push):
-    """打一条部署标签（打标人固定为中性身份，推送出去不带个人邮箱），push 时推到 origin；同名被拒就报错。"""
+    """打一条部署标签（打标人缺省为中性身份，设了 GIT_COMMITTER_* 时以它为准），push 时推到 origin；同名被拒就报错。"""
     for _ in range(5):
         name = f"deploy/{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{env}"
         rc, _, err = gitio.git(repo, "-c", "user.name=aisep-deploy", "-c", "user.email=deploy@aisep.invalid", "-c", "tag.gpgSign=false",
@@ -244,6 +255,22 @@ class Site:
                 return json.load(f)
         except FileNotFoundError:
             return None
+        except ValueError:
+            raise AisepError("INTERNAL", f"{self.run_file} 读不懂，可能是写到一半被打断；查清端口上的进程、停掉它再删这个文件") from None
+
+    def port(self):
+        """上次在哪个端口起成的（停用后也记得）。"""
+        try:
+            with open(os.path.join(self.dir, "port"), encoding="utf-8") as f:
+                return int(f.read())
+        except (OSError, ValueError):
+            return None
+
+    def write(self, name, text):
+        tmp = os.path.join(self.dir, name + ".new")  # 先写完再换上：读的人看不到一半，被打断也留着原来的
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, os.path.join(self.dir, name))
 
     def running(self):
         """run.json 里的进程还是当初起的那个就返回它。"""
@@ -264,14 +291,19 @@ class Site:
         data = os.path.join(self.dir, "data", g["dataDir"] or "none")
         os.makedirs(data, exist_ok=True)
         proc = self.spawn(path, g, port, data)
-        with open(self.run_file, "w", encoding="utf-8") as f:
-            json.dump({**{k: g[k] for k in ("release", "commit", "sub", "dataDir")}, "pid": proc.pid, "start": identity(proc.pid)[0],
-                       "port": port, "path": path}, f)
-        why = unhealthy(port, g["commit"], timeout, proc)
+        try:
+            self.write("run.json", json.dumps({**{k: g[k] for k in ("release", "commit", "sub", "dataDir")}, "pid": proc.pid,
+                                               "start": identity(proc.pid)[0], "port": port, "path": path}))
+            why = unhealthy(port, g["commit"], timeout, proc)
+        except BaseException as e:  # 含 Ctrl-C：不留没人管的进程
+            why = f"被打断（{type(e).__name__}）"
         if why:
             proc.kill()
             proc.wait()
-            os.remove(self.run_file)
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(self.run_file)
+        else:
+            self.write("port", str(port))
         return why
 
     def stop(self, run):
@@ -305,15 +337,20 @@ class Site:
                 proc.kill()
                 proc.wait()
         if not why:
-            if old:
-                self.stop(old)
-            why = self.launch(path, g, port, timeout)
-            if why and old:
+            try:
+                if old:
+                    self.stop(old)
+                why = self.launch(path, g, port, timeout)
+            except BaseException as e:  # 含 Ctrl-C：旧版可能已停，要起回来
+                why = f"没切成（{type(e).__name__}：{getattr(e, 'message', e)}）"
+            if why and old and not self.running():
                 try:
                     again = self.launch(old["path"], old, old["port"], timeout)
                 except OSError as e:
                     again = str(e)
-                why += "；旧版" + (f"也没起回来：{again}" if again else "已起回来")
+                why += "；旧版" + (f"也没起回来，现场没有在跑的版本：{again}" if again else "已起回来")
+            elif why and old:
+                why += "；旧版照旧在线"
         elif old:
             why += "；旧版照旧在线"
         keep = os.path.basename(os.path.dirname(path))
@@ -358,7 +395,7 @@ def operate(a, repo, main):
     with site.lock():
         records, _ = deploy_records(repo, a.env, infos)
         cur, run, raw = current(records, app), site.running(), site.recorded()
-        port = a.port or (raw or {}).get("port") or 8780
+        port = a.port or (raw or {}).get("port") or site.port() or 8780
         approved = {x: i["now"] for x, i in infos.items() if i["now"] and i["now"]["app"] == app}
         if a.cmd != "deploy" and (not cur or cur["release"] != release) and not (a.cmd == "stop" and run and run["release"] == release):
             raise Refused(f"{core.short(release)} 不是当前版本，当前是 {core.short(cur['release']) if cur else '（没有部署记录）'}")
@@ -389,9 +426,9 @@ def operate(a, repo, main):
             if not SUBPATH.fullmatch(g["sub"]):
                 raise Refused(f"应用目录 {g['sub']} 不能部署：须是 <目录>/<名>，里面有 <名>.py")
             g["dataDir"], reads = manifest(repo, g)
-            lost = unreadable(site, reads) if a.cmd == "rollback" else []
+            lost = unreadable(site, reads) if a.cmd in ("deploy", "rollback") else []
             if lost:
-                raise Refused(f"退回会丢数据（{core.short(g['release'])} 没声明能读 {'、'.join(lost)}），不退；只停用（stop）并叫人")
+                raise Refused(f"会丢数据（{core.short(g['release'])} 没声明能读 {'、'.join(lost)}），不换；只停用（stop）并叫人")
         try:
             if a.cmd != "stop":
                 why = site.switch(repo, g, port, a.timeout)
@@ -400,8 +437,9 @@ def operate(a, repo, main):
             elif raw:
                 print(f"登记的进程 {raw['pid']} 已不在，或已是别的进程，不动它")
                 os.remove(site.run_file)
-            if a.cmd == "stop" and listening(port):
-                why = f"端口 {port} 还有别的进程在用，不是我起的，不动它"
+            own = (raw or {}).get("port")  # 只看自己的端口，不看 --port
+            if a.cmd == "stop" and own and listening(own):
+                why = f"端口 {own} 还有别的进程在用，不是我起的，不动它"
         except (AisepError, OSError) as e:
             why = getattr(e, "message", str(e))
         print(f"[失败] {why}" if why else f"{core.short(g['release'])} 提交 {g['commit']}" +
@@ -498,6 +536,7 @@ def main(argv=None):
 
 if __name__ == "__main__":
     try:
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # 和 Ctrl-C 一样收拾：停试跑进程、起回旧版
         sys.exit(main())
     except AisepError as e:
         sys.exit(f"{e.code}：{e.message}")

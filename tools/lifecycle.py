@@ -90,7 +90,7 @@ def deploy_tag_problems(repo):
 
 def load(top):
     """top 里工作区模型的上下文（规则用本仓库的）；解析失败报错。"""
-    ctx = core.Ctx(core.discover(), [os.path.join(top, f) for f in gitio.model_files(top)],
+    ctx = core.Ctx(core.discover(), [os.path.join(top, f) for f in gitio.model_files(top)], root=top,
                    read=lambda f: gitio.read_file(top, os.path.relpath(f, top)))
     bad = [t for _, layer, t in ctx.problems if layer == "L0"]
     if bad:

@@ -1,5 +1,5 @@
 """部署与状态命令 tools/deploy.py（docs/lifecycle.md 第 8 节）的正反例：临时仓库、裸 origin、样例批准记录，真起 apps/quote。
-反例 14 条：名字以 _bad 结尾的 13 条，加主线里健康失败的 1.1。"""
+反例：名字以 _bad 结尾的，加主线里健康失败的 1.1。"""
 import http.server, importlib.util, json, os, re, signal, socket, subprocess, sys, threading
 from datetime import datetime, timedelta, timezone
 
@@ -29,7 +29,7 @@ class Shop:
     """main 上有 apps/quote 的仓库；release() 加一个版本并（缺省）由样例人员批准、打发布标签。"""
 
     def __init__(self, t):
-        self.t, self.commits, self.state, self.port, self.pids = t, [], str(t.tmp / "state"), free_port(), []
+        self.t, self.commits, self.evidences, self.state, self.port, self.pids = t, [], [], str(t.tmp / "state"), free_port(), []
         quote_copy(t.root / "apps" / "quote")
 
     def edit(self, old, new):
@@ -53,13 +53,17 @@ class Shop:
             text = re.sub(rf'(:tr{i} a [^\n]*testedCommit ")[0-9a-f]+', rf"\g<1>{c}", text)
         self.t.write("models/fx/m.ttl", text)
         r = self.t.commit_all(f"model {n}")
+        self.evidences.append(r)
         if approve:
             self.decide(n, r)
         self.t.push("main")
         return r
 
-    def decide(self, n, evidence, decision="Approved", gate="GateRelease", what=None, minute=0):
-        at = DAY0 + timedelta(hours=n, minutes=minute)
+    def evidence(self, n):
+        return self.evidences[n]
+
+    def decide(self, n, evidence, decision="Approved", gate="GateRelease", what=None, minute=0, now=False):
+        at = datetime.now(timezone.utc) + timedelta(seconds=1) if now else DAY0 + timedelta(hours=n, minutes=minute)
         self.t.approve(gate, [f"<{what or R[n]}>"], evidence, at=at.strftime("%Y-%m-%dT%H:%M:%SZ"), decision=decision)
         if decision == "Approved" and gate == "GateRelease":
             self.t.tag(f"release/{at:%Y%m%d}-{evidence[:7]}", evidence)
@@ -159,10 +163,76 @@ def test_unapproved_bad(shop):
 def test_rejected_after_approval_bad(shop):
     r = shop.release()
     shop.ok("deploy", 0)
-    shop.decide(0, r, decision="Rejected", minute=5)
+    shop.decide(0, r, decision="Rejected", now=True)
     assert "不是批准" in shop.no("deploy", 0)
     out = shop.ok("status", 0)
     assert "1 批了没：否" in out and "4 是否与批准一致：否：已不是已批" in out, "在线的版本后来被驳回，要说不一致"
+
+
+def test_tag_after_rejection_bad(shop):
+    """批准后被驳回、从没部署过：驳回之后打的成功标签（含换了名字的旧标签）不算上线。"""
+    r = shop.release()
+    shop.decide(0, r, decision="Rejected", minute=5)
+    d = f"{DAY0:%Y%m%d}"
+    shop.stamp("deploy result=ok", shop.commits[0], 0, f"deploy/{d}T100000Z-local")
+    shop.stamp("deploy result=ok", shop.commits[0], 0, f"deploy/{d}T090100Z-local")
+    out = shop.ok("status", 0)
+    assert "ignored-tags=1" in out and f"deploy/{d}T100000Z-local：当时最新" in out, out
+    shop.t.git("update-ref", f"refs/tags/deploy/{d}T090200Z-local", shop.t.git("rev-parse", f"refs/tags/deploy/{d}T090100Z-local").strip())
+    out = shop.ok("status", 0)
+    assert "ignored-tags=2" in out and "标签换过名" in out, out
+
+
+def test_broken_run_json_bad(shop):
+    """run.json 只剩一半：说清楚，不崩；写的时候先写完再换上。"""
+    shop.release()
+    shop.ok("deploy", 0)
+    run = shop.run_json()
+    with open(shop.site().run_file, "w") as f:
+        f.write('{"pid"')
+    for cmd in ("status", "stop"):
+        p = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "deploy.py"), "--repo", str(shop.t.root), "--state", shop.state, cmd, "--release", R[0]],
+                           capture_output=True, text=True)
+        assert p.returncode == 1 and "读不懂" in p.stderr and "Traceback" not in p.stderr, p.stderr
+    os.kill(run["pid"], signal.SIGKILL)
+    os.remove(shop.site().run_file)
+    assert not os.path.exists(shop.site().run_file + ".new")
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_old_version_back_after_failure_midway_bad(shop, monkeypatch, interrupt):
+    """旧版停了之后，起新版时抛异常或 Ctrl-C：旧版起回来，新进程不留。"""
+    shop.release()
+    shop.ok("deploy", 0)
+    shop.release(files=[("deploy.json", json.dumps({"dataDir": "quotes", "reads": []}))])
+    site, real = shop.site(), deploy.unhealthy
+    if interrupt:
+        calls = []
+
+        def unhealthy(port, commit, timeout, proc):
+            calls.append(port)
+            if port == shop.port and commit == shop.commits[1]:
+                raise KeyboardInterrupt
+            return real(port, commit, timeout, proc)
+        monkeypatch.setattr(deploy, "unhealthy", unhealthy)
+    else:
+        with open(os.path.join(site.dir, "data", "quotes"), "w") as f:  # 数据目录的名字被文件占着
+            f.write("1")
+    g = {"release": R[1], "commit": shop.commits[1], "sub": "apps/quote", "dataDir": "quotes", "r": shop.evidence(1)}
+    why = site.switch(str(shop.t.root), g, shop.port, 20)
+    shop.pids += [site.recorded()["pid"]]
+    assert "旧版已起回来" in why and shop.live() == shop.commits[0] and site.running()["commit"] == shop.commits[0], why
+
+
+def test_port_kept_after_stop(shop):
+    """停用后恢复不写 --port：还在原来的端口。"""
+    shop.release()
+    shop.ok("deploy", 0)
+    shop.ok("stop", 0)
+    p = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "deploy.py"), "--repo", str(shop.t.root), "--state", shop.state, "resume", "--release", R[0]],
+                       capture_output=True, text=True)
+    shop.pids += [shop.run_json()["pid"]]
+    assert p.returncode == 0 and shop.live() == shop.commits[0], p.stdout + p.stderr
 
 
 def test_code_differs_from_purl_bad(shop):
@@ -200,6 +270,8 @@ def test_rollback_would_lose_data_bad(shop):
     with open(os.path.join(shop.site().dir, "data", "quotes", "x"), "w") as f:
         f.write("1")
     assert "会丢数据" in shop.no("rollback", 1) and shop.live() == shop.commits[1]
+    shop.decide(1, shop.evidence(1), decision="Rejected", now=True)
+    assert "会丢数据" in shop.no("deploy", 0) and shop.live() == shop.commits[1], "1.1 被驳回后，也不能用 deploy 1.0 绕过数据核对"
 
 
 def test_links_changed_after_approval_bad(shop):
