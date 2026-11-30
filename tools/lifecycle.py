@@ -4,7 +4,7 @@
   lifecycle.py release-check --release IRI [--at 提交]
                                             在 --at（缺省 HEAD）的干净检出上查发布缺口，并检出版本里的提交真跑应用测试
   lifecycle.py old-tags                     每个 release/* 标签：用当时的规则必须过，用今天的规则只报告
-  lifecycle.py selftest                     A1–A7 与 apps/quote 的正反例（pytest 一个文件）
+  lifecycle.py selftest                     A1–A7、apps/quote、部署与状态（tools/deploy.py）的正反例（pytest 两个文件）
 
 --repo DIR 换一个仓库（缺省本仓库）。有缺口退出码 1。
 """
@@ -29,7 +29,8 @@ STEPS = range(1, 12)
 # 版本能真跑测试的写法：pkg:github/<所有者>/<仓库>@<40 位提交>#<应用目录>
 PURL = re.compile(r"pkg:github/[^@#?]+@([0-9a-f]{40})#([^?#]+)")
 DEPLOY_TAG = re.compile(r"deploy/([0-9]{8}T[0-9]{6}Z)-[a-z][a-z0-9-]*")
-DEPLOY_LINE = re.compile(r"action=(?:deploy|rollback|disable) result=(?:ok|fail) release=[^ ]+ commit=([0-9a-f]{40})")
+DEPLOY_LINE = re.compile(r"action=(?P<action>deploy|rollback|disable|resume) result=(?P<result>ok|fail) release=(?P<release>[^ ]+) "
+                         r"commit=(?P<commit>[0-9a-f]{40})")
 
 
 def skeleton_problems(text):
@@ -82,8 +83,8 @@ def deploy_tag_problems(repo):
             out.append(f"{name}：不是带说明的标签")
         elif not line:
             out.append(f"{name}：说明须是一行 action=… result=… release=… commit=…")
-        elif line.group(1) != commit:
-            out.append(f"{name}：说明里的提交 {line.group(1)[:7]} 不是标签指的 {commit[:7]}")
+        elif line["commit"] != commit:
+            out.append(f"{name}：说明里的提交 {line["commit"][:7]} 不是标签指的 {commit[:7]}")
     return out
 
 
@@ -174,7 +175,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.cmd == "selftest":
         return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                               os.path.join(ROOT, "aisep-mcp", "tests", "test_lifecycle.py")], cwd=ROOT).returncode
+                               *(os.path.join(ROOT, "aisep-mcp", "tests", f) for f in ("test_lifecycle.py", "test_deploy.py"))], cwd=ROOT).returncode
     repo = gitio.locate_repo(a.repo)
     if a.cmd == "old-tags":
         rows = old_tags(repo)
