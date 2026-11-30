@@ -1,7 +1,7 @@
 """全生命周期骨架 A1–A7 与报价小应用 F4 的正反例（docs/lifecycle.md；一条命令：tools/lifecycle.py selftest）。
-反例共 15 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
+反例共 18 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
 模型夹具写在这里，不动 models/；仓库夹具都在 tmp_path 里。"""
-import importlib.util, os, re, shutil, subprocess, sys
+import copy, importlib.util, math, os, re, shutil, subprocess, sys, tomllib
 from datetime import datetime, timezone
 
 import pytest
@@ -196,6 +196,18 @@ def quote_copy(path, threshold="100000"):
     (path / "quote.py").write_text(src.replace('Decimal("100000")', f'Decimal("{threshold}")'), encoding="utf-8")
 
 
+def approve_requirements(repo, evidence, what=(BASE + "req0", BASE + "ac0"), gate="GateRequirements", decision="Approved", hour=10):
+    """样例人员的一条批准记录，另成一个提交。"""
+    (repo / "models" / "fx" / f"rec{hour}.ttl").write_text("".join(f"@prefix {k}: <{core.NS[k]}> .\n" for k in ("skos", "xsd", "prov", "arch", "aisep")) +
+        f"""@prefix : <{BASE}> .
+:lead a arch:Stakeholder ; arch:inModel <{BASE}> ; skos:prefLabel "样例人员"@zh .
+:rec{hour} a aisep:ApprovalRecord ; arch:inModel <{BASE}> ; skos:prefLabel "样例批准"@zh ; aisep:gate aisep:{gate} ;
+    aisep:decision aisep:Decision{decision} ; aisep:approvedBy :lead ; aisep:approves {" , ".join(f"<{x}>" for x in what)} ;
+    aisep:evidence "{evidence}" ; prov:generatedAtTime "2026-11-30T{hour}:00:00Z"^^xsd:dateTime .
+""", encoding="utf-8")
+    return commit_all(repo, "approve")
+
+
 def release_check(tmp_path, threshold):
     """先提交代码，再提交手写「在那个提交上通过」的模型（同时把代码改好）；工作区随后弄脏。检查只看版本里的提交。"""
     repo = tmp_path / "r"
@@ -207,7 +219,7 @@ def release_check(tmp_path, threshold):
     (repo / "models" / "fx").mkdir(parents=True)
     (repo / "models" / "fx" / "m.ttl").write_text(
         fixture_model({"自建直连": (f"pkg:github/example/repo@{code}#apps/quote", DIRECT)}, commit=code), encoding="utf-8")
-    commit_all(repo, "model")
+    approve_requirements(repo, commit_all(repo, "model"))
     (repo / "apps" / "quote" / "quote.py").write_text("raise SystemExit(1)\n")
     (repo / "models" / "fx" / "m.ttl").write_text("", encoding="utf-8")
     return subprocess.run([sys.executable, os.path.join(ROOT, "tools", "lifecycle.py"), "--repo", str(repo), "release-check",
@@ -228,6 +240,143 @@ def test_a4_hand_written_pass_but_broken_bad(tmp_path):
     (d / "test_x.py").write_text("import unittest\n\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n    @unittest.expectedFailure\n"
                                  "    def test_bad(self):\n        self.fail()\n", encoding="utf-8")
     assert lifecycle.run_tests(os.path.realpath(tmp_path), "app"), "预期失败也要算缺口"
+
+
+def test_a4_requirements_approved(tmp_path, monkeypatch):
+    """需求关口逐个列了，或列了整个模型，都算批了。反例见下一条。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    for n, what in enumerate(([BASE + "req0", BASE + "ac0"], [BASE])):
+        repo, ev = model_repo(tmp_path / str(n))
+        approve_requirements(repo, ev, what)
+        assert lifecycle.release_problems(str(repo), BASE + "r0") == [], what
+
+
+def model_repo(path):
+    """(仓库, 模型那次提交)：一个版本，测试结果齐全，需求还没批。"""
+    init_repo(path)
+    (path / "x").write_text("x")
+    code = commit_all(path, "code")
+    (path / "models" / "fx").mkdir(parents=True)
+    (path / "models" / "fx" / "m.ttl").write_text(
+        fixture_model({"自建直连": (f"pkg:github/example/repo@{code}#apps/quote", DIRECT)}, commit=code), encoding="utf-8")
+    return path, commit_all(path, "model")
+
+
+def test_a4_requirements_not_approved_bad(tmp_path, monkeypatch):
+    """没批、只过架构关口、后来被驳回、批后又改、整模型批准之后新加的，都是缺口；按被查的提交看，不看工作区。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    repo, ev = model_repo(tmp_path / "r")
+    check = lambda at="HEAD": lifecycle.release_problems(str(repo), BASE + "r0", at)
+    both = [f"需求关口没批过现在这份内容：lifecycle-fixture:{x}0" for x in ("ac", "req")]
+    approve_requirements(repo, ev, [BASE + "req0", BASE + "ac0"], gate="GateArchitecture", hour=11)
+    assert check(ev) == both and check() == both
+    ok = approve_requirements(repo, ev, [BASE], hour=12)
+    m = repo / "models" / "fx" / "m.ttl"
+    text = m.read_text(encoding="utf-8")
+    m.write_text(text.replace('"自建直连 ac"', '"改过的 ac"'), encoding="utf-8")
+    assert check() == [], "没提交的改动不看"
+    commit_all(repo, "批后改验收标准")
+    assert check() == both[:1]
+    m.write_text(text + f""":acNew a aisep:AcceptanceCriterion ; arch:inModel <{BASE}> ; skos:prefLabel "新加"@zh ; aisep:priority aisep:Must .
+:agNew a am4:Aggregation ; arch:inModel <{BASE}> ; arch:source :req0 ; arch:target :acNew .
+:vNew a aisep:Verification ; arch:inModel <{BASE}> ; arch:source :tc0 ; arch:target :acNew .
+""", encoding="utf-8")
+    commit_all(repo, "整模型批准之后新加")
+    assert check() == ["需求关口没批过现在这份内容：lifecycle-fixture:acNew"] and check(ok) == []
+    m.write_text(text, encoding="utf-8")
+    approve_requirements(repo, ev, [BASE + "req0"], decision="Rejected", hour=13)
+    assert check() == both[1:]
+
+
+@pytest.fixture
+def ready(template, tmp_path, monkeypatch):
+    """main 上一个版本，需求已批，代码能过测试；origin 是裸仓库，gh 是假的。"""
+    t = Topo(template, tmp_path)
+    quote_copy(t.root / "apps" / "quote")
+    code = t.commit_all("code")
+    t.write("models/fx/m.ttl", fixture_model({"自建直连": (f"pkg:github/example/repo@{code}#apps/quote", DIRECT)}, commit=code))
+    t.approve("GateRequirements", [f"<{BASE}req0>", f"<{BASE}ac0>"], t.commit_all("model"))
+    t.push("main")
+    gh = tmp_path / "gh"
+    gh.write_text("#!/bin/sh\necho https://example.invalid/pr/1\n")
+    gh.chmod(0o755)
+    monkeypatch.setenv("AISEP_GH", str(gh))
+    return t
+
+
+def release_cmd(t, *args):
+    p = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "lifecycle.py"), "--repo", str(t.root), "release", "--release", BASE + "r0", *args],
+                       capture_output=True, text=True)
+    assert "Traceback" not in p.stderr, p.stderr
+    return p.returncode, p.stdout + p.stderr
+
+
+def approve_release(t, what):
+    """在 prepare 出来的 worktree 里由样例人员批准；返回发布分支名。"""
+    w = copy.copy(t)
+    w.root = t.tmp / "wt"
+    w.approve("GateRelease", [f"<{x}>" for x in what], at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    return w.git("rev-parse", "--abbrev-ref", "HEAD")
+
+
+def test_a4_release_step(ready):
+    """过了检查才准备分支；样例人员批的就是这个版本，才打标签。"""
+    rc, out = release_cmd(ready, "--worktree", str(ready.tmp / "wt"))
+    assert rc == 0, out
+    rc, out = release_cmd(ready, "--branch", approve_release(ready, [BASE + "r0"]))
+    assert rc == 0 and "release/" in ready.git("ls-remote", "--tags", "origin"), out
+
+
+def test_a4_release_step_bad(ready):
+    """批的不是这个版本：不打标签、不推送；主分支上测试没过：不准备发布分支。"""
+    t = ready
+    rc, out = release_cmd(t, "--worktree", str(t.tmp / "wt"))
+    assert rc == 0, out
+    before = t.git("ls-remote", "origin")
+    rc, out = release_cmd(t, "--branch", approve_release(t, [BASE]))
+    assert rc == 1 and "批的不是这一个版本" in out and t.git("ls-remote", "origin") == before, out
+    t.write("models/fx/m.ttl", t.read("models/fx/m.ttl").replace("VerdictPassed", "VerdictFailed"))
+    t.commit_all("测试没过")
+    t.push("main")
+    was = t.git("branch", "--list", "approval/*")
+    rc, out = release_cmd(t, "--worktree", str(t.tmp / "wt2"))
+    assert rc == 1 and "最近一次测试结果不是通过" in out and t.git("branch", "--list", "approval/*") == was and not (t.tmp / "wt2").exists(), out
+
+
+# ---------------------------------------------------------------- 密钥扫描规则（.gitleaks.toml）；样例拆开拼接，免得扫描器对这个文件误报
+
+FAKE = "Zx8" + "kQ2" + "mW7"
+SECRETS = ["密" + "码：" + FAKE, "数据库口" + "令是 " + FAKE, "postgres" + "://admin:" + FAKE + "@db.example.invalid/app",
+           "redis" + "://:p@" + FAKE + "@127.0.0.1:6379"]
+PLAIN = ["密码：由用户自己输入", "口令是 abababab", "postgres" + "://admin:${DB_PASSWORD}@db/app", "http" + "://127.0.0.1:8780/a@b",
+         "https" + "://example.invalid/x:y@z"]
+
+
+def secret_hits(text):
+    """.gitleaks.toml 自己的两条规则命中的规则名（正则、取值、占位、熵按 gitleaks 的算法）。"""
+    with open(os.path.join(ROOT, ".gitleaks.toml"), "rb") as f:
+        rules = tomllib.load(f)["rules"]
+    entropy = lambda s: -sum(s.count(c) / len(s) * math.log2(s.count(c) / len(s)) for c in set(s))
+    return [r["id"] for r in rules for m in re.finditer(r["regex"], text)
+            if any(k in text.lower() for k in r["keywords"]) and entropy(m[r["secretGroup"]]) > r.get("entropy", 0)
+            and not any(re.search(p, m[r["secretGroup"]]) for al in r.get("allowlists", ()) for p in al["regexes"])]
+
+
+def gitleaks_rc(tmp_path, text):
+    (tmp_path / "s.txt").write_text(text + "\n", encoding="utf-8")
+    return subprocess.run(["gitleaks", "dir", "--no-banner", "--redact=100", "--config", os.path.join(ROOT, ".gitleaks.toml"), str(tmp_path / "s.txt")],
+                          capture_output=True).returncode
+
+
+def test_secret_rules_plain_text(tmp_path):
+    for text in PLAIN:
+        assert secret_hits(text) == [] and not (shutil.which("gitleaks") and gitleaks_rc(tmp_path, text)), text
+
+
+def test_secret_rules_bad(tmp_path):
+    """中文口令、连接串里的口令：两条规则各自抓得到（CI 没装 gitleaks，按规则的正则查；本机装了就再真跑一遍）。"""
+    for text in SECRETS:
+        assert len(secret_hits(text)) == 1 and (not shutil.which("gitleaks") or gitleaks_rc(tmp_path, text) == 1), text
 
 
 # ---------------------------------------------------------------- A5 骨架不断档

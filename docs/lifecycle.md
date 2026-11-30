@@ -80,8 +80,10 @@ release-check 的 SUMMARY 行：
 
 | 命令 | 做什么 |
 |---|---|
-| `$PY tools/lifecycle.py check [--release IRI]` | 核对第 1 节的表、部署标签格式；列出各发布单元查到的需求和能力 |
-| `$PY tools/lifecycle.py release-check --release IRI` | 发布前跑：在提交的干净检出上查发布缺口，并检出版本里的提交真跑应用测试；有缺口退出码 1，就不去申请发布 |
+| `$PY tools/lifecycle.py check [--release IRI] [--at 提交]` | 核对第 1 节的表、部署标签格式；列出各发布单元查到的需求和能力，`--at` 时按那个提交的模型（看旧版本的主链用它的发布标签） |
+| `$PY tools/lifecycle.py release-check --release IRI` | 发布前跑：在提交的干净检出上查发布缺口、主链上的需求和验收标准批了没，并检出版本里的提交真跑应用测试；有缺口退出码 1，就不去申请发布 |
+| `$PY tools/lifecycle.py release --release IRI [--worktree DIR]` | 发布准备只用这一条：在远端主分支头上先 `release-check`，没过就退出、不拉分支；过了才调用 `aisep.release prepare` |
+| `$PY tools/lifecycle.py release --release IRI --branch approval/release-…` | 人点完之后用：在被批的提交上再 `release-check`，并核对批的恰好是这一个版本，没过就不打标签、不推送；过了才调用 `aisep.release publish`。驳回的照样推送、不打标签 |
 | `$PY tools/lifecycle.py old-tags` | 旧发布标签用当时的规则必须过；用今天的规则只报告，变红的话，在改规则的那个 PR 里写搬迁步骤 |
 | `$PY tools/lifecycle.py selftest` | 本表各条的正反例 |
 | `$PY tools/deploy.py deploy --release IRI [--port N] [--push]` | 只部署到本机 127.0.0.1：从发布标签的提交取干净检出，新版先在临时端口健康，才停旧版、在正式端口起新版；不健康旧版照旧在线 |
@@ -89,7 +91,28 @@ release-check 的 SUMMARY 行：
 | `$PY tools/deploy.py stop --release <当前版本>`、`resume --release <当前版本>` | 停用；把停用的（或进程没了的）当前版本起回来，起之前再核一次批准。切换到一半命令被强杀（SIGKILL）时：先 `stop` 在跑的那个，再 `resume` 当前版本 |
 | `$PY tools/deploy.py status [--release IRI]` | 四问加「批准后连线变了什么」，只读、只列不拦 |
 
+**批了没的口径**（`release-check`）：被查提交的模型里，需求关口（`GateRequirements`）列了这个需求或验收标准（或列了它所在的整个模型）的最新一条记录是批准，且它在被批的提交里就是现在这份内容。只过别的关口、后来被驳回、批后又改、整模型批准之后新加的，都算缺口。
+
 `release-check` 会执行被查提交里的测试代码，只对自己仓库的提交跑。`deploy.py` 读批准、标签、模型都以主分支为准（有 `origin/main` 就用它），先 `git fetch --tags`。
+
+**1.0 走三个 PR，各点一次**：PR1 只放目标、成果、需求、验收标准、负责人和模型根登记，点需求关口；PR1 合并后从新的主分支开 PR2，放应用、能力、子域、工作包、代码位置、测试用例、测试结果、发布单元，点架构关口（能力、子域、工作包归架构关口，放进 PR1 会漏批）；PR3 是上面 `release` 拉的发布专用 PR，点发布关口。需求和架构放同一个 PR 也能合并，但有两个批准提交，要重评一次。
+
+**推送前扫密钥**（先装 gitleaks；规则在仓库根 `.gitleaks.toml`，自带规则加中文口令、连接串口令两条）：
+
+```
+gitleaks git --no-banner --redact=100 --log-opts="origin/main..HEAD" .
+```
+
+退出码 1 就是扫到了，不推送，先去掉再作废那个口令。它只扫文件内容，提交信息和标签说明要自己看。
+
+**谁做的**：`deploy.py` 的部署标签缺省打标人是 `aisep-deploy`，看不出是谁；跑之前设环境变量 `GIT_COMMITTER_NAME`（写角色或会话名，不写真名）。AI 的提交在说明末尾加两行尾注，和人的提交分得开：
+
+```
+AISEP-Session: <会话标识，1–200 个可见 ASCII 字符>
+Co-Authored-By: <模型名> <noreply@anthropic.com>
+```
+
+**不同机器不要都 `--push`**：环境名都是 `local`，两台都推会互相改写「部署在哪一版」。只让一台带 `--push`，别的不带；同一台机器重新克隆，用缺省的状态目录。
 
 **部署的口径**（`tools/deploy.py`）
 
@@ -105,7 +128,7 @@ release-check 的 SUMMARY 行：
 | 问 | 数据源 | 怎么算是 |
 |---|---|---|
 | 批了没 | 发布关口记录 | 上面的「已批」 |
-| 测试过没 | `docs/queries/release-gaps.rq`，按主分支的模型 | 没有发布缺口；只读记录，真跑用 `release-check` |
+| 测试过没 | `docs/queries/release-gaps.rq`，已批的版本按被批的提交的模型（批后补的测试结果从主分支取），没批的按主分支的模型 | 没有发布缺口；只读记录，真跑用 `release-check`。已批的版本同时列出那个提交里的主链 |
 | 部署在哪一版 | `deploy/*` 标签 | 只认作数的标签：格式对，打标签时那个版本的那个提交已被发布关口批过（成功的部署、退回、恢复还要当时最新的记录仍是批准），时间不在将来，标签没换过名；不作数的另列，不影响结果 |
 | 是否与批准一致 | 上面三样加现场 | 现在仍为已批，记录的提交与现场 `/version` 的提交都等于被批的，`/health` 是 `ok`；本机没有它的进程就说核不到 |
 
@@ -120,3 +143,4 @@ release-check 的 SUMMARY 行：
 | `docs/methodology.md` §10.7「DevOps 延伸……未定」 | 第 3、5 节：部署发布用发布单元和标签接进追溯链 |
 | `docs/methodology.md` §10.1 的推荐元素与关系，用在要发布的应用上时 | 第 2 节：起点改成发布单元；已有三条链路的模型不动 |
 | `docs/adm/governance/template.md` 第 3 节「发布上线」一行 | 第 4 节发布缺口：多要求结果对上版本的提交；追得到的需求下非 Must 的验收标准也算缺口 |
+| `docs/mcp-interface.md` 发布关口第 5 条里会话怎么调 prepare、publish | 第 8 节：改经 `lifecycle.py release`，先检查再调；`aisep/release.py` 不动 |

@@ -354,6 +354,56 @@ def test_links_changed_after_approval_bad(shop):
     shop.ok("deploy", 0)
 
 
+def test_status_new_requirement_later_bad(shop):
+    """批准后应用接上新需求（新版要做的）：1.0 仍按被批的提交查，不误报缺口；批后补记的失败结果照样算。"""
+    shop.release()
+    text = shop.t.read("models/fx/m.ttl")
+    shop.t.write("models/fx/m.ttl", text + f""":reqNew a am4:Requirement ; arch:inModel <{BASE}> ; skos:prefLabel "新需求"@zh .
+:relNew a am4:Realization ; arch:inModel <{BASE}> ; arch:source :bc0 ; arch:target :reqNew .
+""")
+    shop.t.commit_all("1.1 的需求")
+    shop.t.push("main")
+    out = shop.ok("status", 0)
+    assert "2 测试过没：是" in out and re.search("主链（被批的提交.*req0 ", out) and not re.search("主链.*reqNew", out), out
+    shop.t.write("models/fx/m.ttl", shop.t.read("models/fx/m.ttl") + f""":trLater a aisep:TestResult ; arch:inModel <{BASE}> ; skos:prefLabel "重跑"@zh ;
+    aisep:resultOf :tc0 ; aisep:verdict aisep:VerdictFailed ; aisep:testedCommit "{shop.commits[0]}" ; prov:generatedAtTime "2026-11-30T11:00:00Z"^^xsd:dateTime .
+""")
+    shop.t.commit_all("1.0 重跑没过")
+    shop.t.push("main")
+    assert "2 测试过没：否：1 个发布缺口" in shop.ok("status", 0)
+
+
+def test_status_edited_in_place_bad(shop):
+    """批准后原地改需求与验收：1.0 的主链仍是被批时的写法，测试过没也按那时的算。"""
+    shop.release()
+    text = shop.t.read("models/fx/m.ttl")
+    edited = text.replace('"v0 req"', '"改成八万"').replace("aisep:Must", "aisep:Should")
+    assert edited.count("改成八万") == 1
+    shop.t.write("models/fx/m.ttl", edited)
+    shop.t.commit_all("原地改")
+    shop.t.push("main")
+    out = shop.ok("status", 0)
+    assert "2 测试过没：是" in out and re.search("主链.*req0 v0 req →", out) and "改成八万" not in out, out
+
+
+def test_short_name_under_registered_root(shop):
+    """登记了自定义根的模型用短名也认；没登记的名字照样拒绝（反例）；主分支模型坏了，写全称仍能停用。"""
+    base = "https://example.org/fx/lifecycle-fixture/"
+    shop.release(approve=False)
+    shop.t.write("models/fx/m.ttl", shop.t.read("models/fx/m.ttl").replace(BASE, base))
+    shop.t.write("models/roots.json", json.dumps({"models": {"lifecycle-fixture": {"root": "https://example.org/fx/", "purpose": "夹具"}}}))
+    shop.decide(0, shop.t.commit_all("自定义根"), what=base + "r0")
+    shop.ok("deploy", None, "--release", "lifecycle-fixture:r0")
+    assert shop.live() == shop.commits[0]
+    assert "未批" in shop.no("deploy", None, "--release", "other:r0")
+    shop.ok("stop", None, "--release", "lifecycle-fixture:r0")
+    shop.ok("resume", None, "--release", "lifecycle-fixture:r0")
+    shop.t.write("models/fx/broken.ttl", "@prefix : <")
+    shop.t.commit_all("坏文件")
+    shop.t.push("main")
+    shop.ok("stop", None, "--release", base + "r0")
+
+
 def test_same_name_push_bad(shop, tmp_path):
     """别处已推过同名部署标签：再推被拒，远端那条不变。"""
     shop.release()

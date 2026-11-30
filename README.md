@@ -10,7 +10,11 @@ AI 驱动的软件工程平台：统一模型仓库（ArchiMate 4.0 枢纽 + BPM
 | `models/` | 模型（一个目录一个模型），`procurement/` 为示例 |
 | `tools/aisep.py` | CLI：`gate` / `check` / `validate` / `findings` / `query` / `impact` / `diagram` / `adm` / `build` / `test` |
 
-环境、常用命令与代理规则见 `AGENTS.md`。
+环境、常用命令与代理规则见 `AGENTS.md`。推送前扫一遍密钥（仓库是公开的，规则在 `.gitleaks.toml`）：
+
+```bash
+gitleaks git --no-banner --redact=100 --log-opts="origin/main..HEAD" .
+```
 
 ## MCP 上手路径（编码代理）
 
