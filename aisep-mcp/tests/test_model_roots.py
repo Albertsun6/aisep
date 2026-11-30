@@ -200,9 +200,13 @@ def _move(t):
     t.write("models/ent/am4.ttl", ent("https://example.org/moved/ent/"))
 
 
-def _move_dir(t):  # the files leave models/ent/, the IRIs stay ent's
-    _move(t)
+def _move_dir(t):  # on main the files of model ent are in models/ent2/: "in use" is also what arch:inModel names
+    t.checkout("main")
     t.git("mv", "models/ent", "models/ent2")
+    t.commit_all("another directory")
+    t.git("checkout", "-q", "-B", "feat/x")
+    _move(t)
+    t.git("rm", "-qf", "models/ent2/am4.ttl")
 
 
 def _register_a_default_model(t):

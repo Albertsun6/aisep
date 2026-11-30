@@ -151,11 +151,18 @@ def test_T7_census_every_L1_L2_violation_site_has_a_focus(tmp_path):
     cycle = tmp_path / "cycle.ttl"
     cycle.write_text("@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n@prefix : <https://aisep.example/model/t/> .\n"
                      ":A rdfs:subClassOf :B .\n:B rdfs:subClassOf :A .\n")
+    moved = tmp_path / "models" / "ent" / "x.ttl"  # ADR-036: only files under models/, against models/roots.json
+    moved.parent.mkdir(parents=True)
+    moved.write_text("@prefix am4: <https://meta.linked.archi/archimate4/onto#> .\n<https://example.org/other/x> a am4:Goal .\n"
+                     "<https://example.org/models/ent/x> a am4:Goal .\n")
+    (tmp_path / "models" / "roots.json").write_text(
+        '{"models": {"ent": {"root": "https://example.org/models/", "purpose": "test"}}}')
+    os.symlink(os.path.join(ROOT, "vendor"), tmp_path / "vendor")
     core.Ctx.add = add
     try:
         mods = core.discover()
-        for fx in sorted(glob.glob(os.path.join(ROOT, "modules", "*", "tests", "invalid", "*.ttl"))) + [str(cycle)]:
-            ctx = core.Ctx(mods, [fx])
+        for fx in sorted(glob.glob(os.path.join(ROOT, "modules", "*", "tests", "invalid", "*.ttl"))) + [str(cycle), str(moved)]:
+            ctx = core.Ctx(mods, [fx], root=str(tmp_path) if fx == str(moved) else None)
             if any(p[1] == "L0" for p in ctx.problems):
                 continue
             core.run_check(ctx)
