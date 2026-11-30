@@ -48,7 +48,7 @@ sh tools/aisep-mcp
 - `model_*` 写工具只改工作区、不提交（`view_set_layout` 例外：自己提交，提交里只有一个布局文件）。写完跑 `gate`，再按明确路径暂存、提交。
 - 工作台用的 HTTP 方式：`python -m aisep.server --transport http --profile workbench --allow-root <目录> --allow-origin <工作台页面来源>`，只绑本机回环地址，带 `Origin` 且不在白名单的请求返回 403，不带 `Origin` 的本机请求放行。
 
-**5. 新建模型**：写工具建不了模型本身。新模型目录 `models/<slug>/` 要先手写一个 `arch:Model` 声明（IRI 为 `https://aisep.example/model/<slug>/`，带中文 `skos:prefLabel`），之后才能经 MCP 往里写元素。目录不存在时写工具报 `MODEL_NOT_FOUND`；目录在但没有声明时写入能成功，`gate` 报 L3 违规。
+**5. 新建模型**：写工具建不了模型本身。新模型目录 `models/<slug>/` 要先手写一个 `arch:Model` 声明（IRI 为 `https://aisep.example/model/<slug>/`，用登记过的根时见元模型规范 §3，带中文 `skos:prefLabel`），之后才能经 MCP 往里写元素。目录不存在时写工具报 `MODEL_NOT_FOUND`；目录在但没有声明时写入能成功，`gate` 报 L3 违规。
 
 **6. `model` 参数只传裸 slug**，例如 `"model": "procurement"`，不带斜杠或路径（也可以传完整的模型 IRI）。
 

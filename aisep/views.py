@@ -39,7 +39,7 @@ def _counts_c4(sel):
 # ---------------------------------------------------------------- model_list_views
 
 def _model_views(ctx, model):
-    slug = core.model_slug(model)
+    slug = core.model_slug(model, ctx.roots)
     views = []
     for (v,) in sorted(ctx.rows(f"SELECT DISTINCT ?v WHERE {{ ?v arch:inModel <{model}> ; a ?t }}")):
         if not ctx.is_a(v, core.ARCH + "Diagram"):
@@ -137,10 +137,10 @@ def model_list_views(cfg, model=None, repo=None, ref=None):
     with tools.loaded(cfg, repo, ref, model) as (ctx, source):
         _parse_ok(ctx)
         if model is not None:
-            models = [f"{core.MODEL_BASE}{core.model_slug(model)}/"]
+            models = [ctx.roots.model_iri(core.model_slug(model, ctx.roots))]
         else:
             models = sorted({m for (m,) in ctx.rows("SELECT DISTINCT ?m WHERE { ?x arch:inModel ?m }")
-                             if m.startswith(core.MODEL_BASE) and core.MODEL_SLUG_RE.fullmatch(m[len(core.MODEL_BASE):-1] or "-")
+                             if core.MODEL_SLUG_RE.fullmatch((ctx.roots.tail(m) or "-")[:-1] or "-")
                              and m.endswith("/")})
         return {"models": [_model_views(ctx, m) for m in models], "source": source}
 
@@ -254,10 +254,10 @@ def _drawn(out, meta, lay):
     return out
 
 
-def _layout_of(source, view):
+def _layout_of(ctx, source, view):
     """(info, nodes, warnings) of a declared view's layout file, or None when its IRI has no layout path (Q5)."""
     try:
-        return layout.load(gitio.layout_files(source["repo"], source["commit"]), view)
+        return layout.load(gitio.layout_files(source["repo"], source["commit"]), view, ctx.roots)
     except ValueError:
         return None
 
@@ -289,7 +289,7 @@ def model_render_view(cfg, view=None, viewpoint=None, model=None, c4viewpoint=No
         try:  # selection only; rendering (and its failures) is outside, in _render
             if c4viewpoint is not None:
                 if c4viewpoint == "C4Deployment":
-                    m = f"{core.MODEL_BASE}{core.model_slug(model)}/" if model is not None else None
+                    m = ctx.roots.model_iri(core.model_slug(model, ctx.roots)) if model is not None else None
                     c4sel = diagram_c4.select(ctx, c4viewpoint, of, model=m)
                 else:
                     scope = _iri(ctx, "of", of)
@@ -303,17 +303,17 @@ def model_render_view(cfg, view=None, viewpoint=None, model=None, c4viewpoint=No
                 vps = sorted(x for (x,) in ctx.rows(f"SELECT ?x WHERE {{ <{v}> arch:viewConformsToViewpoint ?x }}"))
                 if vps and vps[0].startswith(diagram_c4.C4VP):
                     c4sel = diagram_c4.select(ctx, vps[0], None, view=v)
-                    lay = _layout_of(source, v)
+                    lay = _layout_of(ctx, source, v)
                 elif vps and vps[0].startswith(diagram_uml.UMLVP):
                     uml = diagram_uml.select(ctx, m, view=v, diagram=_uml_kind(v, vps[0]))
                 else:
                     title, sub, elements, rels, warnings = diagram.select(ctx, m, view=v)
-                    lay = _layout_of(source, v)
+                    lay = _layout_of(ctx, source, v)
             elif umldiagram is not None:
-                uml = diagram_uml.select(ctx, f"{core.MODEL_BASE}{core.model_slug(model)}/", diagram=umldiagram)
+                uml = diagram_uml.select(ctx, ctx.roots.model_iri(core.model_slug(model, ctx.roots)), diagram=umldiagram)
             elif dddviewpoint is not None:
                 if dddviewpoint == "ContextMap":
-                    ddd = diagram_ddd.select(ctx, dddviewpoint, None, model=f"{core.MODEL_BASE}{core.model_slug(model)}/")
+                    ddd = diagram_ddd.select(ctx, dddviewpoint, None, model=ctx.roots.model_iri(core.model_slug(model, ctx.roots)))
                 else:
                     scope = _iri(ctx, "of", of)
                     _model_of(ctx, "of", scope)
@@ -326,7 +326,7 @@ def model_render_view(cfg, view=None, viewpoint=None, model=None, c4viewpoint=No
                 known = _am4_viewpoints(ctx)
                 if viewpoint not in known:
                     raise _bad("viewpoint", f"没有 ArchiMate 视点 {viewpoint!r}", candidates=known)
-                m = f"{core.MODEL_BASE}{core.model_slug(model)}/"
+                m = ctx.roots.model_iri(core.model_slug(model, ctx.roots))
                 title, sub, elements, rels, warnings = diagram.select(ctx, m, viewpoint=viewpoint)
         except diagram.TextNotXml as e:  # BPMN checks its text while selecting (the SVG renderers do it in _render)
             raise _text_not_xml(field, e) from None

@@ -16,7 +16,7 @@ Pure Python: nothing here runs ELK or node.
 """
 import hashlib, json, math, re
 
-from aisep import core
+from aisep import core, roots
 
 FORMAT = "aisep-layout/1"
 SUFFIX = ".layout.json"
@@ -49,24 +49,25 @@ class LayoutError(ValueError):
 
 # ---------------------------------------------------------------- paths
 
-def path_for_view(view):
-    """`{MODEL_BASE}<slug>/view-<stem>` -> `models/<slug>/views/<stem>.layout.json`. ValueError when the view IRI is
+def path_for_view(view, known=roots.Roots()):
+    """`{model root}<slug>/view-<stem>` -> `models/<slug>/views/<stem>.layout.json`. ValueError when the view IRI is
     not of that shape (another base, a slug outside the model-name rule, a local name not `view-<lowercase stem>`)."""
-    if not isinstance(view, str) or not view.startswith(core.MODEL_BASE):
+    tail = known.tail(view)
+    if tail is None:
         raise ValueError("view IRI is not under the model base")
-    slug, sep, name = view[len(core.MODEL_BASE):].partition("/")
+    slug, sep, name = tail.partition("/")
     if not sep or not core.MODEL_SLUG_RE.fullmatch(slug) or not name.startswith("view-") \
             or not STEM_RE.fullmatch(name[len("view-"):]):
         raise ValueError("view IRI is not {model base}<slug>/view-<stem> with a lowercase [a-z][a-z0-9-]* stem")
     return f"models/{slug}/views/{name[len('view-'):]}{SUFFIX}"
 
 
-def view_for_path(rel):
+def view_for_path(rel, known=roots.Roots()):
     """Inverse of path_for_view; ValueError for any other path."""
     m = PATH_RE.match(rel)
     if not m or not core.MODEL_SLUG_RE.fullmatch(m.group(1)) or not STEM_RE.fullmatch(m.group(2)):
         raise ValueError("not models/<slug>/views/<lowercase stem>.layout.json")
-    return f"{core.MODEL_BASE}{m.group(1)}/view-{m.group(2)}"
+    return f"{known.model_iri(m.group(1))}view-{m.group(2)}"
 
 
 # ---------------------------------------------------------------- reading, checking, writing the format
@@ -175,7 +176,7 @@ def scene(ctx, view):
     edges: [(key, source id, target id)], natural: {id: (w, h)}, container_min: {id: (w, h)}}.
     Raises ValueError when the view is not a drawable ArchiMate / C4 declared view."""
     from aisep import diagram, diagram_c4  # renderers import this module's siblings; keep the import local
-    model = view[:len(core.MODEL_BASE)] + view[len(core.MODEL_BASE):].split("/", 1)[0] + "/"
+    model = ctx.roots.model_iri(ctx.roots.tail(view).split("/", 1)[0])
     vps = sorted(v for (v,) in ctx.rows(f"SELECT ?v WHERE {{ <{view}> arch:viewConformsToViewpoint ?v }}"))
     if vps and vps[0].startswith(diagram_c4.C4VP):
         _, _, boxes, edges, _, _ = diagram_c4.select(ctx, vps[0], None, view=view)
@@ -420,7 +421,7 @@ def check(ctx, files, model_ok=True):
     for e in files:
         path, mode, data = e["path"], e["mode"], e["data"]
         try:
-            expect = view_for_path(path)
+            expect = view_for_path(path, ctx.roots)
         except ValueError:
             add("Violation", "layout-view", path, "a layout file must be models/<slug>/views/<stem>.layout.json with a "
                                                   "lowercase [a-z][a-z0-9-]* stem, for the view {model}view-<stem>")
@@ -445,7 +446,7 @@ def check(ctx, files, model_ok=True):
 
 def _check_view(ctx, add, path, obj):
     view = obj["view"]
-    model = view[:len(core.MODEL_BASE)] + view[len(core.MODEL_BASE):].split("/", 1)[0] + "/"
+    model = ctx.roots.model_iri(ctx.roots.tail(view).split("/", 1)[0])
     is_view = bool(ctx.rows(f"SELECT ?t WHERE {{ <{view}> arch:inModel <{model}> }} LIMIT 1")) and ctx.is_a(view, core.ARCH + "Diagram")
     if not is_view:
         add("Warning", "layout-orphan-file", path, f"<{view}> is not an arch:Diagram of {model}; the file is unused")
@@ -601,13 +602,13 @@ def compose(notation, auto, stored, edges=(), parent=None, containers=(), contai
     return {"boxes": boxes, "containers": derived, "shift": (sx, sy), "order": order, "warnings": warnings}
 
 
-def load(entries, view):
+def load(entries, view, known=roots.Roots()):
     """What the renderers use for a declared view (§3.2): (info, nodes, warnings). entries: gitio.layout_files of the
     workspace or the commit. info = {path, etag, source}: etag is the sha256 of the file's bytes ("absent": no file;
     "unsafe": not a regular 100644 file, never read), source "file" | "auto" | "invalid". nodes: the stored boxes, or
     None (no file, or an invalid one, which is ignored with a warning; the gate reports it as a Violation). Raises
     ValueError when the view's IRI has no layout path (a local name not `view-<lowercase stem>`, Q5)."""
-    rel = path_for_view(view)
+    rel = path_for_view(view, known)
     e = next((e for e in entries if e["path"] == rel), None)
     if e is None:
         return {"path": rel, "etag": "absent", "source": "auto"}, None, []

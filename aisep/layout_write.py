@@ -9,7 +9,7 @@ The commit, take-back and rollback follow aisep.approval's principles (never `gi
 look at refs/heads/<branch>, not at HEAD), written for a file that may be added, changed or deleted."""
 import contextlib, hashlib, os, re, subprocess
 
-from aisep import approval, calllog, core, gitio, layout as L, tools, writer
+from aisep import approval, calllog, core, gitio, layout as L, roots, tools, writer
 from aisep.errors import AisepError
 
 IF_MATCH = re.compile(r"(?:[0-9a-f]{64}|absent)\Z")
@@ -176,7 +176,7 @@ def _content(ctx, view, rel, layout):
     if not ctx.types(view):
         raise AisepError("ELEMENT_NOT_FOUND", f"分支上没有视图 {core.short(view)}", details={"rejectedFields": ["view"]})
     if not ctx.is_a(view, core.ARCH + "Diagram") or \
-            not ctx.rows(f"SELECT ?t WHERE {{ <{view}> arch:inModel <{core.MODEL_BASE}{slug}/> ; a ?t }} LIMIT 1"):
+            not ctx.rows(f"SELECT ?t WHERE {{ <{view}> arch:inModel <{ctx.roots.model_iri(slug)}> ; a ?t }} LIMIT 1"):
         raise _bad("view", f"{core.short(view)} 不是模型 {slug} 的 arch:Diagram", "view-notation-unsupported")
     files = sorted({ctx.rel(f) for f, qs in ctx.src_quads.items() for q in qs
                     if q.subject.value == view and q.predicate.value == core.NS["rdf"] + "type"})
@@ -401,7 +401,8 @@ def view_set_layout(cfg, view, branch, layout, ifMatch, repo=None):
     main_full, main_commit = gitio.resolve_main(root, cfg.main_branch)
     _branch(root, branch, main_full)
     try:
-        rel = L.path_for_view(view)
+        rel = L.path_for_view(view, roots.at(root, gitio.resolve_commit(root, f"refs/heads/{branch}"))
+                              if core.foreign_model(view) else roots.Roots())
     except ValueError:
         raise _bad("view", f"{view!r} 不是 {core.MODEL_BASE}<模型>/view-<小写主干>，不支持布局", "view-name-unsupported") from None
     _layout_arg(layout, view)

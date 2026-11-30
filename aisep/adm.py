@@ -80,7 +80,6 @@ def _provenance(root):
 def run(phase, slug, files, read=None, root=ROOT, check_files=None):
     """查一个阶段：返回 {sections: [(section, inventory_rows, gaps)], l4: [...], problems: [...], only: [...]}。
     check_files 给出时只跑这些检查项（only 列出其文件名），它们的 adm-phase 都必须是 phase。"""
-    model = f"https://aisep.example/model/{slug}/"
     checks = load_checks(root, check_files)
     if check_files:
         wrong = [c["file"] for c in checks if c["phase"] != phase]
@@ -89,6 +88,7 @@ def run(phase, slug, files, read=None, root=ROOT, check_files=None):
     else:
         checks = [c for c in checks if c["phase"] == phase]
     ctx = Ctx(discover(), files, read=read)
+    model = ctx.roots.model_iri(slug)
     l0 = [p for p in ctx.problems if p[1] == "L0"]
     if l0:
         return {"problems": l0}

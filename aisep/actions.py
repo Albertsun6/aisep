@@ -16,7 +16,7 @@ import pyoxigraph as ox
 from rdflib import Graph
 from rdflib.compare import to_canonical_graph
 
-from aisep import calllog, core, gitio, querybox, tools, write_tools, writer
+from aisep import calllog, core, gitio, querybox, roots, tools, write_tools, writer
 from aisep.errors import AisepError
 
 CATALOG = "modules/ext-actions/catalog.ttl"  # relative to the served worktree, next to the modules it loads
@@ -58,8 +58,8 @@ ID_RE = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")  # \Z, not $: $ also matches befor
 ACTION_IRI_RE = re.compile(re.escape(AI) + r"Action[A-Z][A-Za-z0-9]*\Z")
 SEMVER_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+\Z")
 VAR_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-# an IRI parameter is a full IRI of a model member: https://aisep.example/model/<slug>/<local name>
-IRI_RE = re.compile(re.escape(core.MODEL_BASE) + r"[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._~%-]+")
+# an IRI parameter is a full IRI of a model member: {root of the model}<slug>/<local name> (roots.Roots.tail)
+TAIL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._~%-]+")
 IMPACT_DEPTH, IMPACT_ITEMS = 3, 50
 MISSING = object()
 
@@ -493,7 +493,7 @@ def _rejected(err, acc):
     return acc
 
 
-def _check_params(d, params):
+def _check_params(d, params, known):
     errors = list(jsonschema.Draft202012Validator(_schema(d)).iter_errors(params))
     if errors:
         fields = set()
@@ -506,7 +506,7 @@ def _check_params(d, params):
         v = params.get(name)
         if v is None:
             continue
-        ok = isinstance(v, str) and IRI_RE.fullmatch(v) is not None
+        ok = TAIL_RE.fullmatch(known.tail(v) or "") is not None
         if ok:
             try:
                 ox.NamedNode(v)
@@ -612,7 +612,7 @@ def _impact(cfg, repo, targets):
 
 def model_apply_action(cfg, action, params=None, dryRun=False, planDigest=None, repo=None, **extra):
     write_tools._no_extra(extra)
-    writer.locate_worktree_root(cfg, repo)  # `repo` is still checked first; it selects the models written, nothing else
+    root = writer.locate_worktree_root(cfg, repo)  # `repo` is still checked first; it selects the models written, nothing else
     entries, _ = load_catalog(_catalog_path(cfg))  # the served catalogue, not `repo`'s
     found = [(d, p) for d, p in entries if d.get("id") == action]
     if not found:
@@ -626,7 +626,7 @@ def model_apply_action(cfg, action, params=None, dryRun=False, planDigest=None, 
     calllog.note(action={"version": d["version"], "definitionDigest": d["definitionDigest"]})  # ADR-031
     params = {} if params is None else params
     calllog.note(iris=[params[k] for k in _iri_params(d) if isinstance(params.get(k), str)])  # ADR-031
-    _check_params(d, params)
+    _check_params(d, params, roots.load(root))
     destructive, ddigest, iri_params = _destructive(d), d["definitionDigest"], set(_iri_params(d))
     targets = []  # IRIs the remove steps act on (for the impact summary)
 
