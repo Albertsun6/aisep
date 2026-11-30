@@ -1,0 +1,16 @@
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+@prefix skos:  <http://www.w3.org/2004/02/skos/core#> .
+@prefix prov:  <http://www.w3.org/ns/prov#> .
+@prefix arch:  <https://meta.linked.archi/core#> .
+@prefix aisep: <https://aisep.example/ont/aisep#> .
+@prefix :      <https://aisep.example/model/workbench/> .
+
+:approval-20261130165554-requirements-a74d489 a aisep:ApprovalRecord ;
+    arch:inModel <https://aisep.example/model/workbench/> ;
+    skos:prefLabel "需求确认批准：AISEP 工作台等 10 项"@zh ;
+    aisep:gate aisep:GateRequirements ;
+    aisep:decision aisep:DecisionApproved ;
+    aisep:approvedBy <https://aisep.example/model/workbench/projectLead> ;
+    aisep:approves <https://aisep.example/model/workbench/> , <https://aisep.example/model/workbench/acFactsVersionsNoCheckbox> , <https://aisep.example/model/workbench/acGateScopePreselect> , <https://aisep.example/model/workbench/acGateScopeUnknownBlocks> , <https://aisep.example/model/workbench/acPendingListsGate> , <https://aisep.example/model/workbench/acReleaseApproveRecorded> , <https://aisep.example/model/workbench/acReleaseOnlyReleaseGate> , <https://aisep.example/model/workbench/reqApproveRelease> , <https://aisep.example/model/workbench/reqGateScopePreselect> , <https://aisep.example/model/workbench/reqRejectRelease> ;
+    aisep:evidence "a74d48948a2c3133f1ad8b9935c0960387f31006" ;
+    prov:generatedAtTime "2026-11-30T16:55:54Z"^^xsd:dateTime .
