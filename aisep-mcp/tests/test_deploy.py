@@ -224,6 +224,72 @@ def test_old_version_back_after_failure_midway_bad(shop, monkeypatch, interrupt)
     assert "旧版已起回来" in why and shop.live() == shop.commits[0] and site.running()["commit"] == shop.commits[0], why
 
 
+def test_stop_not_claimed_when_unknown_bad(shop):
+    """run.json 被删、状态目录被清：进程还在，停用不能说停成。"""
+    shop.release()
+    shop.ok("deploy", 0)
+    run = shop.run_json()
+    os.remove(shop.site().run_file)
+    assert "还有别的进程在用" in shop.no("stop", 0) and shop.live() == shop.commits[0]
+    assert shop.tags()[-1] == "action=disable result=fail"
+    os.remove(os.path.join(shop.site().dir, "port"))
+    assert "核不到" in shop.no("stop", 0)
+    os.kill(run["pid"], signal.SIGKILL)
+
+
+def test_old_version_slow_to_exit_interrupted_bad(shop, monkeypatch):
+    """旧版收到停止信号要一会儿才退，这时 Ctrl-C：等它退完再起回来，不能谎报在线。"""
+    shop.release(("    server = make_server(", "    import signal, time\n    signal.signal(signal.SIGTERM, lambda *_: (time.sleep(2), os._exit(0)))\n    server = make_server("))
+    shop.ok("deploy", 0)
+    old = shop.run_json()["pid"]
+    shop.release()
+    site, real, hit = shop.site(), deploy.time.sleep, []
+
+    def sleep(s):
+        real(s)
+        if s == 0.1 and not hit and site.running() and site.running()["pid"] == old and site.running()["port"] == shop.port and deploy_stop_begun:
+            hit.append(1)
+            raise KeyboardInterrupt
+    deploy_stop_begun = []
+    kill = deploy.os.kill
+    monkeypatch.setattr(deploy.os, "kill", lambda pid, sig: (deploy_stop_begun.append(pid), kill(pid, sig)))
+    monkeypatch.setattr(deploy.time, "sleep", sleep)
+    g = {"release": R[1], "commit": shop.commits[1], "sub": "apps/quote", "dataDir": None, "r": shop.evidence(1)}
+    why = site.switch(str(shop.t.root), g, shop.port, 20)
+    monkeypatch.undo()
+    assert hit and "旧版已起回来" in why and shop.live() == shop.commits[0] and site.running()["pid"] != old, why
+    shop.pids += [site.recorded()["pid"]]
+
+
+def test_port_record_failure_bad(shop, monkeypatch):
+    """新版已健康，记端口时出错：新版停掉、旧版起回来，不说照旧在线，也不删在用的目录。"""
+    shop.release()
+    shop.ok("deploy", 0)
+    shop.release()
+    site, real = shop.site(), deploy.Site.write
+
+    def write(self, name, text):
+        if name == "port" and shop.run_json()["commit"] == shop.commits[1]:
+            raise OSError("没空间了")
+        return real(self, name, text)
+    monkeypatch.setattr(deploy.Site, "write", write)
+    g = {"release": R[1], "commit": shop.commits[1], "sub": "apps/quote", "dataDir": None, "r": shop.evidence(1)}
+    why = site.switch(str(shop.t.root), g, shop.port, 20)
+    shop.pids += [site.recorded()["pid"]]
+    assert "旧版已起回来" in why and shop.live() == shop.commits[0] and os.path.isdir(site.running()["path"]), why
+
+
+def test_stray_file_in_data_dir(shop):
+    """data/ 下有普通文件（.DS_Store）、没写 deploy.json 的应用写过默认数据目录：都不妨碍部署。"""
+    shop.release()
+    shop.ok("deploy", 0)
+    top = os.path.join(shop.site().dir, "data")
+    open(os.path.join(top, ".DS_Store"), "w").close()
+    open(os.path.join(top, "none", "x"), "w").close()
+    shop.ok("deploy", 0)
+    assert shop.live() == shop.commits[0]
+
+
 def test_port_kept_after_stop(shop):
     """停用后恢复不写 --port：还在原来的端口。"""
     shop.release()

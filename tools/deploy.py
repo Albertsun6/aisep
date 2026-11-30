@@ -295,6 +295,8 @@ class Site:
             self.write("run.json", json.dumps({**{k: g[k] for k in ("release", "commit", "sub", "dataDir")}, "pid": proc.pid,
                                                "start": identity(proc.pid)[0], "port": port, "path": path}))
             why = unhealthy(port, g["commit"], timeout, proc)
+            if not why:
+                self.write("port", str(port))
         except BaseException as e:  # 含 Ctrl-C：不留没人管的进程
             why = f"被打断（{type(e).__name__}）"
         if why:
@@ -302,8 +304,6 @@ class Site:
             proc.wait()
             with contextlib.suppress(FileNotFoundError):
                 os.remove(self.run_file)
-        else:
-            self.write("port", str(port))
         return why
 
     def stop(self, run):
@@ -337,20 +337,28 @@ class Site:
                 proc.kill()
                 proc.wait()
         if not why:
+            stopping = False
             try:
                 if old:
+                    stopping = True
                     self.stop(old)
                 why = self.launch(path, g, port, timeout)
             except BaseException as e:  # 含 Ctrl-C：旧版可能已停，要起回来
                 why = f"没切成（{type(e).__name__}：{getattr(e, 'message', e)}）"
-            if why and old and not self.running():
+                if stopping:  # 旧版可能正在退：等它退完再起回来
+                    with contextlib.suppress(AisepError, OSError):
+                        self.stop(old)
+            now = self.running()
+            if why and old and not now:
                 try:
                     again = self.launch(old["path"], old, old["port"], timeout)
                 except OSError as e:
                     again = str(e)
                 why += "；旧版" + (f"也没起回来，现场没有在跑的版本：{again}" if again else "已起回来")
-            elif why and old:
+            elif why and old and now["pid"] == old["pid"]:
                 why += "；旧版照旧在线"
+            elif why and old:
+                why += "；在跑的不是旧版，先 stop 再 resume"
         elif old:
             why += "；旧版照旧在线"
         keep = os.path.basename(os.path.dirname(path))
@@ -372,13 +380,13 @@ def manifest(repo, g):
             raise ValueError
     except (ValueError, AttributeError, TypeError):
         raise Refused("deploy.json 读不懂") from None
-    return own, {own, *reads}
+    return own, {own or "none", *reads}
 
 
 def unreadable(site, reads):
     """非空、而目标版本没声明能读的数据目录。"""
     top = os.path.join(site.dir, "data")
-    return sorted(d for d in (os.listdir(top) if os.path.isdir(top) else ()) if os.listdir(os.path.join(top, d)) and d not in reads)
+    return sorted(d for d in (os.listdir(top) if os.path.isdir(top) else ()) if os.path.isdir(os.path.join(top, d)) and os.listdir(os.path.join(top, d)) and d not in reads)
 
 
 def operate(a, repo, main):
@@ -437,8 +445,10 @@ def operate(a, repo, main):
             elif raw:
                 print(f"登记的进程 {raw['pid']} 已不在，或已是别的进程，不动它")
                 os.remove(site.run_file)
-            own = (raw or {}).get("port")  # 只看自己的端口，不看 --port
-            if a.cmd == "stop" and own and listening(own):
+            own = (raw or {}).get("port") or site.port()  # 只看自己用过的端口，不看 --port
+            if a.cmd == "stop" and not own:
+                why = "没有自己的进程登记也没有端口记录，停没停核不到"
+            elif a.cmd == "stop" and listening(own):
                 why = f"端口 {own} 还有别的进程在用，不是我起的，不动它"
         except (AisepError, OSError) as e:
             why = getattr(e, "message", str(e))
