@@ -1,5 +1,5 @@
 """全生命周期骨架 A1–A7 与报价小应用 F4 的正反例（docs/lifecycle.md；一条命令：tools/lifecycle.py selftest）。
-反例共 41 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
+反例共 44 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
 模型夹具写在这里，不动 models/；仓库夹具都在 tmp_path 里。"""
 import copy, importlib.util, json, math, os, re, shutil, subprocess, sys, tomllib
 from datetime import datetime, timezone
@@ -397,8 +397,9 @@ def test_a4_architecture_new_service_after_model_approval_bad(tmp_path, monkeypa
             ("rel-svcNew-req0", "am4:Realization", "; arch:source :svcNew ; arch:target :req0"),
             ("rel-svcNew-cap0", "am4:Realization", "; arch:source :svcNew ; arch:target :cap0"))), encoding="utf-8")
     commit_all(repo, "整模型批准之后新加服务")
+    # svcNew → req0 跨需求、架构两个关口，只看架构端 svcNew，它没批过只报端点
     assert check() == ["架构关口没批过现在这份内容：lifecycle-fixture:svcNew",
-                       *link_gaps(("rel-fun0-svcNew", "fun0", "svcNew"), ("rel-svcNew-cap0", "svcNew", "cap0"), ("rel-svcNew-req0", "svcNew", "req0"))]
+                       *link_gaps(("rel-fun0-svcNew", "fun0", "svcNew"), ("rel-svcNew-cap0", "svcNew", "cap0"))]
 
 
 def test_a4_architecture_rejected_after_approval_bad(tmp_path, monkeypatch):
@@ -465,6 +466,8 @@ EXTRA = f""":capX a ddd:Subdomain ; arch:inModel <{BASE}> ; skos:prefLabel "另�
 REQX = [BASE + x for x in ("req0", "ac0", "reqX")]
 ARCHX = [BASE + x for x in ("app0", "role0", "fun0", "svc0", "cap0", "capX")]
 TO_CAP = "arch:source :svc0 ; arch:target :cap0 ."
+TO_REQ = "arch:source :svc0 ; arch:target :req0 ."
+TO_AC = "arch:source :req0 ; arch:target :ac0 ."
 
 
 def relink_repo(path):
@@ -518,30 +521,66 @@ def test_a4_link_only_new_end_approved_bad(tmp_path, monkeypatch):
     assert check() == []
 
 
-def test_a4_split_requirements_then_architecture_bad(tmp_path, monkeypatch):
-    """docs/lifecycle.md 的 1.0 三个 PR：PR1 只有需求和验收标准，在 PR1 上点需求关口；PR2 补上发布单元、应用、能力和连线，
-    在 PR2 上点架构关口。应用到需求的实现连线，需求那一端在 PR1 上批时还没有，报这条连线；在 PR2 上再点一次需求关口才没有缺口。"""
+@pytest.mark.parametrize("old, new, link, first, then", [
+    (TO_REQ, TO_REQ[:-1] + '; skos:prefLabel "批后改过"@zh .', ("rel-svc0-req0", "svc0", "req0"), ("GateRequirements", "req0"),
+     ("GateArchitecture", "svc0")),
+    (TO_REQ, TO_REQ.replace("req0", "reqX"), ("rel-svc0-req0", "svc0", "reqX"), ("GateRequirements", "reqX"), ("GateArchitecture", "svc0")),
+    (TO_AC, TO_AC[:-1] + '; skos:prefLabel "批后改过"@zh .', ("rel-req0-ac0", "req0", "ac0"), ("GateRequirements", "ac0"),
+     ("GateRequirements", "req0")),
+], ids=["跨关口批后改连线", "跨关口改指需求", "同关口聚合批后改"])
+def test_a4_link_reapproved_one_end_bad(tmp_path, monkeypatch, old, new, link, first, then):
+    """两个关口都批过之后改一条连线，先只在 first 重批一端，仍报这条连线；then 那一端也重批才没有缺口。
+    跨需求、架构两个关口的连线（服务到需求的实现，含改指另一条已批需求 reqX）只看架构端：只在需求关口重批需求端不算；
+    同一关口的连线（需求到验收标准的聚合）两端都要：只重批验收标准不算。"""
     monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
-    repo = tmp_path / "r"
-    init_repo(repo)
-    (repo / "x").write_text("x")
-    code = commit_all(repo, "code")
-    (repo / "models" / "fx").mkdir(parents=True)
-    m = repo / "models" / "fx" / "m.ttl"
+    repo, m, ev = relink_repo(tmp_path / "r")
+    approve_requirements(repo, ev, REQX)
+    approve_requirements(repo, ev, ARCHX, gate="GateArchitecture", hour=11)
+    check = lambda: lifecycle.release_problems(str(repo), BASE + "r0")
+    assert check() == []
+    edit(m, old, new)
+    c2 = commit_all(repo, "批后改连线")
+    assert check() == link_gaps(link)
+    for hour, (gate, x) in enumerate((first, then), 12):
+        approve_requirements(repo, c2, [BASE + x], gate=gate, hour=hour)
+        assert check() == ([] if hour == 13 else link_gaps(link)), (gate, x)
+
+
+def split_repo(path):
+    """docs/lifecycle.md 的 1.0 三个 PR 里前两个：(仓库, PR1 的提交, PR2 的提交)。PR1 只有需求和验收标准（与测试用例、结果），
+    PR2 补上发布单元、应用、能力和三条连线；两个都还没批。"""
+    init_repo(path)
+    (path / "x").write_text("x")
+    code = commit_all(path, "code")
+    (path / "models" / "fx").mkdir(parents=True)
+    m = path / "models" / "fx" / "m.ttl"
     full = fixture_model({"夹具": (f"pkg:github/example/repo@{code}#apps/quote", DIRECT)}, commit=code)
     later = (":r0 ", ":bc0 ", ":cap0 ", "rel-r0-bc0", "rel-bc0-req0", "rel-bc0-cap0")
     pr1_text = "".join(line for line in full.splitlines(True) if not any(x in line for x in later))
     assert ":req0 " in pr1_text and ":ac0 " in pr1_text and "rel-bc0-req0" not in pr1_text
     m.write_text(pr1_text, encoding="utf-8")
-    pr1 = commit_all(repo, "PR1 需求")
-    approve_requirements(repo, pr1)
+    pr1 = commit_all(path, "PR1 需求")
     m.write_text(full, encoding="utf-8")
-    pr2 = commit_all(repo, "PR2 架构")
+    return path, pr1, commit_all(path, "PR2 架构")
+
+
+def test_a4_split_requirements_then_architecture(tmp_path, monkeypatch):
+    """docs/lifecycle.md 的 1.0 三个 PR 各点一次：在 PR1 上点需求关口，在 PR2 上点架构关口，就没有缺口。应用到需求的实现连线
+    跨两个关口，只看架构端，需求那一端在 PR1 上批时还没有这条连线也不报。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    repo, pr1, pr2 = split_repo(tmp_path / "r")
+    approve_requirements(repo, pr1)
     approve_requirements(repo, pr2, ARCH0, gate="GateArchitecture", hour=11)
-    check = lambda: lifecycle.release_problems(str(repo), BASE + "r0")
-    assert check() == link_gaps(("rel-bc0-req0", "bc0", "req0"))
-    approve_requirements(repo, pr2, [BASE + "req0"], hour=12)
-    assert check() == []
+    assert lifecycle.release_problems(str(repo), BASE + "r0") == []
+
+
+def test_a4_split_architecture_not_approved_bad(tmp_path, monkeypatch):
+    """1.0 拆 PR，PR2 上没点架构关口、只在 PR2 上再点需求关口：应用和能力是缺口；需求端批过、含这条实现连线也不顶架构端。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    repo, pr1, pr2 = split_repo(tmp_path / "r")
+    approve_requirements(repo, pr1)
+    approve_requirements(repo, pr2, hour=11)
+    assert lifecycle.release_problems(str(repo), BASE + "r0") == arch_gaps("bc", "cap")
 
 
 def test_a4_facts_after_approval_links_ok(tmp_path, monkeypatch):
