@@ -18,7 +18,7 @@ if __name__ == "__main__":  # 和 tools/lifecycle.py 一样：只从源码加载
     with open(pyrun.__file__, encoding="utf-8") as _f:
         exec(compile(_f.read(), pyrun.__file__, "exec"), pyrun.__dict__)
 
-import argparse, contextlib, contextvars, fcntl, http.client, json, re, shutil, signal, socket, subprocess, tempfile, time  # noqa: E402
+import argparse, contextlib, contextvars, errno, fcntl, http.client, json, re, shutil, signal, socket, subprocess, tempfile, time  # noqa: E402
 from datetime import datetime, timezone  # noqa: E402
 
 from aisep import core, gitio, mergecheck as mc  # noqa: E402
@@ -216,6 +216,19 @@ def listening(port):
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+def held(port):
+    """端口还被某个套接字占着：带 SO_REUSEADDR 试绑应用用的 127.0.0.1:<端口>，EADDRINUSE 就算占着。
+    不发连接，反复查也不会塞满占用者的接入队列（listening 每次都留一个连接，对方不 accept 时队列满了就连不上、误判为放出来）；
+    SO_REUSEADDR 让只剩 TIME_WAIT 连接的端口不算占着。"""
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", port))
+        except OSError as e:
+            return e.errno == errno.EADDRINUSE  # 别的错（如没权限绑低端口）不算占着，交给调用方随后的 listening 判断
+        return False
+
+
 def unhealthy(port, commit, timeout, proc):
     """等到 /health 是 ok 且 /version 的提交等于被批的；等不到返回原因。"""
     deadline, why = time.monotonic() + timeout, "没有回应"
@@ -307,13 +320,19 @@ class Site:
         return why
 
     def stop(self, run):
-        """按 PID 停自己起的进程，每次发信号前核对启动时间；停不掉报错。"""
+        """按 PID 停自己起的进程，每次发信号前核对启动时间；停不掉报错。
+        进程看着已不在后，再等它的端口放出来（最多约 3 秒，用不发连接的 held 查）：Linux 上进程退出途中先放内存、后关文件，这时 /proc 里命令行已读空，
+        监听口却还开着。等不到就照常返回，由调用方按「端口有别的进程在用」处理。"""
         for sig in (signal.SIGTERM, signal.SIGKILL):
             if self.running():
                 os.kill(run["pid"], sig)
             for _ in range(50):
                 if not self.running():
                     os.remove(self.run_file)
+                    for _ in range(30):
+                        if not held(run["port"]):
+                            break
+                        time.sleep(0.1)
                     return
                 time.sleep(0.1)
         raise AisepError("INTERNAL", f"进程 {run['pid']} 停不掉")
