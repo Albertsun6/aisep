@@ -1,5 +1,5 @@
 """全生命周期骨架 A1–A7 与报价小应用 F4 的正反例（docs/lifecycle.md；一条命令：tools/lifecycle.py selftest）。
-反例共 44 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
+反例共 45 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
 模型夹具写在这里，不动 models/；仓库夹具都在 tmp_path 里。"""
 import copy, importlib.util, json, math, os, re, shutil, subprocess, sys, tomllib
 from datetime import datetime, timezone
@@ -749,6 +749,26 @@ def test_a4_direct_release_step_bad(ready, step, case):
     assert t.git("ls-remote", "origin") == before and t.git("tag", "-l", "release/*") == "" and not log.exists()
     assert t.git("branch", "--list", "approval/*") == branches
     assert step == "publish" or not (t.tmp / "wt").exists()
+
+
+def test_a4_direct_release_checklist_error_bad(ready, monkeypatch):
+    """publish 的 PR 说明（含发布清单）在打标签、推送之前算好：算清单时出错，不打标签、不推送、不开 PR。
+    打桩打在 aisep.release 上（它用 exec 另加载一份 lifecycle，与本文件的 lifecycle 不是同一个模块对象）。"""
+    t = ready
+    gh, log = recording_gh(t)
+    name = release_branch_at_main(t)
+    before = t.git("ls-remote", "origin")
+
+    class Boom(Exception):
+        pass
+
+    def boom(*a, **k):
+        raise Boom("清单算不出来")
+
+    monkeypatch.setattr(release, "_checklist", boom)
+    with pytest.raises(Boom):
+        release.publish(str(t.root), name, now=datetime.now(timezone.utc), gh=gh)
+    assert t.git("ls-remote", "origin") == before and t.git("tag", "-l", "release/*") == "" and not log.exists()
 
 # ---------------------------------------------------------------- 密钥扫描规则（.gitleaks.toml）；样例拆开拼接，免得扫描器对这个文件误报
 
