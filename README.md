@@ -2,6 +2,9 @@
 
 AI 驱动的软件工程平台：统一模型仓库（ArchiMate 4.0 枢纽 + BPMN / UML / DDD）+ AI 接入。一期交付物是 MCP Server（ADR-008），本仓库目前包含元模型、校验工具原型、示例模型和各 ADM 阶段的模板。
 
+AISEP 是 AIOE（AI Organization Engineering）里做软件的那一部分。
+AISEP is the software-engineering part of AIOE (AI Organization Engineering).
+
 | 目录 | 内容 |
 |---|---|
 | `docs/` | 原则、方法论、元模型规范、决策记录（ADR）、MCP 接口设计、ADM 阶段模板 `docs/adm/`、历史证据 `docs/history/` |
