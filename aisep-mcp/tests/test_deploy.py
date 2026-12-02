@@ -304,10 +304,11 @@ def test_port_kept_after_stop(shop):
 @pytest.mark.parametrize("hold", [0.5, 6])
 def test_stop_waits_for_port_release(shop, hold):
     """登记的进程已不在、监听口还开着（Linux 上退出途中先放内存后关文件）：短暂的算自己刚停的，等它放出来；
-    一直占着的仍报「别的进程在用」（反例）。这里由收到 SIGTERM 的应用 fork 一个继承监听口的子进程、再自己退出来造这个时序。"""
+    一直占着的仍报「别的进程在用」（反例）。这里由收到 SIGTERM 的应用 fork 一个继承监听口的子进程、再自己退出来造这个时序；
+    子进程不 accept 且把接入队列缩到 1，等待时若每次都发连接，队列很快塞满、连不上，会被误判为端口已放出来。"""
     shop.release(("    server = make_server(", "    import signal, time\n    server = make_server("),
                  ("        server.serve_forever()",
-                  f"        signal.signal(signal.SIGTERM, lambda *_: (os.fork() and os._exit(0), time.sleep({hold}), os._exit(0)))\n"
+                  f"        signal.signal(signal.SIGTERM, lambda *_: (os.fork() and os._exit(0), server.socket.listen(1), time.sleep({hold}), os._exit(0)))\n"
                   "        server.serve_forever()"))
     shop.ok("deploy", 0)
     if hold < 1:
