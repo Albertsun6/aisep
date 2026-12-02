@@ -1,5 +1,5 @@
 """全生命周期骨架 A1–A7 与报价小应用 F4 的正反例（docs/lifecycle.md；一条命令：tools/lifecycle.py selftest）。
-反例共 18 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
+反例共 22 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
 模型夹具写在这里，不动 models/；仓库夹具都在 tmp_path 里。"""
 import copy, importlib.util, math, os, re, shutil, subprocess, sys, tomllib
 from datetime import datetime, timezone
@@ -26,6 +26,9 @@ LAYERED = [("am4:Realization", "r", "app"), ("am4:Assignment", "app", "role"), (
 PROCESS = [("am4:Realization", "r", "data"), ("am4:Realization", "data", "bo"), ("am4:Access", "proc", "bo"),
            ("am4:Realization", "proc", "req"), ("am4:Realization", "proc", "cap")]
 PURL = f"pkg:github/example/repo@{C}#"
+# 每条路上归架构关口的元素（发布单元、需求、验收标准之外的）
+ARCH = {"直连": ["bc", "cap"], "分层": ["app", "role", "fun", "svc", "cap"], "流程": ["data", "bo", "proc", "cap"]}
+ROUTES = {"直连": DIRECT, "分层": LAYERED, "流程": PROCESS}
 SHAPES = {"自建直连": (PURL + "apps/a", DIRECT), "自建分层": (PURL + "apps/b", LAYERED),
           "镜像": ("pkg:oci/crm@sha256:" + "e" * 64, DIRECT), "云服务": (PURL + "config/hr", LAYERED),
           "流程": (PURL + "procedures/p.md", PROCESS)}
@@ -71,6 +74,10 @@ def capabilities(ctx, i):
     return {cap for _, _, _, cap in lifecycle.query(ctx, "release-to-capability.rq", f"{BASE}r{i}")}
 
 
+def arch_elements(ctx, i):
+    return {el for _, el in lifecycle.query(ctx, "release-architecture.rq", f"{BASE}r{i}")}
+
+
 def gaps(ctx, i=0):
     return [g for _, g, _ in lifecycle.query(ctx, "release-gaps.rq", f"{BASE}r{i}")]
 
@@ -96,6 +103,19 @@ def test_a2_five_shapes_reach_capability(tmp_path):
     ctx = ctx_of(tmp_path, fixture_model())
     for i, name in enumerate(SHAPES):
         assert capabilities(ctx, i) == {f"{BASE}cap{i}"}, name
+
+
+def test_a2_architecture_elements(tmp_path):
+    """归架构关口的元素按路取全：直连的应用和能力，分层的应用、角色、功能、服务和能力，流程的数据对象、业务对象、流程和能力；
+    发布单元、需求、验收标准不在里面。断一条连线，这条路上的元素一个都不取。"""
+    ctx = ctx_of(tmp_path, fixture_model())
+    for i, (name, (_, links)) in enumerate(SHAPES.items()):
+        route = next(k for k, v in ROUTES.items() if v is links)
+        assert arch_elements(ctx, i) == {f"{BASE}{e}{i}" for e in ARCH[route]}, name
+    quads = list(ctx.store.quads_for_pattern(core.ox.NamedNode(f"{BASE}rel-svc1-cap1"), None, None, None))
+    for q in quads:
+        ctx.store.remove(q)
+    assert quads and arch_elements(ctx, 1) == set()
 
 
 @pytest.mark.parametrize("route", [DIRECT, LAYERED, PROCESS], ids=["直连", "分层", "流程"])
@@ -196,6 +216,9 @@ def quote_copy(path, threshold="100000"):
     (path / "quote.py").write_text(src.replace('Decimal("100000")', f'Decimal("{threshold}")'), encoding="utf-8")
 
 
+ARCH0 = [BASE + "bc0", BASE + "cap0"]
+
+
 def approve_requirements(repo, evidence, what=(BASE + "req0", BASE + "ac0"), gate="GateRequirements", decision="Approved", hour=10):
     """样例人员的一条批准记录，另成一个提交。"""
     (repo / "models" / "fx" / f"rec{hour}.ttl").write_text("".join(f"@prefix {k}: <{core.NS[k]}> .\n" for k in ("skos", "xsd", "prov", "arch", "aisep")) +
@@ -219,7 +242,9 @@ def release_check(tmp_path, threshold):
     (repo / "models" / "fx").mkdir(parents=True)
     (repo / "models" / "fx" / "m.ttl").write_text(
         fixture_model({"自建直连": (f"pkg:github/example/repo@{code}#apps/quote", DIRECT)}, commit=code), encoding="utf-8")
-    approve_requirements(repo, commit_all(repo, "model"))
+    ev = commit_all(repo, "model")
+    approve_requirements(repo, ev)
+    approve_requirements(repo, ev, ARCH0, gate="GateArchitecture", hour=11)
     (repo / "apps" / "quote" / "quote.py").write_text("raise SystemExit(1)\n")
     (repo / "models" / "fx" / "m.ttl").write_text("", encoding="utf-8")
     return subprocess.run([sys.executable, os.path.join(ROOT, "tools", "lifecycle.py"), "--repo", str(repo), "release-check",
@@ -243,23 +268,28 @@ def test_a4_hand_written_pass_but_broken_bad(tmp_path):
 
 
 def test_a4_requirements_approved(tmp_path, monkeypatch):
-    """需求关口逐个列了，或列了整个模型，都算批了。反例见下一条。"""
+    """需求关口、架构关口逐个列了，或列了整个模型，都算批了。反例见下一条。"""
     monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
-    for n, what in enumerate(([BASE + "req0", BASE + "ac0"], [BASE])):
+    for n, (what, arch) in enumerate((([BASE + "req0", BASE + "ac0"], ARCH0), ([BASE], [BASE]))):
         repo, ev = model_repo(tmp_path / str(n))
         approve_requirements(repo, ev, what)
+        approve_requirements(repo, ev, arch, gate="GateArchitecture", hour=11)
         assert lifecycle.release_problems(str(repo), BASE + "r0") == [], what
 
 
-def model_repo(path):
-    """(仓库, 模型那次提交)：一个版本，测试结果齐全，需求还没批。"""
+def model_repo(path, links=DIRECT):
+    """(仓库, 模型那次提交)：一个版本，测试结果齐全，需求和架构都还没批。"""
     init_repo(path)
     (path / "x").write_text("x")
     code = commit_all(path, "code")
     (path / "models" / "fx").mkdir(parents=True)
     (path / "models" / "fx" / "m.ttl").write_text(
-        fixture_model({"自建直连": (f"pkg:github/example/repo@{code}#apps/quote", DIRECT)}, commit=code), encoding="utf-8")
+        fixture_model({"夹具": (f"pkg:github/example/repo@{code}#apps/quote", links)}, commit=code), encoding="utf-8")
     return path, commit_all(path, "model")
+
+
+def arch_gaps(*names):
+    return [f"架构关口没批过现在这份内容：lifecycle-fixture:{x}0" for x in names]
 
 
 def test_a4_requirements_not_approved_bad(tmp_path, monkeypatch):
@@ -268,12 +298,12 @@ def test_a4_requirements_not_approved_bad(tmp_path, monkeypatch):
     repo, ev = model_repo(tmp_path / "r")
     check = lambda at="HEAD": lifecycle.release_problems(str(repo), BASE + "r0", at)
     both = [f"需求关口没批过现在这份内容：lifecycle-fixture:{x}0" for x in ("ac", "req")]
-    approve_requirements(repo, ev, [BASE + "req0", BASE + "ac0"], gate="GateArchitecture", hour=11)
-    assert check(ev) == both and check() == both
+    approve_requirements(repo, ev, [BASE + "req0", BASE + "ac0", *ARCH0], gate="GateArchitecture", hour=11)
+    assert check(ev) == both + arch_gaps("bc", "cap") and check() == both
     ok = approve_requirements(repo, ev, [BASE], hour=12)
     m = repo / "models" / "fx" / "m.ttl"
     text = m.read_text(encoding="utf-8")
-    m.write_text(text.replace('"自建直连 ac"', '"改过的 ac"'), encoding="utf-8")
+    m.write_text(text.replace('"夹具 ac"', '"改过的 ac"'), encoding="utf-8")
     assert check() == [], "没提交的改动不看"
     commit_all(repo, "批后改验收标准")
     assert check() == both[:1]
@@ -288,14 +318,84 @@ def test_a4_requirements_not_approved_bad(tmp_path, monkeypatch):
     assert check() == both[1:]
 
 
+@pytest.mark.parametrize("route", ARCH, ids=list(ARCH))
+def test_a4_architecture_approved_each_route(tmp_path, monkeypatch, route):
+    """三条路各一例：需求关口与架构关口都逐个批了才没有缺口；架构关口的记录少列哪一个元素，就恰好报那一个。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    repo, ev = model_repo(tmp_path / "r", ROUTES[route])
+    req = approve_requirements(repo, ev)
+    check = lambda: lifecycle.release_problems(str(repo), BASE + "r0")
+    assert check() == arch_gaps(*sorted(ARCH[route]))
+    for e in ARCH[route]:
+        git(repo, "checkout", "-q", "--detach", req)
+        approve_requirements(repo, ev, [BASE + x + "0" for x in ARCH[route] if x != e], gate="GateArchitecture", hour=11)
+        assert check() == arch_gaps(e), e
+    git(repo, "checkout", "-q", "--detach", req)
+    approve_requirements(repo, ev, [BASE + x + "0" for x in ARCH[route]], gate="GateArchitecture", hour=11)
+    assert check() == []
+
+
+def test_a4_only_requirements_approved_bad(tmp_path, monkeypatch):
+    """只批需求关口、没批架构关口：应用和能力都是缺口。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    repo, ev = model_repo(tmp_path / "r")
+    approve_requirements(repo, ev)
+    assert lifecycle.release_problems(str(repo), BASE + "r0") == arch_gaps("bc", "cap")
+
+
+def test_a4_requirements_record_not_architecture_bad(tmp_path, monkeypatch):
+    """需求关口的记录列了应用和能力（逐个列，或列整个模型），不能顶架构关口；反过来见 test_a4_requirements_not_approved_bad。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    for n, what in enumerate(([BASE + "req0", BASE + "ac0", *ARCH0], [BASE])):
+        repo, ev = model_repo(tmp_path / str(n))
+        approve_requirements(repo, ev, what)
+        assert lifecycle.release_problems(str(repo), BASE + "r0") == arch_gaps("bc", "cap"), what
+
+
+def test_a4_architecture_changed_after_approval_bad(tmp_path, monkeypatch):
+    """架构关口批了应用和能力，之后改了应用：应用是缺口，能力不是；没提交的改动不看。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    repo, ev = model_repo(tmp_path / "r")
+    approve_requirements(repo, ev)
+    approve_requirements(repo, ev, ARCH0, gate="GateArchitecture", hour=11)
+    check = lambda: lifecycle.release_problems(str(repo), BASE + "r0")
+    assert check() == []
+    m = repo / "models" / "fx" / "m.ttl"
+    m.write_text(m.read_text(encoding="utf-8").replace('"夹具 bc"', '"改过的应用"'), encoding="utf-8")
+    assert check() == []
+    commit_all(repo, "批后改应用")
+    assert check() == arch_gaps("bc")
+
+
+def test_a4_architecture_new_service_after_model_approval_bad(tmp_path, monkeypatch):
+    """架构关口批了整个模型，之后在分层路上新加一个服务：新服务是缺口，原来的元素不是。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    repo, ev = model_repo(tmp_path / "r", LAYERED)
+    approve_requirements(repo, ev)
+    approve_requirements(repo, ev, [BASE], gate="GateArchitecture", hour=11)
+    check = lambda: lifecycle.release_problems(str(repo), BASE + "r0")
+    assert check() == []
+    m = repo / "models" / "fx" / "m.ttl"
+    m.write_text(m.read_text(encoding="utf-8") + "".join(
+        f":{local} a {typ} ; arch:inModel <{BASE}> {rest} .\n" for local, typ, rest in (
+            ("svcNew", "am4:Service", '; skos:prefLabel "新服务"@zh'),
+            ("rel-fun0-svcNew", "am4:Realization", "; arch:source :fun0 ; arch:target :svcNew"),
+            ("rel-svcNew-req0", "am4:Realization", "; arch:source :svcNew ; arch:target :req0"),
+            ("rel-svcNew-cap0", "am4:Realization", "; arch:source :svcNew ; arch:target :cap0"))), encoding="utf-8")
+    commit_all(repo, "整模型批准之后新加服务")
+    assert check() == ["架构关口没批过现在这份内容：lifecycle-fixture:svcNew"]
+
+
 @pytest.fixture
 def ready(template, tmp_path, monkeypatch):
-    """main 上一个版本，需求已批，代码能过测试；origin 是裸仓库，gh 是假的。"""
+    """main 上一个版本，需求与架构已批，代码能过测试；origin 是裸仓库，gh 是假的。"""
     t = Topo(template, tmp_path)
     quote_copy(t.root / "apps" / "quote")
     code = t.commit_all("code")
     t.write("models/fx/m.ttl", fixture_model({"自建直连": (f"pkg:github/example/repo@{code}#apps/quote", DIRECT)}, commit=code))
-    t.approve("GateRequirements", [f"<{BASE}req0>", f"<{BASE}ac0>"], t.commit_all("model"))
+    ev = t.commit_all("model")
+    t.approve("GateRequirements", [f"<{BASE}req0>", f"<{BASE}ac0>"], ev)
+    t.approve("GateArchitecture", [f"<{x}>" for x in ARCH0], ev)
     t.push("main")
     gh = tmp_path / "gh"
     gh.write_text("#!/bin/sh\necho https://example.invalid/pr/1\n")

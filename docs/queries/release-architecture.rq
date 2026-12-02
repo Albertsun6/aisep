@@ -1,0 +1,47 @@
+# 固定查询：主链上归架构关口的元素，一行一个
+# 三条路同 release-to-capability.rq（docs/lifecycle.md 第 2 节），路要走通到需求和能力才算：
+#   直连：应用、能力
+#   分层：应用、角色、功能、服务、能力
+#   流程：数据对象、业务对象、流程、能力
+# 发布单元归发布关口，需求和验收标准归需求关口，都不在这里。
+# 用法：tools/lifecycle.py release-check 查它们的架构关口批准，或经 MCP 工具 model_query 原样传入。
+PREFIX rdfs:  <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX arch:  <https://meta.linked.archi/core#>
+PREFIX am4:   <https://meta.linked.archi/archimate4/onto#>
+PREFIX aisep: <https://aisep.example/ont/aisep#>
+
+SELECT DISTINCT ?release ?el WHERE {
+  ?release a/rdfs:subClassOf* aisep:Deployable .
+  ?first a/rdfs:subClassOf* am4:Realization ; arch:source ?release ; arch:target ?x .
+  {
+    ?x a/rdfs:subClassOf* am4:ApplicationComponent .
+    ?rr a/rdfs:subClassOf* am4:Realization ; arch:source ?x ; arch:target ?req .
+    ?rc a/rdfs:subClassOf* am4:Realization ; arch:source ?x ; arch:target ?cap .
+  } UNION {
+    ?x a/rdfs:subClassOf* am4:ApplicationComponent .
+    ?a1 a/rdfs:subClassOf* am4:Assignment ; arch:source ?x ; arch:target ?role .
+    ?role a/rdfs:subClassOf* am4:Role .
+    ?a2 a/rdfs:subClassOf* am4:Assignment ; arch:source ?role ; arch:target ?fun .
+    ?fun a/rdfs:subClassOf* am4:Function .
+    ?r2 a/rdfs:subClassOf* am4:Realization ; arch:source ?fun ; arch:target ?svc .
+    ?svc a/rdfs:subClassOf* am4:Service .
+    ?rr a/rdfs:subClassOf* am4:Realization ; arch:source ?svc ; arch:target ?req .
+    ?rc a/rdfs:subClassOf* am4:Realization ; arch:source ?svc ; arch:target ?cap .
+  } UNION {
+    ?x a/rdfs:subClassOf* am4:DataObject .
+    ?r2 a/rdfs:subClassOf* am4:Realization ; arch:source ?x ; arch:target ?bo .
+    ?bo a/rdfs:subClassOf* am4:BusinessObject .
+    ?ac a/rdfs:subClassOf* am4:Access ; arch:source ?proc ; arch:target ?bo .
+    ?proc a/rdfs:subClassOf* am4:Process .
+    ?rr a/rdfs:subClassOf* am4:Realization ; arch:source ?proc ; arch:target ?req .
+    ?rc a/rdfs:subClassOf* am4:Realization ; arch:source ?proc ; arch:target ?cap .
+  }
+  ?req a/rdfs:subClassOf* am4:Requirement .
+  ?cap a/rdfs:subClassOf* am4:Capability .
+  # 一条路上的每个元素各出一行；这条路没有的（如直连没有角色）取不到值，整行丢掉
+  VALUES ?part { "x" "role" "fun" "svc" "bo" "proc" "cap" }
+  BIND(IF(?part = "x", ?x, IF(?part = "role", ?role, IF(?part = "fun", ?fun, IF(?part = "svc", ?svc,
+       IF(?part = "bo", ?bo, IF(?part = "proc", ?proc, ?cap)))))) AS ?el)
+  FILTER(BOUND(?el))
+}
+ORDER BY ?release ?el

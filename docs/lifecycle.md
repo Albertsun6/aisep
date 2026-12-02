@@ -81,7 +81,7 @@ release-check 的 SUMMARY 行：
 | 命令 | 做什么 |
 |---|---|
 | `$PY tools/lifecycle.py check [--release IRI] [--at 提交]` | 核对第 1 节的表、部署标签格式；列出各发布单元查到的需求和能力，`--at` 时按那个提交的模型（看旧版本的主链用它的发布标签） |
-| `$PY tools/lifecycle.py release-check --release IRI` | 发布前跑：在提交的干净检出上查发布缺口、主链上的需求和验收标准批了没，并检出版本里的提交真跑应用测试；有缺口退出码 1，就不去申请发布 |
+| `$PY tools/lifecycle.py release-check --release IRI` | 发布前跑：在提交的干净检出上查发布缺口、主链上的需求和验收标准（需求关口）与应用、角色、功能、服务、数据对象、业务对象、流程、能力（架构关口）批了没，并检出版本里的提交真跑应用测试；有缺口退出码 1，就不去申请发布 |
 | `$PY tools/lifecycle.py release --release IRI [--worktree DIR]` | 发布准备只用这一条：在远端主分支头上先 `release-check`，没过就退出、不拉分支；过了才调用 `aisep.release prepare` |
 | `$PY tools/lifecycle.py release --release IRI --branch approval/release-…` | 人点完之后用：在被批的提交上再 `release-check`，并核对批的恰好是这一个版本，没过就不打标签、不推送；过了才调用 `aisep.release publish`。驳回的照样推送、不打标签 |
 | `$PY tools/lifecycle.py old-tags` | 旧发布标签用当时的规则必须过；用今天的规则只报告，变红的话，在改规则的那个 PR 里写搬迁步骤 |
@@ -91,7 +91,7 @@ release-check 的 SUMMARY 行：
 | `$PY tools/deploy.py stop --release <当前版本>`、`resume --release <当前版本>` | 停用；把停用的（或进程没了的）当前版本起回来，起之前再核一次批准。切换到一半命令被强杀（SIGKILL）时：先 `stop` 在跑的那个，再 `resume` 当前版本 |
 | `$PY tools/deploy.py status [--release IRI]` | 四问加「批准后连线变了什么」，只读、只列不拦 |
 
-**批了没的口径**（`release-check`）：被查提交的模型里，需求关口（`GateRequirements`）列了这个需求或验收标准（或列了它所在的整个模型）的最新一条记录是批准，且它在被批的提交里就是现在这份内容。只过别的关口、后来被驳回、批后又改、整模型批准之后新加的，都算缺口。
+**批了没的口径**（`release-check`）：主链上的需求和验收标准归需求关口（`GateRequirements`）；三条路上的应用、角色、功能、服务、数据对象、业务对象、流程和能力归架构关口（`GateArchitecture`，查询是 `docs/queries/release-architecture.rq`）。被查提交的模型里，对应关口列了这个元素（或列了它所在的整个模型）的最新一条记录是批准，且它在被批的提交里就是现在这份内容。只过别的关口（需求关口的记录不顶架构关口，反之亦然）、后来被驳回、批后又改、整模型批准之后新加的，都算缺口，缺口文案分别是「需求关口没批过现在这份内容」「架构关口没批过现在这份内容」。
 
 `release-check` 会执行被查提交里的测试代码，只对自己仓库的提交跑。`deploy.py` 读批准、标签、模型都以主分支为准（有 `origin/main` 就用它），先 `git fetch --tags`。
 
