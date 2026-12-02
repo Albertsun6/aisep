@@ -138,7 +138,10 @@ def run_tests(top, subpath):
 def unapproved(repo, commit, ctx, release):
     """主链上没批的，分两个关口：需求和它们的验收标准归需求关口，三条路上的应用、角色、功能、服务、数据对象、业务对象、流程和能力
     （docs/queries/release-architecture.rq）归架构关口。commit 的模型里，列了它或它所在整个模型的、同一关口的记录，最新的要是批准，
-    且被批的提交里它就是现在这份内容（整模型批准之后新加的、批后又改的都不算）。别的关口的记录不算。"""
+    且被批的提交里它就是现在这份内容（整模型批准之后新加的、批后又改的都不算）。别的关口的记录不算。
+    主链上的连线（docs/queries/release-chain-links.rq）：两端里归这两个关口的，各自按上面取到的最新批准，被批的提交里都要已有这条
+    连线、且就是现在这份内容（端点自己没批过的已报端点，不再另报连线）；发布单元那一端归发布关口，不在这里查。
+    合并检查按 ADR-016 G4-4 不拦只改连线的，拦在这里。"""
     reqs = {r[2] for r in query(ctx, "release-to-capability.rq", release)}
     objs = reqs | {ac for (ac,) in ctx.rows(f"""SELECT DISTINCT ?ac WHERE {{ VALUES ?req {{ {" ".join(f"<{r}>" for r in reqs)} }}
         ?g a/rdfs:subClassOf* am4:Aggregation ; arch:source ?req ; arch:target ?ac . ?ac a/rdfs:subClassOf* aisep:AcceptanceCriterion }}""")}
@@ -147,13 +150,28 @@ def unapproved(repo, commit, ctx, release):
     recs = [mc._record(side, i) for i in side.sig if mc._has_type(side, i, mc.RECORD, classes) and i not in bad]
     recs = [r for r in recs if r["gate"] in (core.AISEP + "GateRequirements", core.AISEP + "GateArchitecture")]
     seen = {ev: mc._side(repo, ev).sig for ev in {r["evidence"] for r in recs} if mc._is_commit(repo, ev) and mc._is_ancestor(repo, ev, commit)}
+
+    def approved(gate, x):
+        """x 在 gate 上最新的记录都是批准、被批的提交都是 commit 的祖先时，那些提交的签名表；否则 None。"""
+        mine = [r for r in recs if r["gate"] == core.AISEP + gate and {x, *mc._named(side, x, mc.IN_MODEL)} & set(r["approves"])]
+        newest = [r for r in mine if r["time"] == max(m["time"] for m in mine)]
+        if not newest or any(r["decision"] != mc.APPROVED or r["evidence"] not in seen for r in newest):
+            return None
+        return [seen[r["evidence"]] for r in newest]
+
+    same = lambda sigs, x: sigs is not None and x in side.sig and all(s.get(x) == side.sig[x] for s in sigs)
+    ok = {}  # 自己批过的端点 -> 它最新批准的那些被批提交的签名表
     for gate, name, xs in (("GateRequirements", "需求关口", objs), ("GateArchitecture", "架构关口", arch)):
-        mine_gate = [r for r in recs if r["gate"] == core.AISEP + gate]
         for x in sorted(xs):
-            mine = [r for r in mine_gate if {x, *mc._named(side, x, mc.IN_MODEL)} & set(r["approves"])]
-            newest = [r for r in mine if r["time"] == max(m["time"] for m in mine)]
-            if not newest or any(r["decision"] != mc.APPROVED or seen.get(r["evidence"], {}).get(x) != side.sig[x] for r in newest):
+            sigs = approved(gate, x)
+            if same(sigs, x):
+                ok[x] = sigs
+            else:
                 out.append(f"{name}没批过现在这份内容：{core.short(x)}")
+    # 端点自己没批过的上面已报，这里不重复；批过的端点都要带着这条连线现在这份内容
+    for _, rel, s, t in query(ctx, "release-chain-links.rq", release):
+        if not all(same(ok[e], rel) for e in (s, t) if e in ok):
+            out.append(f"连线没批过现在这份内容：{core.short(rel)}（{core.short(s)} → {core.short(t)}）")
     return out
 
 

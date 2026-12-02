@@ -1,0 +1,53 @@
+# 固定查询：主链上的连线，一行一条限定关系资源和它的源、目标
+# 三条路同 release-to-capability.rq（docs/lifecycle.md 第 2 节），路要走通到需求和能力才算：
+#   直连：发布单元→应用、应用→需求、应用→能力（实现，含子类如 ddd:SubdomainImplementation）
+#   分层：发布单元→应用、应用→角色、角色→功能（指派），功能→服务、服务→需求、服务→能力（实现）
+#   流程：发布单元→数据对象、数据对象→业务对象（实现），流程→业务对象（访问），流程→需求、流程→能力（实现）
+# 另加这些需求到验收标准的聚合（同 tools/lifecycle.py 取验收标准的口径）。
+# 验证、测试结果、反馈等批后事实不在这里。
+# 用法：tools/lifecycle.py release-check 查每条连线两端的批准里有没有它现在这份内容，或经 MCP 工具 model_query 原样传入。
+PREFIX rdfs:  <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX arch:  <https://meta.linked.archi/core#>
+PREFIX am4:   <https://meta.linked.archi/archimate4/onto#>
+PREFIX aisep: <https://aisep.example/ont/aisep#>
+
+SELECT DISTINCT ?release ?rel ?s ?t WHERE {
+  # 先在子查询里把连线取定：FILTER 管的是整个组，放在外面的话，没取到值的 ?rel 会和下面的三元组接上，把模型里的每条关系都带出来
+  { SELECT DISTINCT ?release ?rel WHERE {
+  ?release a/rdfs:subClassOf* aisep:Deployable .
+  ?first a/rdfs:subClassOf* am4:Realization ; arch:source ?release ; arch:target ?x .
+  {
+    ?x a/rdfs:subClassOf* am4:ApplicationComponent .
+    ?rr a/rdfs:subClassOf* am4:Realization ; arch:source ?x ; arch:target ?req .
+    ?rc a/rdfs:subClassOf* am4:Realization ; arch:source ?x ; arch:target ?cap .
+  } UNION {
+    ?x a/rdfs:subClassOf* am4:ApplicationComponent .
+    ?a1 a/rdfs:subClassOf* am4:Assignment ; arch:source ?x ; arch:target ?role .
+    ?role a/rdfs:subClassOf* am4:Role .
+    ?a2 a/rdfs:subClassOf* am4:Assignment ; arch:source ?role ; arch:target ?fun .
+    ?fun a/rdfs:subClassOf* am4:Function .
+    ?r2 a/rdfs:subClassOf* am4:Realization ; arch:source ?fun ; arch:target ?svc .
+    ?svc a/rdfs:subClassOf* am4:Service .
+    ?rr a/rdfs:subClassOf* am4:Realization ; arch:source ?svc ; arch:target ?req .
+    ?rc a/rdfs:subClassOf* am4:Realization ; arch:source ?svc ; arch:target ?cap .
+  } UNION {
+    ?x a/rdfs:subClassOf* am4:DataObject .
+    ?r2 a/rdfs:subClassOf* am4:Realization ; arch:source ?x ; arch:target ?bo .
+    ?bo a/rdfs:subClassOf* am4:BusinessObject .
+    ?acs a/rdfs:subClassOf* am4:Access ; arch:source ?proc ; arch:target ?bo .
+    ?proc a/rdfs:subClassOf* am4:Process .
+    ?rr a/rdfs:subClassOf* am4:Realization ; arch:source ?proc ; arch:target ?req .
+    ?rc a/rdfs:subClassOf* am4:Realization ; arch:source ?proc ; arch:target ?cap .
+  }
+  ?req a/rdfs:subClassOf* am4:Requirement .
+  ?cap a/rdfs:subClassOf* am4:Capability .
+  OPTIONAL { ?agg a/rdfs:subClassOf* am4:Aggregation ; arch:source ?req ; arch:target ?ac . ?ac a/rdfs:subClassOf* aisep:AcceptanceCriterion }
+  # 一条路上的每条连线各出一行；这条路没有的（如直连没有指派）取不到值，整行丢掉
+  VALUES ?part { "first" "rr" "rc" "a1" "a2" "r2" "acs" "agg" }
+  BIND(IF(?part = "first", ?first, IF(?part = "rr", ?rr, IF(?part = "rc", ?rc, IF(?part = "a1", ?a1,
+       IF(?part = "a2", ?a2, IF(?part = "r2", ?r2, IF(?part = "acs", ?acs, ?agg))))))) AS ?rel)
+  FILTER(BOUND(?rel))
+  } }
+  ?rel arch:source ?s ; arch:target ?t .
+}
+ORDER BY ?release ?rel ?s ?t

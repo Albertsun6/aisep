@@ -1,5 +1,5 @@
 """全生命周期骨架 A1–A7 与报价小应用 F4 的正反例（docs/lifecycle.md；一条命令：tools/lifecycle.py selftest）。
-反例共 24 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
+反例共 35 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
 模型夹具写在这里，不动 models/；仓库夹具都在 tmp_path 里。"""
 import copy, importlib.util, math, os, re, shutil, subprocess, sys, tomllib
 from datetime import datetime, timezone
@@ -116,6 +116,15 @@ def test_a2_architecture_elements(tmp_path):
     for q in quads:
         ctx.store.remove(q)
     assert quads and arch_elements(ctx, 1) == set()
+
+
+def test_a2_chain_links(tmp_path):
+    """主链连线按路取全，外加需求到验收标准的聚合；验证（测试用例到验收标准）不在里面。"""
+    ctx = ctx_of(tmp_path, fixture_model())
+    for i, (name, (_, links)) in enumerate(SHAPES.items()):
+        rows = lifecycle.query(ctx, "release-chain-links.rq", f"{BASE}r{i}")
+        assert sorted(rows) == sorted([f"{BASE}r{i}", f"{BASE}rel-{s}{i}-{t}{i}", f"{BASE}{s}{i}", f"{BASE}{t}{i}"]
+                                      for _, s, t in links + [("", "req", "ac")]), name
 
 
 @pytest.mark.parametrize("route", [DIRECT, LAYERED, PROCESS], ids=["直连", "分层", "流程"])
@@ -292,6 +301,11 @@ def arch_gaps(*names):
     return [f"架构关口没批过现在这份内容：lifecycle-fixture:{x}0" for x in names]
 
 
+def link_gaps(*links):
+    """[(连线本地名, 源, 目标)] -> 连线缺口文案"""
+    return [f"连线没批过现在这份内容：lifecycle-fixture:{r}（lifecycle-fixture:{s} → lifecycle-fixture:{t}）" for r, s, t in links]
+
+
 def test_a4_requirements_not_approved_bad(tmp_path, monkeypatch):
     """没批、只过架构关口、后来被驳回、批后又改、整模型批准之后新加的，都是缺口；按被查的提交看，不看工作区。"""
     monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
@@ -312,7 +326,7 @@ def test_a4_requirements_not_approved_bad(tmp_path, monkeypatch):
 :vNew a aisep:Verification ; arch:inModel <{BASE}> ; arch:source :tc0 ; arch:target :acNew .
 """, encoding="utf-8")
     commit_all(repo, "整模型批准之后新加")
-    assert check() == ["需求关口没批过现在这份内容：lifecycle-fixture:acNew"] and check(ok) == []
+    assert check() == ["需求关口没批过现在这份内容：lifecycle-fixture:acNew", *link_gaps(("agNew", "req0", "acNew"))] and check(ok) == []
     m.write_text(text, encoding="utf-8")
     approve_requirements(repo, ev, [BASE + "req0"], decision="Rejected", hour=13)
     assert check() == both[1:]
@@ -383,7 +397,8 @@ def test_a4_architecture_new_service_after_model_approval_bad(tmp_path, monkeypa
             ("rel-svcNew-req0", "am4:Realization", "; arch:source :svcNew ; arch:target :req0"),
             ("rel-svcNew-cap0", "am4:Realization", "; arch:source :svcNew ; arch:target :cap0"))), encoding="utf-8")
     commit_all(repo, "整模型批准之后新加服务")
-    assert check() == ["架构关口没批过现在这份内容：lifecycle-fixture:svcNew"]
+    assert check() == ["架构关口没批过现在这份内容：lifecycle-fixture:svcNew",
+                       *link_gaps(("rel-fun0-svcNew", "fun0", "svcNew"), ("rel-svcNew-cap0", "svcNew", "cap0"), ("rel-svcNew-req0", "svcNew", "req0"))]
 
 
 def test_a4_architecture_rejected_after_approval_bad(tmp_path, monkeypatch):
@@ -415,6 +430,137 @@ def test_a4_architecture_evidence_not_ancestor_bad(tmp_path, monkeypatch):
     assert check() == arch_gaps("bc", "cap")
     approve_requirements(repo, ev, ARCH0, gate="GateArchitecture", hour=12)
     assert check() == []
+
+
+# 主链连线：合并检查按 ADR-016 G4-4 不拦只改连线的，release-check 拦（docs/lifecycle.md 第 8 节「批了没的口径」）
+
+@pytest.mark.parametrize("route", ARCH, ids=list(ARCH))
+def test_a4_each_chain_link_changed_bad(tmp_path, monkeypatch, route):
+    """三条路各一例：两个关口逐个全批（被批的提交里含连线）没有缺口；批后任改主链上的一条连线（含发布单元出发的第一条、
+    需求到验收标准的聚合），恰好报那一条；改回来又没有缺口。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    repo, ev = model_repo(tmp_path / "r", ROUTES[route])
+    approve_requirements(repo, ev)
+    approve_requirements(repo, ev, [BASE + x + "0" for x in ARCH[route]], gate="GateArchitecture", hour=11)
+    check = lambda: lifecycle.release_problems(str(repo), BASE + "r0")
+    assert check() == []
+    m = repo / "models" / "fx" / "m.ttl"
+    text = m.read_text(encoding="utf-8")
+    for _, s, t in ROUTES[route] + [("am4:Aggregation", "req", "ac")]:
+        old = f"arch:source :{s}0 ; arch:target :{t}0 ."
+        assert text.count(old) == 1, (s, t)
+        m.write_text(text.replace(old, old[:-1] + '; skos:prefLabel "批后改过"@zh .'), encoding="utf-8")
+        commit_all(repo, f"批后改连线 {s}-{t}")
+        assert check() == link_gaps((f"rel-{s}0-{t}0", f"{s}0", f"{t}0")), (s, t)
+    m.write_text(text, encoding="utf-8")
+    commit_all(repo, "改回来")
+    assert check() == []
+
+
+# 分层一例另带一个能力 capX、一条需求 reqX（与 req0 共用验收标准），都还没连上主链
+EXTRA = f""":capX a ddd:Subdomain ; arch:inModel <{BASE}> ; skos:prefLabel "另一个能力"@zh .
+:reqX a am4:Requirement ; arch:inModel <{BASE}> ; skos:prefLabel "另一条需求"@zh .
+:agX a am4:Aggregation ; arch:inModel <{BASE}> ; arch:source :reqX ; arch:target :ac0 .
+"""
+REQX = [BASE + x for x in ("req0", "ac0", "reqX")]
+ARCHX = [BASE + x for x in ("app0", "role0", "fun0", "svc0", "cap0", "capX")]
+TO_CAP = "arch:source :svc0 ; arch:target :cap0 ."
+
+
+def relink_repo(path):
+    """(仓库, 模型文件, 被批的提交)：被批的提交里已有 capX、reqX。"""
+    repo, _ = model_repo(path, LAYERED)
+    m = repo / "models" / "fx" / "m.ttl"
+    m.write_text(m.read_text(encoding="utf-8") + EXTRA, encoding="utf-8")
+    return repo, m, commit_all(repo, "另有 capX、reqX")
+
+
+def edit(m, old, new):
+    text = m.read_text(encoding="utf-8")
+    assert text.count(old) == 1, old
+    m.write_text(text.replace(old, new), encoding="utf-8")
+
+
+@pytest.mark.parametrize("old, new, link", [
+    (TO_CAP, TO_CAP.replace("cap0", "capX"), ("rel-svc0-cap0", "svc0", "capX")),
+    ("arch:source :svc0 ; arch:target :req0 .", "arch:source :svc0 ; arch:target :reqX .", ("rel-svc0-req0", "svc0", "reqX")),
+    (f":rel-svc0-cap0 a am4:Realization ; arch:inModel <{BASE}> ; {TO_CAP}\n",
+     f":rel-svc0-capX a am4:Realization ; arch:inModel <{BASE}> ; {TO_CAP.replace('cap0', 'capX')}\n", ("rel-svc0-capX", "svc0", "capX")),
+], ids=["改指已批能力", "改指已批需求", "删旧关系新IRI"])
+@pytest.mark.parametrize("whole", [False, True], ids=["逐个批", "整模型批"])
+def test_a4_link_retargeted_after_approval_bad(tmp_path, monkeypatch, old, new, link, whole):
+    """两端元素都批过（逐个批，或两个关口都批整个模型），批后只改连线指向另一个已批的元素，或删掉旧关系用新 IRI 连过去：
+    元素都没变，合并检查按 G4-4 放行，发布检查报这条连线。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    repo, m, ev = relink_repo(tmp_path / "r")
+    approve_requirements(repo, ev, [BASE] if whole else REQX)
+    approve_requirements(repo, ev, [BASE] if whole else ARCHX, gate="GateArchitecture", hour=11)
+    check = lambda: lifecycle.release_problems(str(repo), BASE + "r0")
+    assert check() == []
+    edit(m, old, new)
+    commit_all(repo, "批后只改连线")
+    assert check() == link_gaps(link)
+
+
+def test_a4_link_only_new_end_approved_bad(tmp_path, monkeypatch):
+    """先改连线、再只单批新的一端 capX：另一端 svc0 的批准里没有这份连线，仍报；svc0 也重批之后才没有缺口。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    repo, m, ev = relink_repo(tmp_path / "r")
+    approve_requirements(repo, ev, REQX)
+    approve_requirements(repo, ev, ARCHX[:-1], gate="GateArchitecture", hour=11)
+    check = lambda: lifecycle.release_problems(str(repo), BASE + "r0")
+    edit(m, TO_CAP, TO_CAP.replace("cap0", "capX"))
+    c2 = commit_all(repo, "改连线")
+    assert check() == ["架构关口没批过现在这份内容：lifecycle-fixture:capX", *link_gaps(("rel-svc0-cap0", "svc0", "capX"))]
+    approve_requirements(repo, c2, [BASE + "capX"], gate="GateArchitecture", hour=12)
+    assert check() == link_gaps(("rel-svc0-cap0", "svc0", "capX"))
+    approve_requirements(repo, c2, [BASE + "svc0"], gate="GateArchitecture", hour=13)
+    assert check() == []
+
+
+def test_a4_split_requirements_then_architecture_bad(tmp_path, monkeypatch):
+    """docs/lifecycle.md 的 1.0 三个 PR：PR1 只有需求和验收标准，在 PR1 上点需求关口；PR2 补上发布单元、应用、能力和连线，
+    在 PR2 上点架构关口。应用到需求的实现连线，需求那一端在 PR1 上批时还没有，报这条连线；在 PR2 上再点一次需求关口才没有缺口。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    repo = tmp_path / "r"
+    init_repo(repo)
+    (repo / "x").write_text("x")
+    code = commit_all(repo, "code")
+    (repo / "models" / "fx").mkdir(parents=True)
+    m = repo / "models" / "fx" / "m.ttl"
+    full = fixture_model({"夹具": (f"pkg:github/example/repo@{code}#apps/quote", DIRECT)}, commit=code)
+    later = (":r0 ", ":bc0 ", ":cap0 ", "rel-r0-bc0", "rel-bc0-req0", "rel-bc0-cap0")
+    pr1_text = "".join(line for line in full.splitlines(True) if not any(x in line for x in later))
+    assert ":req0 " in pr1_text and ":ac0 " in pr1_text and "rel-bc0-req0" not in pr1_text
+    m.write_text(pr1_text, encoding="utf-8")
+    pr1 = commit_all(repo, "PR1 需求")
+    approve_requirements(repo, pr1)
+    m.write_text(full, encoding="utf-8")
+    pr2 = commit_all(repo, "PR2 架构")
+    approve_requirements(repo, pr2, ARCH0, gate="GateArchitecture", hour=11)
+    check = lambda: lifecycle.release_problems(str(repo), BASE + "r0")
+    assert check() == link_gaps(("rel-bc0-req0", "bc0", "req0"))
+    approve_requirements(repo, pr2, [BASE + "req0"], hour=12)
+    assert check() == []
+
+
+def test_a4_facts_after_approval_links_ok(tmp_path, monkeypatch):
+    """两个关口都批过之后补测试结果、反馈（连到发布单元）、新的测试用例（验证连到已批的验收标准）：不在主链连线里，不用重批。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    repo, ev = model_repo(tmp_path / "r")
+    approve_requirements(repo, ev)
+    approve_requirements(repo, ev, ARCH0, gate="GateArchitecture", hour=11)
+    m = repo / "models" / "fx" / "m.ttl"
+    text = m.read_text(encoding="utf-8")
+    again = re.search(r":tr0 a [^\n]*\n", text).group().replace(":tr0 a", ":tr0b a").replace("2026-11-30T10:00:00Z", "2026-11-30T11:00:00Z")
+    again += again.replace(":tr0b a", ":trNew a").replace(":tc0 ;", ":tcNew ;")
+    m.write_text(text + again + "".join(f":{local} a {typ} ; arch:inModel <{BASE}> {rest} .\n" for local, typ, rest in (
+        ("feedback1", "am4:Assessment", '; skos:prefLabel "反馈：十万太高"@zh'),
+        ("rel-feedback1-about-r0", "am4:Association", "; arch:source :feedback1 ; arch:target :r0"),
+        ("tcNew", "aisep:TestCase", '; skos:prefLabel "新测试"@zh'),
+        ("rel-tcNew-ac0", "aisep:Verification", "; arch:source :tcNew ; arch:target :ac0"))), encoding="utf-8")
+    commit_all(repo, "批后事实")
+    assert lifecycle.release_problems(str(repo), BASE + "r0") == []
 
 
 @pytest.fixture
