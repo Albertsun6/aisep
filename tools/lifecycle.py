@@ -139,8 +139,9 @@ def unapproved(repo, commit, ctx, release):
     """主链上没批的，分两个关口：需求和它们的验收标准归需求关口，三条路上的应用、角色、功能、服务、数据对象、业务对象、流程和能力
     （docs/queries/release-architecture.rq）归架构关口。commit 的模型里，列了它或它所在整个模型的、同一关口的记录，最新的要是批准，
     且被批的提交里它就是现在这份内容（整模型批准之后新加的、批后又改的都不算）。别的关口的记录不算。
-    主链上的连线（docs/queries/release-chain-links.rq）：两端里归这两个关口的，各自按上面取到的最新批准，被批的提交里都要已有这条
-    连线、且就是现在这份内容（端点自己没批过的已报端点，不再另报连线）；发布单元那一端归发布关口，不在这里查。
+    主链上的连线（docs/queries/release-chain-links.rq）：两端同属一个关口的，两端各自按上面取到的最新批准，被批的提交里都要已有
+    这条连线、且就是现在这份内容；两端分属需求、架构两个关口的（如服务到需求的实现），只看架构那一端。端点自己没批过的已报端点，
+    不再另报连线；发布单元那一端归发布关口，不在这里查。
     合并检查按 ADR-016 G4-4 不拦只改连线的，拦在这里。"""
     reqs = {r[2] for r in query(ctx, "release-to-capability.rq", release)}
     objs = reqs | {ac for (ac,) in ctx.rows(f"""SELECT DISTINCT ?ac WHERE {{ VALUES ?req {{ {" ".join(f"<{r}>" for r in reqs)} }}
@@ -168,9 +169,12 @@ def unapproved(repo, commit, ctx, release):
                 ok[x] = sigs
             else:
                 out.append(f"{name}没批过现在这份内容：{core.short(x)}")
-    # 端点自己没批过的上面已报，这里不重复；批过的端点都要带着这条连线现在这份内容
+    # 端点自己没批过的上面已报，这里不重复；要看的端点批过的，都要带着这条连线现在这份内容
     for _, rel, s, t in query(ctx, "release-chain-links.rq", release):
-        if not all(same(ok[e], rel) for e in (s, t) if e in ok):
+        ends = [e for e in (s, t) if e in objs or e in arch]
+        if len({e in arch for e in ends}) == 2:  # 一端需求关口、一端架构关口：只看架构端
+            ends = [e for e in ends if e in arch]
+        if not all(same(ok[e], rel) for e in ends if e in ok):
             out.append(f"连线没批过现在这份内容：{core.short(rel)}（{core.short(s)} → {core.short(t)}）")
     return out
 
