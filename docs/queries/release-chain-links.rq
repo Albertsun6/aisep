@@ -12,6 +12,8 @@ PREFIX am4:   <https://meta.linked.archi/archimate4/onto#>
 PREFIX aisep: <https://aisep.example/ont/aisep#>
 
 SELECT DISTINCT ?release ?rel ?s ?t WHERE {
+  # 先在子查询里把连线取定：FILTER 管的是整个组，放在外面的话，没取到值的 ?rel 会和下面的三元组接上，把模型里的每条关系都带出来
+  { SELECT DISTINCT ?release ?rel WHERE {
   ?release a/rdfs:subClassOf* aisep:Deployable .
   ?first a/rdfs:subClassOf* am4:Realization ; arch:source ?release ; arch:target ?x .
   {
@@ -45,6 +47,7 @@ SELECT DISTINCT ?release ?rel ?s ?t WHERE {
   BIND(IF(?part = "first", ?first, IF(?part = "rr", ?rr, IF(?part = "rc", ?rc, IF(?part = "a1", ?a1,
        IF(?part = "a2", ?a2, IF(?part = "r2", ?r2, IF(?part = "acs", ?acs, ?agg))))))) AS ?rel)
   FILTER(BOUND(?rel))
+  } }
   ?rel arch:source ?s ; arch:target ?t .
 }
 ORDER BY ?release ?rel ?s ?t

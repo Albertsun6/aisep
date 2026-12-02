@@ -118,6 +118,15 @@ def test_a2_architecture_elements(tmp_path):
     assert quads and arch_elements(ctx, 1) == set()
 
 
+def test_a2_chain_links(tmp_path):
+    """主链连线按路取全，外加需求到验收标准的聚合；验证（测试用例到验收标准）不在里面。"""
+    ctx = ctx_of(tmp_path, fixture_model())
+    for i, (name, (_, links)) in enumerate(SHAPES.items()):
+        rows = lifecycle.query(ctx, "release-chain-links.rq", f"{BASE}r{i}")
+        assert sorted(rows) == sorted([f"{BASE}r{i}", f"{BASE}rel-{s}{i}-{t}{i}", f"{BASE}{s}{i}", f"{BASE}{t}{i}"]
+                                      for _, s, t in links + [("", "req", "ac")]), name
+
+
 @pytest.mark.parametrize("route", [DIRECT, LAYERED, PROCESS], ids=["直连", "分层", "流程"])
 def test_a2_any_link_removed_bad(tmp_path, route):
     """走这条路的每种形态，主链上任删一条连线，能力都变 0，发布缺口也报出来。"""
@@ -510,7 +519,7 @@ def test_a4_link_only_new_end_approved_bad(tmp_path, monkeypatch):
 
 
 def test_a4_facts_after_approval_links_ok(tmp_path, monkeypatch):
-    """两个关口都批过之后补测试结果、反馈（连到发布单元）：不在主链连线里，不用重批。"""
+    """两个关口都批过之后补测试结果、反馈（连到发布单元）、新的测试用例（验证连到已批的验收标准）：不在主链连线里，不用重批。"""
     monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
     repo, ev = model_repo(tmp_path / "r")
     approve_requirements(repo, ev)
@@ -518,9 +527,12 @@ def test_a4_facts_after_approval_links_ok(tmp_path, monkeypatch):
     m = repo / "models" / "fx" / "m.ttl"
     text = m.read_text(encoding="utf-8")
     again = re.search(r":tr0 a [^\n]*\n", text).group().replace(":tr0 a", ":tr0b a").replace("2026-11-30T10:00:00Z", "2026-11-30T11:00:00Z")
+    again += again.replace(":tr0b a", ":trNew a").replace(":tc0 ;", ":tcNew ;")
     m.write_text(text + again + "".join(f":{local} a {typ} ; arch:inModel <{BASE}> {rest} .\n" for local, typ, rest in (
         ("feedback1", "am4:Assessment", '; skos:prefLabel "反馈：十万太高"@zh'),
-        ("rel-feedback1-about-r0", "am4:Association", "; arch:source :feedback1 ; arch:target :r0"))), encoding="utf-8")
+        ("rel-feedback1-about-r0", "am4:Association", "; arch:source :feedback1 ; arch:target :r0"),
+        ("tcNew", "aisep:TestCase", '; skos:prefLabel "新测试"@zh'),
+        ("rel-tcNew-ac0", "aisep:Verification", "; arch:source :tcNew ; arch:target :ac0"))), encoding="utf-8")
     commit_all(repo, "批后事实")
     assert lifecycle.release_problems(str(repo), BASE + "r0") == []
 
