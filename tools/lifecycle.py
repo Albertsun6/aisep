@@ -4,7 +4,7 @@
                                             骨架有没有断档、部署标签格式对不对、发布单元查到哪些能力；--release 的那个必须查得到；
                                             --at 时按那个提交的模型查能力
   lifecycle.py release-check --release IRI [--at 提交]
-                                            在 --at（缺省 HEAD）的干净检出上查发布缺口、需求与验收批了没，并检出版本里的提交真跑应用测试
+                                            在 --at（缺省 HEAD）的干净检出上查发布缺口、需求与架构关口批了没，并检出版本里的提交真跑应用测试
   lifecycle.py release --release IRI [--worktree DIR]
                                             发布准备：在远端主分支上先 release-check，过了才 aisep.release prepare
   lifecycle.py release --release IRI --branch approval/release-…
@@ -136,20 +136,24 @@ def run_tests(top, subpath):
 
 
 def unapproved(repo, commit, ctx, release):
-    """主链上的需求和它们的验收标准里，需求关口没批的：commit 的模型里，列了它或它所在整个模型的需求关口记录，最新的要是批准，
-    且被批的提交里它就是现在这份内容（整模型批准之后新加的、批后又改的都不算）。"""
+    """主链上没批的，分两个关口：需求和它们的验收标准归需求关口，三条路上的应用、角色、功能、服务、数据对象、业务对象、流程和能力
+    （docs/queries/release-architecture.rq）归架构关口。commit 的模型里，列了它或它所在整个模型的、同一关口的记录，最新的要是批准，
+    且被批的提交里它就是现在这份内容（整模型批准之后新加的、批后又改的都不算）。别的关口的记录不算。"""
     reqs = {r[2] for r in query(ctx, "release-to-capability.rq", release)}
     objs = reqs | {ac for (ac,) in ctx.rows(f"""SELECT DISTINCT ?ac WHERE {{ VALUES ?req {{ {" ".join(f"<{r}>" for r in reqs)} }}
         ?g a/rdfs:subClassOf* am4:Aggregation ; arch:source ?req ; arch:target ?ac . ?ac a/rdfs:subClassOf* aisep:AcceptanceCriterion }}""")}
+    arch = {el for _, el in query(ctx, "release-architecture.rq", release)}
     side, classes, bad, out = mc._side(repo, commit), mc._subclasses(mc.RECORD, ctx), ctx.approval_problems(), []
     recs = [mc._record(side, i) for i in side.sig if mc._has_type(side, i, mc.RECORD, classes) and i not in bad]
-    recs = [r for r in recs if r["gate"] == core.AISEP + "GateRequirements"]
+    recs = [r for r in recs if r["gate"] in (core.AISEP + "GateRequirements", core.AISEP + "GateArchitecture")]
     seen = {ev: mc._side(repo, ev).sig for ev in {r["evidence"] for r in recs} if mc._is_commit(repo, ev) and mc._is_ancestor(repo, ev, commit)}
-    for x in sorted(objs):
-        mine = [r for r in recs if {x, *mc._named(side, x, mc.IN_MODEL)} & set(r["approves"])]
-        newest = [r for r in mine if r["time"] == max(m["time"] for m in mine)]
-        if not newest or any(r["decision"] != mc.APPROVED or seen.get(r["evidence"], {}).get(x) != side.sig[x] for r in newest):
-            out.append(f"需求关口没批过现在这份内容：{core.short(x)}")
+    for gate, name, xs in (("GateRequirements", "需求关口", objs), ("GateArchitecture", "架构关口", arch)):
+        mine_gate = [r for r in recs if r["gate"] == core.AISEP + gate]
+        for x in sorted(xs):
+            mine = [r for r in mine_gate if {x, *mc._named(side, x, mc.IN_MODEL)} & set(r["approves"])]
+            newest = [r for r in mine if r["time"] == max(m["time"] for m in mine)]
+            if not newest or any(r["decision"] != mc.APPROVED or seen.get(r["evidence"], {}).get(x) != side.sig[x] for r in newest):
+                out.append(f"{name}没批过现在这份内容：{core.short(x)}")
     return out
 
 
