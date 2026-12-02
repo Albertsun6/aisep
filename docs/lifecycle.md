@@ -72,6 +72,8 @@ release-check 的 SUMMARY 行：
 已知问题：
 ```
 
+`release --branch`（即 `aisep.release publish`）开的批准专用 PR，说明里已带这张清单：发布单元（含包地址）、提交（被发布的提交 R）、release-check 的 SUMMARY 行由脚本填，其余几项写着「合并前由人补」。驳回的 PR 也带，SUMMARY 行写「驳回，没跑」。
+
 ## 7 反馈一行登记
 
 写成 `am4:Assessment` 的名称：`<日期> <版本> <谁（写角色，不写真名）> <说了什么>`，定义里写去处（转哪条需求，或为什么不做）。
@@ -82,8 +84,8 @@ release-check 的 SUMMARY 行：
 |---|---|
 | `$PY tools/lifecycle.py check [--release IRI] [--at 提交]` | 核对第 1 节的表、部署标签格式；列出各发布单元查到的需求和能力，`--at` 时按那个提交的模型（看旧版本的主链用它的发布标签） |
 | `$PY tools/lifecycle.py release-check --release IRI` | 发布前跑：在提交的干净检出上查发布缺口、主链上的需求和验收标准（需求关口）与应用、角色、功能、服务、数据对象、业务对象、流程、能力（架构关口）批了没、主链连线在两端的批准里是不是现在这份内容，并检出版本里的提交真跑应用测试；有缺口退出码 1，就不去申请发布 |
-| `$PY tools/lifecycle.py release --release IRI [--worktree DIR]` | 发布准备只用这一条：在远端主分支头上先 `release-check`，没过就退出、不拉分支；过了才调用 `aisep.release prepare` |
-| `$PY tools/lifecycle.py release --release IRI --branch approval/release-…` | 人点完之后用：在被批的提交上再 `release-check`，并核对批的恰好是这一个版本，没过就不打标签、不推送；过了才调用 `aisep.release publish`。驳回的照样推送、不打标签 |
+| `$PY tools/lifecycle.py release --release IRI [--worktree DIR]` | 发布准备只用这一条：调用 `aisep.release prepare`，它在远端主分支头上先 `release-check`，没过就退出、不拉分支 |
+| `$PY tools/lifecycle.py release --release IRI --branch approval/release-…` | 人点完之后用：调用 `aisep.release publish`，它在被批的提交上再 `release-check`，并核对批的恰好是这一个版本，没过就不打标签、不推送、不开 PR；开的 PR 说明带第 6 节的清单。驳回的照样推送、不打标签 |
 | `$PY tools/lifecycle.py old-tags` | 旧发布标签用当时的规则必须过；用今天的规则只报告，变红的话，在改规则的那个 PR 里写搬迁步骤 |
 | `$PY tools/lifecycle.py selftest` | 本表各条的正反例 |
 | `$PY tools/deploy.py deploy --release IRI [--port N] [--push]` | 只部署到本机 127.0.0.1：从发布标签的提交取干净检出，新版先在临时端口健康，才停旧版、在正式端口起新版；不健康旧版照旧在线 |
@@ -96,6 +98,8 @@ release-check 的 SUMMARY 行：
 主链连线（`docs/queries/release-chain-links.rq`）：三条路上的实现（含子类，如 `ddd:SubdomainImplementation`）、指派、访问，以及这些需求到验收标准的聚合。每条连线的两端里归需求关口或架构关口的，各自按上面取到的最新批准（同一关口、最新一条是批准、被批的提交是被查提交的祖先），被批的提交里都要已有这条连线，且内容就是现在这份；两端都要，免得「先改连线、再只批新的一端」混过去。发布单元那一端归发布关口，这里只看另一端。端点自己没批过的只报端点，不再另报连线。批后改了连线、删掉旧关系用新 IRI 重连、整模型批准之后改连线，都算缺口，文案是「连线没批过现在这份内容：<关系>（<源> → <目标>）」。验证、测试结果、反馈这些批后事实不在主链连线里，照旧不查。
 
 这一条与 ADR-016 G4-4 的关系：G4-4 定的是元素级批准不覆盖以它为端点的限定关系，只改连线不触发合并检查对端点元素的重批，这一点不变，合并检查照样放行；发布是另一个关口，`release-check` 在发布前把主链连线算进端点元素的批准里查，拦在发布这一步。主链以外的连线（如代码追溯 `aisep:Implementation`）不查，G4-4 的理由仍成立。
+
+这两步的检查在 `aisep/release.py` 里，直接跑 `$PY -P tools/pyrun.py aisep.release prepare --release IRI` 或 `publish --branch …` 也一样先查、有缺口就停（`publish` 不给 `--release` 时取批准记录批的那一个）。
 
 `release-check` 会执行被查提交里的测试代码，只对自己仓库的提交跑。`deploy.py` 读批准、标签、模型都以主分支为准（有 `origin/main` 就用它），先 `git fetch --tags`。
 

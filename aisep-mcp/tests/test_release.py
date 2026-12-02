@@ -1,6 +1,8 @@
 """aisep.release: the session's release gate steps (§5.9 steps 1, 3, 5; workbench:adrReleaseStepsBySessionScript).
 Each test names the workbench acceptance criterion it verifies. Topo gives a tmp repo with a local bare `origin`;
-`gh` is a stub that records its arguments, so nothing reaches GitHub."""
+`gh` is a stub that records its arguments, so nothing reaches GitHub. The procurement fixture has no release unit, so
+the release check (tools/lifecycle.py release_problems) is stubbed to pass here and its calls recorded; the real check
+on compliant and failing data is tested in test_lifecycle.py (test_a4_direct_*)."""
 import json, os, stat
 from datetime import datetime, timezone
 
@@ -13,6 +15,13 @@ from fixtures.topology import M, Topo
 NOW = datetime(2026, 11, 20, 11, 0, 0, tzinfo=timezone.utc)
 PUB_NOW = datetime(2026, 11, 21, 9, 0, 0, tzinfo=timezone.utc)  # publish's merge-time check clock
 BOSS = M + "chiefArchitect"
+
+
+@pytest.fixture(autouse=True)
+def checks(monkeypatch):
+    calls = []
+    monkeypatch.setattr(release, "_release_check", lambda *a: calls.append(a) or [])
+    return calls
 
 
 @pytest.fixture
@@ -62,18 +71,19 @@ def refused(t, name, gh, reason):
     return e.value
 
 
-def test_prepare_branches_from_remote_main(t, tmp_path):
+def test_prepare_branches_from_remote_main(t, tmp_path, checks):
     t.add_element("localOnly", "只在本地")  # local main ahead of origin/main: R must be the remote's
     r = t.rev("refs/remotes/origin/main")
-    out = release.prepare(str(t.root), now=NOW, worktree=str(tmp_path / "w"))
+    out = release.prepare(str(t.root), now=NOW, release=M + "quoteApproval", worktree=str(tmp_path / "w"))
+    assert checks == [(os.path.realpath(t.root), M + "quoteApproval", r, None)]  # the release check ran on that very R
     assert out["evidence"] == r != t.rev("refs/heads/main")
     assert out["branch"] == f"approval/release-{r[:7]}-20261120110000"
     assert t.rev(f"refs/heads/{out['branch']}") == r and os.path.isdir(out["worktree"])
 
 
-def test_acTagOnApprovedRelease_and_acApprovedReleasePushed_with_record_approval(t, tmp_path, gh):
+def test_acTagOnApprovedRelease_and_acApprovedReleasePushed_with_record_approval(t, tmp_path, gh, checks):
     """End to end with the real record_approval: prepare, approve GateRelease, publish."""
-    prep = release.prepare(str(t.root), now=NOW, worktree=str(tmp_path / "w-release"))
+    prep = release.prepare(str(t.root), now=NOW, release=M + "quoteApproval", worktree=str(tmp_path / "w-release"))
     r = prep["evidence"]
     res = approval.governance_record_approval(
         T.Config(allow_roots=(str(tmp_path),)), model="procurement", gate="GateRelease", decision="Approved",
@@ -81,6 +91,7 @@ def test_acTagOnApprovedRelease_and_acApprovedReleasePushed_with_record_approval
         now=NOW)
     assert res["evidence"] == r and res["activity"] is None
     out = publish(t, prep["branch"], gh)
+    assert checks[-1] == (os.path.realpath(t.root), M + "quoteApproval", r, [M + "quoteApproval"])
     tag = f"release/20261120-{r[:7]}"
     assert out["decision"] == "批准" and out["tag"] == tag and out["tagCreated"] is True
     assert t.rev(f"refs/tags/{tag}^{{commit}}") == r and remote_tag(t, tag) == r
@@ -90,9 +101,10 @@ def test_acTagOnApprovedRelease_and_acApprovedReleasePushed_with_record_approval
     assert args[args.index("--base") + 1] == "main" and out["pr"] == "https://example.invalid/pull/1"
 
 
-def test_acNoTagOnRejectedRelease_and_acRejectedReleasePushed(t, gh):
+def test_acNoTagOnRejectedRelease_and_acRejectedReleasePushed(t, gh, checks):
     name, r = release_branch(t, decision="Rejected")
     out = publish(t, name, gh)
+    assert checks == []  # a rejection gets no tag, so no release check either
     assert out["decision"] == "驳回" and out["tag"] is None
     assert t.git("tag", "-l", "release/*") == "" and t.git("ls-remote", "--tags", "origin") == ""
     assert remote_branch(t, name) == t.rev(f"refs/heads/{name}")
