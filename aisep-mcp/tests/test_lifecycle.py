@@ -1,5 +1,5 @@
 """全生命周期骨架 A1–A7 与报价小应用 F4 的正反例（docs/lifecycle.md；一条命令：tools/lifecycle.py selftest）。
-反例共 34 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
+反例共 35 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
 模型夹具写在这里，不动 models/；仓库夹具都在 tmp_path 里。"""
 import copy, importlib.util, math, os, re, shutil, subprocess, sys, tomllib
 from datetime import datetime, timezone
@@ -515,6 +515,32 @@ def test_a4_link_only_new_end_approved_bad(tmp_path, monkeypatch):
     approve_requirements(repo, c2, [BASE + "capX"], gate="GateArchitecture", hour=12)
     assert check() == link_gaps(("rel-svc0-cap0", "svc0", "capX"))
     approve_requirements(repo, c2, [BASE + "svc0"], gate="GateArchitecture", hour=13)
+    assert check() == []
+
+
+def test_a4_split_requirements_then_architecture_bad(tmp_path, monkeypatch):
+    """docs/lifecycle.md 的 1.0 三个 PR：PR1 只有需求和验收标准，在 PR1 上点需求关口；PR2 补上发布单元、应用、能力和连线，
+    在 PR2 上点架构关口。应用到需求的实现连线，需求那一端在 PR1 上批时还没有，报这条连线；在 PR2 上再点一次需求关口才没有缺口。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    repo = tmp_path / "r"
+    init_repo(repo)
+    (repo / "x").write_text("x")
+    code = commit_all(repo, "code")
+    (repo / "models" / "fx").mkdir(parents=True)
+    m = repo / "models" / "fx" / "m.ttl"
+    full = fixture_model({"夹具": (f"pkg:github/example/repo@{code}#apps/quote", DIRECT)}, commit=code)
+    later = (":r0 ", ":bc0 ", ":cap0 ", "rel-r0-bc0", "rel-bc0-req0", "rel-bc0-cap0")
+    pr1_text = "".join(line for line in full.splitlines(True) if not any(x in line for x in later))
+    assert ":req0 " in pr1_text and ":ac0 " in pr1_text and "rel-bc0-req0" not in pr1_text
+    m.write_text(pr1_text, encoding="utf-8")
+    pr1 = commit_all(repo, "PR1 需求")
+    approve_requirements(repo, pr1)
+    m.write_text(full, encoding="utf-8")
+    pr2 = commit_all(repo, "PR2 架构")
+    approve_requirements(repo, pr2, ARCH0, gate="GateArchitecture", hour=11)
+    check = lambda: lifecycle.release_problems(str(repo), BASE + "r0")
+    assert check() == link_gaps(("rel-bc0-req0", "bc0", "req0"))
+    approve_requirements(repo, pr2, [BASE + "req0"], hour=12)
     assert check() == []
 
 
