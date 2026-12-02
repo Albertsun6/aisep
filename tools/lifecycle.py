@@ -199,24 +199,18 @@ def release_problems(repo, release, at="HEAD", approves=None):
 
 
 def release_step(repo, release, branch, worktree):
-    """先 release-check，过了才调用 aisep.release 的 prepare（没给分支）或 publish（给了分支）。驳回的记录照样 publish：不打标签。"""
-    if branch:
-        _, at, rec = release_gate._release_record(repo, branch)
-        problems = release_problems(repo, release, at, rec["approves"]) if rec["decision"] == mc.APPROVED else []
-    else:
-        at = release_gate._fetch_main(repo, "origin", "main")
-        problems = release_problems(repo, release, at)
+    """调用 aisep.release 的 prepare（没给分支）或 publish（给了分支）；两步在动手前都先跑 release_problems（在 aisep.release 里，
+    直接调它也一样），有缺口就逐条返回。驳回的记录照样 publish：不打标签。"""
     now = datetime.now(timezone.utc)
-    if problems:
-        return problems
-    if branch:
-        out = release_gate.publish(repo, branch, now=now, gh=os.environ.get("AISEP_GH", "gh"))
-    else:
-        out = release_gate.prepare(repo, now=now, worktree=worktree)
-        if out["evidence"] != at:  # 查完之后主分支前进了：没查过的提交不留发布分支
-            _git(repo, "worktree", "remove", out["worktree"])
-            _git(repo, "branch", "-D", out["branch"])
-            return [f"查完之后主分支从 {at[:7]} 前进到了 {out['evidence'][:7]}，再跑一次"]
+    try:
+        if branch:
+            out = release_gate.publish(repo, branch, now=now, release=release, gh=os.environ.get("AISEP_GH", "gh"))
+        else:
+            out = release_gate.prepare(repo, now=now, release=release, worktree=worktree)
+    except release_gate.ReleaseError as e:
+        if e.problems:
+            return e.problems
+        raise
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return []
 

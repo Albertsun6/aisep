@@ -1,7 +1,7 @@
 """全生命周期骨架 A1–A7 与报价小应用 F4 的正反例（docs/lifecycle.md；一条命令：tools/lifecycle.py selftest）。
-反例共 35 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
+反例共 41 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
 模型夹具写在这里，不动 models/；仓库夹具都在 tmp_path 里。"""
-import copy, importlib.util, math, os, re, shutil, subprocess, sys, tomllib
+import copy, importlib.util, json, math, os, re, shutil, subprocess, sys, tomllib
 from datetime import datetime, timezone
 
 import pytest
@@ -9,7 +9,7 @@ import pytest
 from conftest import ROOT, commit_all, git, init_repo
 from fixtures.topology import AM4, M, Topo, element_ttl
 
-from aisep import core, mergecheck
+from aisep import core, mergecheck, release
 
 _spec = importlib.util.spec_from_file_location("lifecycle", os.path.join(ROOT, "tools", "lifecycle.py"))
 lifecycle = importlib.util.module_from_spec(_spec)
@@ -605,20 +605,111 @@ def test_a4_release_step(ready):
 
 
 def test_a4_release_step_bad(ready):
-    """批的不是这个版本：不打标签、不推送；主分支上测试没过：不准备发布分支。"""
+    """批的不是这个版本：不打标签、不推送；主分支上测试没过、架构没批：不准备发布分支，缺口逐条一行打印，gaps= 等于条数。"""
     t = ready
     rc, out = release_cmd(t, "--worktree", str(t.tmp / "wt"))
     assert rc == 0, out
     before = t.git("ls-remote", "origin")
     rc, out = release_cmd(t, "--branch", approve_release(t, [BASE]))
     assert rc == 1 and "批的不是这一个版本" in out and t.git("ls-remote", "origin") == before, out
-    t.write("models/fx/m.ttl", t.read("models/fx/m.ttl").replace("VerdictPassed", "VerdictFailed"))
-    t.commit_all("测试没过")
-    t.push("main")
+    break_main(t, "测试没过")
+    break_main(t, "架构没批")
+    gaps = lifecycle.release_problems(str(t.root), BASE + "r0")
+    assert len(gaps) >= 2 and any("最近一次测试结果不是通过" in g for g in gaps) and arch_gaps("bc")[0] in gaps, gaps
     was = t.git("branch", "--list", "approval/*")
     rc, out = release_cmd(t, "--worktree", str(t.tmp / "wt2"))
-    assert rc == 1 and "最近一次测试结果不是通过" in out and t.git("branch", "--list", "approval/*") == was and not (t.tmp / "wt2").exists(), out
+    assert rc == 1 and t.git("branch", "--list", "approval/*") == was and not (t.tmp / "wt2").exists(), out
+    lines = [line for line in out.splitlines() if line.startswith(("[缺口]", "SUMMARY"))]
+    assert lines == [f"[缺口] {g}" for g in gaps] + [f"SUMMARY release gaps={len(gaps)} result=FAIL"], out
+    assert "release-check-failed" not in out, out
 
+
+
+# 直接调 aisep.release（不经 lifecycle.py release）：prepare、publish 动手前同样跑 release-check
+
+def recording_gh(t):
+    """记下参数的假 gh：(路径, 参数文件)。"""
+    log, p = t.tmp / "gh-args.json", t.tmp / "gh-rec"
+    p.write_text(f"#!{sys.executable}\nimport json, sys\njson.dump(sys.argv[1:], open({str(log)!r}, 'w'))\n"
+                 "print('https://example.invalid/pr/1')\n")
+    p.chmod(0o755)
+    return str(p), log
+
+
+def break_main(t, case):
+    """在 ready 的主分支上弄出一处缺口并推送；返回应报的那一条（测试没过只取文案里的一段）。"""
+    m = "models/fx/m.ttl"
+    if case == "测试没过":
+        t.write(m, t.read(m).replace("VerdictPassed", "VerdictFailed"))
+        t.commit_all(case)
+        want = "最近一次测试结果不是通过"
+    elif case == "架构没批":  # 更新的一条架构关口记录驳回了 bc0
+        t.approve("GateArchitecture", [f"<{BASE}bc0>"], t.rev(), decision="Rejected", at="2026-11-20T12:00:00Z")
+        want = arch_gaps("bc")[0]
+    else:  # 批后改了主链上的一条连线
+        old = "arch:source :bc0 ; arch:target :cap0 ."
+        text = t.read(m)
+        assert text.count(old) == 1
+        t.write(m, text.replace(old, old[:-1] + '; skos:prefLabel "批后改过"@zh .'))
+        t.commit_all(case)
+        want = link_gaps(("rel-bc0-cap0", "bc0", "cap0"))[0]
+    t.push("main")
+    return want
+
+
+def release_branch_at_main(t):
+    """不经 prepare，在远端主分支头上拉发布批准分支，由样例人员批 r0；返回分支名。"""
+    r = t.rev("refs/heads/main")
+    name = f"approval/release-{r[:7]}-20261202000000"
+    t.git("worktree", "add", "-q", "-b", name, str(t.tmp / "wt"), r)
+    assert approve_release(t, [BASE + "r0"]) == name
+    return name
+
+
+def checklist_labels():
+    """docs/lifecycle.md 第 6 节模板里的各项（冒号前的部分）。"""
+    block = skeleton().split("## 6 发布清单模板", 1)[1].split("```", 2)[1]
+    return [line.rstrip("：") for line in block.strip().splitlines()]
+
+
+def test_a4_direct_release_step(ready):
+    """数据合规时直接调 aisep.release：prepare 拉分支；批的就是这个版本，publish 打标签、推送；PR 说明带第 6 节的发布清单，
+    发布单元（含包地址）、提交、release-check 的 SUMMARY 行已填。"""
+    t = ready
+    gh, log = recording_gh(t)
+    prep = release.prepare(str(t.root), now=datetime.now(timezone.utc), release=BASE + "r0", worktree=str(t.tmp / "wt"))
+    r = prep["evidence"]
+    assert approve_release(t, [BASE + "r0"]) == prep["branch"]
+    out = release.publish(str(t.root), prep["branch"], now=datetime.now(timezone.utc), gh=gh)
+    assert out["tagCreated"] and out["tag"] in t.git("ls-remote", "--tags", "origin")
+    args = json.loads(log.read_text())
+    body = args[args.index("--body") + 1]
+    labels = checklist_labels()
+    assert len(labels) == 7 and all(f"\n{label}：" in body for label in labels), body
+    purl = t.read("models/fx/m.ttl").split('aisep:packageUrl "', 1)[1].split('"', 1)[0]
+    assert f"版本与发布单元：`{BASE}r0`（`{purl}`）\n" in body and f"提交（40 位）：{r}\n" in body, body
+    assert "release-check 的 SUMMARY 行：`SUMMARY release-check gaps=0 result=PASS`" in body, body
+
+
+@pytest.mark.parametrize("case", ["测试没过", "架构没批", "连线没批"])
+@pytest.mark.parametrize("step", ["prepare", "publish"])
+def test_a4_direct_release_step_bad(ready, step, case):
+    """不经 lifecycle.py release、直接调 aisep.release：测试没过、架构没批、连线没批，prepare 不拉分支，
+    publish 不打标签、不推送、不开 PR。"""
+    t = ready
+    want = break_main(t, case)
+    gh, log = recording_gh(t)
+    name = release_branch_at_main(t) if step == "publish" else None
+    before, branches = t.git("ls-remote", "origin"), t.git("branch", "--list", "approval/*")
+    with pytest.raises(release.ReleaseError) as e:
+        if step == "prepare":
+            release.prepare(str(t.root), now=datetime.now(timezone.utc), release=BASE + "r0", worktree=str(t.tmp / "wt"))
+        else:
+            release.publish(str(t.root), name, now=datetime.now(timezone.utc), gh=gh)
+    assert e.value.reason == "release-check-failed" and any(want in p for p in e.value.problems), e.value.message
+    assert t.git("ls-remote", "origin") == before and t.git("tag", "-l", "release/*") == "" and not log.exists()
+    assert t.git("branch", "--list", "approval/*") == branches
+    assert step == "publish" or not (t.tmp / "wt").exists()
 
 # ---------------------------------------------------------------- 密钥扫描规则（.gitleaks.toml）；样例拆开拼接，免得扫描器对这个文件误报
 
