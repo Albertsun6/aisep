@@ -151,4 +151,4 @@ Co-Authored-By: <模型名> <noreply@anthropic.com>
 | `docs/methodology.md` §10.7「DevOps 延伸……未定」 | 第 3、5 节：部署发布用发布单元和标签接进追溯链 |
 | `docs/methodology.md` §10.1 的推荐元素与关系，用在要发布的应用上时 | 第 2 节：起点改成发布单元；已有三条链路的模型不动 |
 | `docs/adm/governance/template.md` 第 3 节「发布上线」一行 | 第 4 节发布缺口：多要求结果对上版本的提交；追得到的需求下非 Must 的验收标准也算缺口 |
-| `docs/mcp-interface.md` 发布关口第 5 条里会话怎么调 prepare、publish | 第 8 节：改经 `lifecycle.py release`，先检查再调；`aisep/release.py` 不动 |
+| `docs/mcp-interface.md` 发布关口第 5 条里会话怎么调 prepare、publish | 第 8 节：会话经 `lifecycle.py release` 调；发布前检查在 `aisep/release.py` 的 prepare、publish 里，直接调它们也先查、有缺口就停 |

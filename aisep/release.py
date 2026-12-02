@@ -157,16 +157,17 @@ def publish(repo, branch, *, now, release=None, remote="origin", main="main", gh
     if problems:
         raise ReleaseError("merge-check-failed", "合并时校验不通过，不打标签、不推送：" +
                            "；".join(f"{p['reason']}：{p['message']}" for p in problems))
+    # PR 说明（含要解析模型的发布清单）在打标签、推送之前算好：这一步出错时还没有任何副作用
+    verdict = DECISIONS[rec["decision"]]
+    body = (f"发布关口{verdict}（批准专用 PR，ADR-021 第 1 款）。\n\n- 被发布的提交 R：`{r}`\n- 批准记录：`{rec['iri']}`\n"
+            f"- 批准提交：`{tip}`\n- release 标签：{f'`{tag}`' if tag else '无（驳回不打标签）'}\n" +
+            _checklist(repo, r, rec["approves"], f"`{CHECK_SUMMARY}`（打标签前在 R 上跑）" if approved else "驳回，没跑（不打标签）"))
     created = False
     if tag and local is None and far is None:  # a remote tag already on R is reused as it is, not copied locally
         _git(repo, "tag", tag, r)
         created = True
     refspecs = [f"{tip}:refs/heads/{branch}"] + ([f"refs/tags/{tag}:refs/tags/{tag}"] if tag and far is None else [])
     _git(repo, "push", "--atomic", remote, *refspecs)
-    verdict = DECISIONS[rec["decision"]]
-    body = (f"发布关口{verdict}（批准专用 PR，ADR-021 第 1 款）。\n\n- 被发布的提交 R：`{r}`\n- 批准记录：`{rec['iri']}`\n"
-            f"- 批准提交：`{tip}`\n- release 标签：{f'`{tag}`' if tag else '无（驳回不打标签）'}\n" +
-            _checklist(repo, r, rec["approves"], f"`{CHECK_SUMMARY}`（打标签前在 R 上跑）" if approved else "驳回，没跑（不打标签）"))
     try:
         p = subprocess.run([gh, "pr", "create", "--base", main, "--head", branch,
                             "--title", f"approval：发布关口{verdict} {r[:7]}", "--body", body],

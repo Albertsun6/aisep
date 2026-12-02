@@ -605,19 +605,23 @@ def test_a4_release_step(ready):
 
 
 def test_a4_release_step_bad(ready):
-    """批的不是这个版本：不打标签、不推送；主分支上测试没过：不准备发布分支。"""
+    """批的不是这个版本：不打标签、不推送；主分支上测试没过、架构没批：不准备发布分支，缺口逐条一行打印，gaps= 等于条数。"""
     t = ready
     rc, out = release_cmd(t, "--worktree", str(t.tmp / "wt"))
     assert rc == 0, out
     before = t.git("ls-remote", "origin")
     rc, out = release_cmd(t, "--branch", approve_release(t, [BASE]))
     assert rc == 1 and "批的不是这一个版本" in out and t.git("ls-remote", "origin") == before, out
-    t.write("models/fx/m.ttl", t.read("models/fx/m.ttl").replace("VerdictPassed", "VerdictFailed"))
-    t.commit_all("测试没过")
-    t.push("main")
+    break_main(t, "测试没过")
+    break_main(t, "架构没批")
+    gaps = lifecycle.release_problems(str(t.root), BASE + "r0")
+    assert len(gaps) >= 2 and any("最近一次测试结果不是通过" in g for g in gaps) and arch_gaps("bc")[0] in gaps, gaps
     was = t.git("branch", "--list", "approval/*")
     rc, out = release_cmd(t, "--worktree", str(t.tmp / "wt2"))
-    assert rc == 1 and "最近一次测试结果不是通过" in out and t.git("branch", "--list", "approval/*") == was and not (t.tmp / "wt2").exists(), out
+    assert rc == 1 and t.git("branch", "--list", "approval/*") == was and not (t.tmp / "wt2").exists(), out
+    lines = [line for line in out.splitlines() if line.startswith(("[缺口]", "SUMMARY"))]
+    assert lines == [f"[缺口] {g}" for g in gaps] + [f"SUMMARY release gaps={len(gaps)} result=FAIL"], out
+    assert "release-check-failed" not in out, out
 
 
 
