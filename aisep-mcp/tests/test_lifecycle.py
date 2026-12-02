@@ -1,5 +1,5 @@
 """全生命周期骨架 A1–A7 与报价小应用 F4 的正反例（docs/lifecycle.md；一条命令：tools/lifecycle.py selftest）。
-反例共 22 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
+反例共 24 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
 模型夹具写在这里，不动 models/；仓库夹具都在 tmp_path 里。"""
 import copy, importlib.util, math, os, re, shutil, subprocess, sys, tomllib
 from datetime import datetime, timezone
@@ -384,6 +384,37 @@ def test_a4_architecture_new_service_after_model_approval_bad(tmp_path, monkeypa
             ("rel-svcNew-cap0", "am4:Realization", "; arch:source :svcNew ; arch:target :cap0"))), encoding="utf-8")
     commit_all(repo, "整模型批准之后新加服务")
     assert check() == ["架构关口没批过现在这份内容：lifecycle-fixture:svcNew"]
+
+
+def test_a4_architecture_rejected_after_approval_bad(tmp_path, monkeypatch):
+    """架构关口先批了应用和能力，后来一条更新的记录驳回应用：应用是缺口，能力不是。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    repo, ev = model_repo(tmp_path / "r")
+    approve_requirements(repo, ev)
+    approve_requirements(repo, ev, ARCH0, gate="GateArchitecture", hour=11)
+    check = lambda: lifecycle.release_problems(str(repo), BASE + "r0")
+    assert check() == []
+    approve_requirements(repo, ev, [BASE + "bc0"], gate="GateArchitecture", decision="Rejected", hour=12)
+    assert check() == arch_gaps("bc")
+
+
+def test_a4_architecture_evidence_not_ancestor_bad(tmp_path, monkeypatch):
+    """架构关口记录的被批提交在另一条分支上（模型内容与被查的提交相同，但不是它的祖先）：不算批了；改指向祖先提交才算。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    repo, ev = model_repo(tmp_path / "r")
+    approve_requirements(repo, ev)
+    head = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "-b", "side", ev + "^")
+    git(repo, "checkout", "-q", ev, "--", "models/fx/m.ttl")
+    side = commit_all(repo, "另一条分支上内容相同的模型")
+    assert git(repo, "rev-parse", f"{side}:models/fx/m.ttl") == git(repo, "rev-parse", f"{ev}:models/fx/m.ttl")
+    git(repo, "checkout", "-q", "main")
+    assert git(repo, "rev-parse", "HEAD") == head
+    check = lambda: lifecycle.release_problems(str(repo), BASE + "r0")
+    approve_requirements(repo, side, ARCH0, gate="GateArchitecture", hour=11)
+    assert check() == arch_gaps("bc", "cap")
+    approve_requirements(repo, ev, ARCH0, gate="GateArchitecture", hour=12)
+    assert check() == []
 
 
 @pytest.fixture
