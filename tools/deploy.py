@@ -307,13 +307,19 @@ class Site:
         return why
 
     def stop(self, run):
-        """按 PID 停自己起的进程，每次发信号前核对启动时间；停不掉报错。"""
+        """按 PID 停自己起的进程，每次发信号前核对启动时间；停不掉报错。
+        进程看着已不在后，再等它的端口放出来（最多约 3 秒）：Linux 上进程退出途中先放内存、后关文件，这时 /proc 里命令行已读空，
+        监听口却还开着。等不到就照常返回，由调用方按「端口有别的进程在用」处理。"""
         for sig in (signal.SIGTERM, signal.SIGKILL):
             if self.running():
                 os.kill(run["pid"], sig)
             for _ in range(50):
                 if not self.running():
                     os.remove(self.run_file)
+                    for _ in range(30):
+                        if not listening(run["port"]):
+                            break
+                        time.sleep(0.1)
                     return
                 time.sleep(0.1)
         raise AisepError("INTERNAL", f"进程 {run['pid']} 停不掉")

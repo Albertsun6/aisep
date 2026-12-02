@@ -301,6 +301,21 @@ def test_port_kept_after_stop(shop):
     assert p.returncode == 0 and shop.live() == shop.commits[0], p.stdout + p.stderr
 
 
+@pytest.mark.parametrize("hold", [0.5, 6])
+def test_stop_waits_for_port_release(shop, hold):
+    """登记的进程已不在、监听口还开着（Linux 上退出途中先放内存后关文件）：短暂的算自己刚停的，等它放出来；
+    一直占着的仍报「别的进程在用」（反例）。这里由收到 SIGTERM 的应用 fork 一个继承监听口的子进程、再自己退出来造这个时序。"""
+    shop.release(("    server = make_server(", "    import signal, time\n    server = make_server("),
+                 ("        server.serve_forever()",
+                  f"        signal.signal(signal.SIGTERM, lambda *_: (os.fork() and os._exit(0), time.sleep({hold}), os._exit(0)))\n"
+                  "        server.serve_forever()"))
+    shop.ok("deploy", 0)
+    if hold < 1:
+        assert "已停用" in shop.ok("stop", 0) and not deploy.listening(shop.port)
+    else:
+        assert "还有别的进程在用" in shop.no("stop", 0) and shop.tags()[-1] == "action=disable result=fail"
+
+
 def test_code_differs_from_purl_bad(shop):
     """被批的提交里应用目录已不是包地址那个提交的内容。"""
     shop.release(late=[('"100000"', '"90000"')])
