@@ -1,0 +1,37 @@
+# expect: EV16: the source
+# Invalid: an Elaboration from an acceptance criterion; the specification is also properly elaborated, so only EV16 fires.
+@prefix skos:  <http://www.w3.org/2004/02/skos/core#> .
+@prefix arch:  <https://meta.linked.archi/core#> .
+@prefix am4:   <https://meta.linked.archi/archimate4/onto#> .
+@prefix aisep: <https://aisep.example/ont/aisep#> .
+@prefix :      <https://aisep.example/model/ext-verification-test/> .
+
+:model a arch:Model ;
+    skos:prefLabel "验证扩展测试模型"@zh .
+
+:reqOrg a am4:Requirement ;
+    arch:inModel :model ;
+    skos:prefLabel "报价按金额分级审批"@zh .
+
+:specLevel a aisep:Specification ;
+    arch:inModel :model ;
+    skos:prefLabel "报价审批分级规则"@zh .
+
+:elab1 a aisep:Elaboration ;
+    arch:inModel :model ;
+    arch:source :reqOrg ;
+    arch:target :specLevel .
+
+:acAt a aisep:AcceptanceCriterion ;
+    arch:inModel :model ;
+    skos:prefLabel "十万元整为一级审批"@zh .
+
+:aggReqAc a am4:Aggregation ;
+    arch:inModel :model ;
+    arch:source :reqOrg ;
+    arch:target :acAt .
+
+:elabFromAc a aisep:Elaboration ;
+    arch:inModel :model ;
+    arch:source :acAt ;
+    arch:target :specLevel .
