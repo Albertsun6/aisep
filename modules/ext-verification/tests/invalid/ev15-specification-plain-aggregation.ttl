@@ -1,0 +1,24 @@
+# expect: EV15:
+# Invalid: a specification only aggregated (plain am4:Aggregation) by the requirement; only aisep:Elaboration counts.
+@prefix skos:  <http://www.w3.org/2004/02/skos/core#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix arch:  <https://meta.linked.archi/core#> .
+@prefix am4:   <https://meta.linked.archi/archimate4/onto#> .
+@prefix aisep: <https://aisep.example/ont/aisep#> .
+@prefix :      <https://aisep.example/model/ext-verification-test/> .
+
+:model a arch:Model ;
+    skos:prefLabel "验证扩展测试模型"@zh .
+
+:reqOrg a am4:Requirement ;
+    arch:inModel :model ;
+    skos:prefLabel "报价按金额分级审批"@zh .
+
+:specLevel a aisep:Specification ;
+    arch:inModel :model ;
+    skos:prefLabel "报价审批分级规则"@zh .
+
+:agg a am4:Aggregation ;
+    arch:inModel :model ;
+    arch:source :reqOrg ;
+    arch:target :specLevel .

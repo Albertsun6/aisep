@@ -9,7 +9,7 @@
 @prefix :      <https://aisep.example/shapes/ext-verification#> .
 
 # L3 shapes for the verification extension (spec §6.5). SHACL Core only.
-# Each message starts with a rule id (EV1..EV14); every rule has a valid and an invalid fixture in tests/.
+# Each message starts with a rule id (EV1..EV15); every rule has a valid and an invalid fixture in tests/.
 # Shapes read the qualified relationship resources (arch:source/arch:target), never the generated direct
 # triples, so they give the same answer before and after `aisep build`.
 
@@ -111,6 +111,30 @@
         sh:maxCount 1 ;
         sh:datatype xsd:string ;
         sh:message "EV8: aisep:gherkin is optional, at most one, and a plain xsd:string." ;
+        sh:severity sh:Violation ;
+    ] .
+
+# v0.5.0 (AIOE design §7.4, 新19): a specification must hang under an organizational requirement — the target of
+# an aisep:Elaboration whose source is an am4:Requirement that is neither a Specification nor an AcceptanceCriterion.
+# A plain am4:Aggregation or am4:Composition does not count (the default impact mode would miss the specification),
+# nor does hanging only under another specification or a criterion. sh:targetClass also reaches subclasses of
+# aisep:Specification.
+:SpecificationShape a sh:NodeShape ;
+    sh:targetClass aisep:Specification ;
+    sh:property [
+        sh:path [ sh:inversePath arch:target ] ;
+        sh:qualifiedValueShape [
+            sh:class aisep:Elaboration ;
+            sh:property [
+                sh:path arch:source ;
+                sh:minCount 1 ;
+                sh:class am4:Requirement ;
+                sh:not [ sh:class aisep:Specification ] ;
+                sh:not [ sh:class aisep:AcceptanceCriterion ] ;
+            ] ;
+        ] ;
+        sh:qualifiedMinCount 1 ;
+        sh:message "EV15: a Specification must be elaborated by an organizational requirement (target of an aisep:Elaboration whose source is an am4:Requirement that is neither a Specification nor an AcceptanceCriterion)." ;
         sh:severity sh:Violation ;
     ] .
 

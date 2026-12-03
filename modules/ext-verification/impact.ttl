@@ -2,3 +2,7 @@
 
 # Spec §9: the test depends on what it verifies (source depends on target).
 aisep:Verification aisep:dependency aisep:Backward .
+
+# v0.5.0 (AIOE design §7.3, 新17): a requirement change may break its specifications and a specification
+# change may break the requirement it elaborates, so the default mode traverses both ways (am4:Aggregation is Backward).
+aisep:Elaboration aisep:dependency aisep:Both .
