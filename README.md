@@ -5,6 +5,9 @@ AI 驱动的软件工程平台：统一模型仓库（ArchiMate 4.0 枢纽 + BPM
 AISEP 是 AIOE（AI Organization Engineering）里做软件的那一部分。
 AISEP is the software-engineering part of AIOE (AI Organization Engineering).
 
+AIOE 的正式编号以 https://w3id.org/aioe/ 开头。
+Formal AIOE identifiers begin with https://w3id.org/aioe/ .
+
 | 目录 | 内容 |
 |---|---|
 | `docs/` | 原则、方法论、元模型规范、决策记录（ADR）、MCP 接口设计、ADM 阶段模板 `docs/adm/`、历史证据 `docs/history/` |
