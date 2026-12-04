@@ -259,6 +259,57 @@ def bands_case(name, model, fs, tmp, viewpoints=None):
     return drawn, layer
 
 
+def one_band_case(tmp, cases):
+    """Pictures with a single layer band: nothing can overlap, so ELK keeps packing connected components (a block near
+    its default aspect ratio) and the unconnected elements must not all be laid in one row. Each case is
+    (name, viewpoint, the one band title, relationship type, types of a 3-element chain, types the 12 unconnected
+    elements cycle through); each gets a small model of its own, written into tmp, never a copy of a sample model.
+    Returns name -> (model directory, model IRI)."""
+    jobs, fixtures, made = [], [], {}
+    for name, vp, band, rel, chain_t, lone_t in cases:
+        d, mb = os.path.join(tmp, f"oneband-{name}"), f"{M}bandprobe{name}/"
+        os.mkdir(d)
+        made[name] = (d, mb)
+        chain = [(f"bandProbeChain{i}", t) for i, t in enumerate(chain_t)]
+        lone = [(f"bandProbeLone{i:02d}", lone_t[i % len(lone_t)]) for i in range(12)]
+        with open(os.path.join(d, "am4.ttl"), "w", encoding="utf-8") as fh:
+            fh.write("@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n"
+                     "@prefix arch: <https://meta.linked.archi/core#> .\n"
+                     "@prefix am4:  <https://meta.linked.archi/archimate4/onto#> .\n"
+                     f"@prefix :     <{mb}> .\n\n"
+                     f'<{mb}> a arch:Model ;\n    skos:prefLabel "层带探针模型 {name}"@zh .\n')
+            fh.write("".join(f"\n:{x} a am4:{t} ;\n    arch:inModel <{mb}> ;\n"
+                             f'    skos:prefLabel "层带探针：{t} {x[len("bandProbe"):]}"@zh .\n' for x, t in chain + lone))
+            fh.write("".join(f"\n:rel-{s}-{t} a am4:{rel} ;\n    arch:inModel <{mb}> ;\n"
+                             f"    arch:source :{s} ;\n    arch:target :{t} .\n"
+                             for (s, _), (t, _) in zip(chain, chain[1:])))
+        fs = files(None, d)
+        vals = " ".join(f":{x}" for x, _ in lone)
+        claim(f"single-band fixture {name}: the 12 probes have no relationship", count(
+            f"PREFIX : <{mb}> SELECT (COUNT(*) AS ?n) WHERE {{ VALUES ?x {{ {vals} }} "
+            f"?r arch:source|arch:target ?x }}", fs) == 0, "relationships counted by SPARQL")
+        jobs.append((os.path.join(tmp, f"oneband-{name}.svg"),
+                     ("--viewpoint", vp, "--model", f"bandprobe{name}", *fs)))
+        fixtures.append((name, band, mb, lone, layer_of(mb, fs)))
+    for svg, (name, band, mb, lone, layer) in zip(diagrams(jobs), fixtures):
+        parse(svg)
+        probs, _, seq = band_problems(svg, layer)
+        types = {e.get("data-type") for e in ElementTree.fromstring(svg).iter()
+                 if e.get("data-kind") == "element"}
+        boxes = [LAST_GEO["boxes"].get(f"{mb}{x}") for x, _ in lone]
+        claim(f"single-band fixture {name}: one band ({band}), several element types, all 12 probes drawn inside it",
+              seq == [band] and len(types) > 1 and None not in boxes and not probs,
+              f"bands={seq} types={sorted(types)} probes drawn={sum(b is not None for b in boxes)} "
+              f"problems={probs[:3]}")
+        if None not in boxes:
+            # one row = some horizontal line crosses every probe box
+            one_row = max(y for _, y, _, _ in boxes) < min(y + h for _, y, _, h in boxes)
+            size = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg).groups()
+            claim(f"single-band fixture {name}: the 12 unconnected probes are packed, not all laid in one row",
+                  not one_row, f"probe rows y={sorted({round(y) for _, y, _, _ in boxes})} picture={'x'.join(size)}")
+    return made
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="aisep-diagram-")
     try:
@@ -288,41 +339,33 @@ def main():
         claim("isolated-element fixture: the probe is drawn below the top band in some projection", bool(below),
               f"projections={below}")
 
-        # one band: nothing to overlap, so unconnected elements keep ELK's connected-component packing (laid out as a
-        # block near ELK's default aspect ratio) instead of all going in one row. A small model of its own (not a copy
-        # of a sample model, whose Motivation projection may legitimately gain a second band): three goals in an
-        # influence chain plus 12 unconnected goals, drawn in the Motivation viewpoint. Goals only, so one band.
-        d1, mb = os.path.join(tmp, "oneband"), f"{M}bandprobe/"
-        os.mkdir(d1)
-        chain = [f"bandProbeChain{i}" for i in range(3)]
-        lone = [f"bandProbeLone{i:02d}" for i in range(12)]
-        with open(os.path.join(d1, "am4.ttl"), "w", encoding="utf-8") as fh:
-            fh.write("@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n"
-                     "@prefix arch: <https://meta.linked.archi/core#> .\n"
-                     "@prefix am4:  <https://meta.linked.archi/archimate4/onto#> .\n"
-                     f"@prefix :     <{mb}> .\n\n"
-                     f'<{mb}> a arch:Model ;\n    skos:prefLabel "层带探针模型"@zh .\n')
-            fh.write("".join(f"\n:{x} a am4:Goal ;\n    arch:inModel <{mb}> ;\n"
-                             f'    skos:prefLabel "层带探针：目标 {x[len("bandProbe"):]}"@zh .\n' for x in chain + lone))
-            fh.write("".join(f"\n:rel-{s}-influences-{t} a am4:Influence ;\n    arch:inModel <{mb}> ;\n"
-                             f"    arch:source :{s} ;\n    arch:target :{t} .\n" for s, t in zip(chain, chain[1:])))
-        fs1 = files("bandprobe", d1)
-        vals = " ".join(f":{x}" for x in lone)
-        claim("single-band fixture: the 12 probes have no relationship", count(
-            f"PREFIX : <{mb}> SELECT (COUNT(*) AS ?n) WHERE {{ VALUES ?x {{ {vals} }} "
-            f"?r arch:source|arch:target ?x }}", fs1) == 0, "relationships counted by SPARQL")
-        svg1, _, _ = diagram(os.path.join(tmp, "oneband.svg"), "--viewpoint", "MotivationViewpoint", "--model",
-                             "bandprobe", *fs1)
-        probs, _, seq = band_problems(svg1, layer_of(mb, fs1))
-        boxes = [LAST_GEO["boxes"].get(f"{mb}{x}") for x in lone]
-        claim("single-band fixture: one band, all 12 probes drawn inside it", len(seq) == 1 and None not in boxes
-              and not probs, f"bands={seq} probes drawn={sum(b is not None for b in boxes)} problems={probs[:3]}")
-        if None not in boxes:
-            # one row = some horizontal line crosses every probe box
-            one_row = max(y for _, y, _, _ in boxes) < min(y + h for _, y, _, h in boxes)
-            size = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg1).groups()
-            claim("single-band fixture: the 12 unconnected probes are packed, not all laid in one row", not one_row,
-                  f"probe rows y={sorted({round(y) for _, y, _, _ in boxes})} picture={'x'.join(size)}")
+        # one band: nothing to overlap, so unconnected elements keep ELK's connected-component packing; two small
+        # models of their own, each drawing one band with several element types (not only Goals, not only Motivation)
+        made = one_band_case(tmp, [
+            ("motivation", "MotivationViewpoint", "动机", "Influence",
+             ["Driver", "Goal", "Outcome"],
+             ["Stakeholder", "Driver", "Assessment", "Goal", "Outcome", "Principle", "Requirement"]),
+            ("business", "OrganizationViewpoint", "业务", "Association",
+             ["BusinessActor", "BusinessInterface", "BusinessActor"],
+             ["BusinessActor", "BusinessInterface"])])
+
+        # two bands, one of them 其他: the business fixture plus an unconnected am4:AndJunction (under no layer class),
+        # named to sort between the business elements, so the first and the last element are both in 业务
+        d2, mb2 = made["business"]
+        d3 = os.path.join(tmp, "twoband-business")
+        shutil.copytree(d2, d3)
+        with open(os.path.join(d3, "am4.ttl"), "a", encoding="utf-8") as fh:
+            fh.write(f"\n<{mb2}bandProbeJunction> a am4:AndJunction ;\n    arch:inModel <{mb2}> ;\n"
+                     f'    skos:prefLabel "层带探针：孤立联结"@zh .\n')
+        fs3 = files(None, d3)
+        claim("business + isolated junction fixture: the junction has no relationship", count(
+            f"SELECT (COUNT(*) AS ?n) WHERE {{ ?r arch:source|arch:target <{mb2}bandProbeJunction> }}", fs3) == 0,
+            "relationships counted by SPARQL")
+        drawn, _ = bands_case("business + isolated junction", mb2, fs3, tmp, ["OrganizationViewpoint"])
+        claim("business + isolated junction fixture: exactly the bands 业务 and 其他, the junction drawn",
+              drawn["OrganizationViewpoint"][0] == ["业务", "其他"]
+              and short(f"{mb2}bandProbeJunction") in drawn["OrganizationViewpoint"][1],
+              f"bands={drawn['OrganizationViewpoint'][0]}")
 
         # 3: renaming an element changes the picture, nothing else
         d = os.path.join(tmp, "wb")
