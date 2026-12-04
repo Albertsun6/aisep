@@ -5,15 +5,17 @@ Each claim prints CONFIRMED / REFUTED with evidence; exit 0 only if every claim 
 
 Run:  <venv python> tests/acceptance/test_diagram.py      (also run by `aisep.py test`)
 """
-import glob, json, os, re, shutil, subprocess, sys, tempfile
+import functools, glob, json, os, re, shutil, subprocess, sys, tempfile
 from xml.etree import ElementTree
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 AISEP = os.path.join(ROOT, "tools", "aisep.py")
 M = "https://aisep.example/model/"
 VP = "https://meta.linked.archi/archimate4/viewpoints#"
+AM4 = "https://meta.linked.archi/archimate4/onto#"
 results = []
 LAST_ENDS = {}  # relationship IRI -> (source, target, data-type) of the last diagram() call
+LAST_SPEC = {}  # relationship IRI -> data-specialization (class IRI) or None, of the last diagram() call
 LAST_GEO = {}   # "boxes": element IRI -> (x, y, w, h); "paths": relationship IRI -> [(x, y), ...]
 
 
@@ -91,37 +93,65 @@ def diagram(out, *args):
 def parse(svg):
     """svg -> (svg, element IRIs, relationship IRIs); LAST_ENDS and LAST_GEO describe this picture afterwards."""
     root = ElementTree.fromstring(svg)  # claim: well-formed XML (raises otherwise)
-    kinds, ends, boxes, paths = {}, {}, {}, {}
+    kinds, ends, boxes, paths, spec = {}, {}, {}, {}, {}
     for e in root.iter():
         k = e.get("data-kind")
         if k:
             kinds.setdefault(k, []).append(e.get("data-iri"))
         if k == "relationship":
             ends[e.get("data-iri")] = (e.get("data-source"), e.get("data-target"), e.get("data-type"))
+            spec[e.get("data-iri")] = e.get("data-specialization")
             paths[e.get("data-iri")] = [tuple(float(v) for v in p.split(",")) for p in e.get("d")[1:].split(" L")]
         if k == "element":
             boxes[e.get("data-iri")] = tuple(float(v) for v in e.get("data-box").split())
     LAST_ENDS.clear(); LAST_ENDS.update(ends)
+    LAST_SPEC.clear(); LAST_SPEC.update(spec)
     LAST_GEO.clear(); LAST_GEO.update(boxes=boxes, paths=paths)
     return svg, kinds.get("element", []), kinds.get("relationship", [])
 
 
-ELEM = ("{{ ?x arch:inModel <{m}> . ?x a ?t . <{vp}> arch:includesConcept ?t "
-        "FILTER NOT EXISTS {{ ?x arch:source ?s0 }} }}")
+@functools.cache
+def language_namespaces():
+    """The namespaces of the language modules (aisep:moduleKind aisep:Language in their manifests, read by
+    aisep.core.discover, not by aisep/diagram.py): am4 and the other notations, whose classes are aligned to am4
+    (bpmn:Process ⊑ am4:Process) but are not ArchiMate."""
+    sys.path.insert(0, ROOT)
+    from aisep.core import discover
+    return sorted(ns for m in discover() if m.kind == "Language" for ns in m.owns)
+
+
+def archimate(v):
+    """SPARQL condition: the class ?v is drawn with ArchiMate notation: an am4 class, or a specialization (outside
+    every language module's namespace, with an am4 superclass and no superclass of another language module: a model's
+    subclass of bpmn:DataObject or ddd:Entity is that notation's, not ArchiMate)."""
+    langs, n = language_namespaces(), v.lstrip("?")
+    return (f'(STRSTARTS(STR({v}), "{AM4}") || ('
+            + " && ".join(f'!STRSTARTS(STR({v}), "{ns}")' for ns in langs)
+            + f' && EXISTS {{ {v} rdfs:subClassOf+ ?{n}_am FILTER(STRSTARTS(STR(?{n}_am), "{AM4}")) }}'
+            + f' && NOT EXISTS {{ {v} rdfs:subClassOf+ ?{n}_ot FILTER('
+            + " || ".join(f'STRSTARTS(STR(?{n}_ot), "{ns}")' for ns in langs if ns != AM4) + ") }))")
+
+
+def elem(m, vp, x="?x", t="?t", u="?u", s0="?s0"):
+    """Elements of model m in viewpoint vp: an asserted type drawn with ArchiMate notation (archimate()), or a
+    superclass of it, is in the viewpoint's arch:includesConcept (an ArchiMate specialization such as
+    aisep:AcceptanceCriterion counts)."""
+    return (f"{{ {x} arch:inModel <{m}> . {x} a {u} . {u} rdfs:subClassOf* {t} . <{vp}> arch:includesConcept {t} "
+            f"FILTER({archimate(u)}) FILTER NOT EXISTS {{ {x} arch:source {s0} }} }}")
 
 
 def viewpoint_case(slug, viewpoint, tmp):
     model, vp, fs = f"{M}{slug}/", VP + viewpoint, files(slug)
-    want_e = count(f"SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE {ELEM.format(m=model, vp=vp)}", fs)
-    el_s = ELEM.format(m=model, vp=vp).replace("?x", "?s").replace("?t ", "?ts ").replace("?s0", "?s1")
-    el_t = ELEM.format(m=model, vp=vp).replace("?x", "?o").replace("?t ", "?to ").replace("?s0", "?s2")
+    want_e = count(f"SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE {elem(model, vp)}", fs)
+    el_s = elem(model, vp, "?s", "?ts", "?us", "?s1")
+    el_t = elem(model, vp, "?o", "?to", "?uo", "?s2")
     want_r = count(f"""SELECT (COUNT(DISTINCT ?r) AS ?n) WHERE {{ ?r arch:inModel <{model}> ; arch:source ?s ;
                        arch:target ?o FILTER(?s != ?o) {el_s} {el_t} }}""", fs)
     out = os.path.join(tmp, f"{slug}-{viewpoint}.svg")
     svg, els, rels = diagram(out, "--viewpoint", viewpoint, "--model", slug, *fs)
     claim(f"{slug} {viewpoint}: element count equals SPARQL count (>0)", len(els) == want_e > 0,
           f"svg={len(els)} sparql={want_e}")
-    want_set = {x for (x,) in rows(f"SELECT DISTINCT ?x WHERE {ELEM.format(m=model, vp=vp)}", fs)}
+    want_set = {x for (x,) in rows(f"SELECT DISTINCT ?x WHERE {elem(model, vp)}", fs)}
     claim(f"{slug} {viewpoint}: drawn element set equals the SPARQL element set",
           {short(i) for i in els} == want_set, f"only_svg={sorted({short(i) for i in els} - want_set)[:3]} "
           f"only_sparql={sorted(want_set - {short(i) for i in els})[:3]}")
@@ -167,14 +197,23 @@ def geometry_claim(name):
 
 
 def ends_claim(name, model, fs):
-    """Every drawn relationship has the model's source, target and type (SPARQL)."""
-    facts = rows(f"SELECT ?r ?s ?o ?t WHERE {{ ?r arch:inModel <{model}> ; arch:source ?s ; arch:target ?o ; a ?t }}", fs)
-    st, types = {r: (s, o) for r, s, o, _ in facts}, {}
-    for r, _, _, t in facts:
+    """Every drawn relationship has the model's source, target and type (SPARQL): its data-type is an asserted type or
+    an am4 superclass of one drawn with ArchiMate notation (archimate()), its data-specialization, if any, an asserted
+    type."""
+    facts = rows(f"""SELECT ?r ?s ?o ?t (CONCAT("<", STR(?t), ">") AS ?f) WHERE {{ ?r arch:inModel <{model}> ;
+                     arch:source ?s ; arch:target ?o ; a ?t }}""", fs)
+    anc = rows(f"""SELECT DISTINCT ?r ?a WHERE {{ ?r arch:inModel <{model}> ; arch:source ?s ; a ?t .
+                   ?t rdfs:subClassOf+ ?a FILTER(STRSTARTS(STR(?a), "{AM4}") && {archimate("?t")}) }}""", fs)
+    st, types, asserted = {r: (s, o) for r, s, o, _, _ in facts}, {}, {}
+    for r, _, _, t, f in facts:
         types.setdefault(r, set()).add(t)
+        asserted.setdefault(r, set()).add(f[1:-1])
+    for r, a in anc:
+        types.setdefault(r, set()).add(a)
     def mismatched(ends):
         return [short(r) for r, (s, o, t) in ends.items()
-                if (short(s), short(o)) != st.get(short(r)) or t not in types.get(short(r), set())]
+                if (short(s), short(o)) != st.get(short(r)) or t not in types.get(short(r), set())
+                or LAST_SPEC.get(r) not in asserted.get(short(r), set()) | {None}]
     bad = mismatched(LAST_ENDS)
     claim(f"{name}: every drawn relationship has the model's source, target and type", not bad and bool(LAST_ENDS),
           f"mismatched={bad[:3]} checked={len(LAST_ENDS)}")

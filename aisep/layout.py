@@ -201,8 +201,7 @@ def natural_boxes(notation, items):
     diagram_c4.layout). archimate: items = diagram.select's elements; c4: items = diagram_c4.select's boxes."""
     from aisep import diagram, diagram_c4
     if notation == "archimate":
-        return {e["iri"]: (diagram.NODE_W, max(54, 22 + 16 * len(diagram.wrap(e["label"], diagram.NODE_W - 48, 12))))
-                for e in items}
+        return {e["iri"]: (diagram.NODE_W, max(54, 22 + 16 * len(diagram.label_lines(e)))) for e in items}
     out = {}
     for i, b in items.items():
         if b["compound"]:

@@ -3,8 +3,14 @@
 A view is either
   * declared: an `arch:Diagram` member of the model (`{model}view-{slug}`, spec §3); its elements and relationships are
     the model members that name it with `arch:inView`, plus every relationship whose two ends are both in the view;
-  * a viewpoint projection: every model element whose asserted type is in the viewpoint's `arch:includesConcept`
-    (vendor archimate4_viewpoints.ttl), plus every relationship whose two ends are both in the view.
+  * a viewpoint projection: every model element whose asserted type, or an ancestor of an ArchiMate type of it, is in
+    the viewpoint's `arch:includesConcept` (vendor archimate4_viewpoints.ttl), plus every relationship whose two ends are
+    both in the view.
+
+Specialization (ArchiMate language customization): a member asserted a class outside am4 whose nearest ancestor owned
+by a language module is an am4 class (aisep:Specification ⊑ am4:Requirement, a model's own subclass of am4:Device) is
+drawn with that am4 class's notation, and «the class's Chinese prefLabel» (local name without one) above its name or on
+its line. A class aligned to another notation (bpmn:Process ⊑ am4:Process) is not an ArchiMate specialization.
 
 Layout is ELK layered (elkjs, pinned in tools/elk/package-lock.json, run with Node) with fixed options and seed;
 each ArchiMate domain band is an ELK partition, so bands stack top to bottom. Shapes, icons and colours follow the `amnode` renderer
@@ -18,7 +24,7 @@ import json, os, re, subprocess
 from html import escape
 
 from aisep import layout as lay
-from aisep.core import ARCH, NS
+from aisep.core import ARCH, NS, owner
 
 AM4 = NS["am4"]
 AM4VP = NS["am4vp"]
@@ -146,16 +152,59 @@ def _members(ctx, model):
     return {x: ctx.asserted.get(x, []) for (x,) in rows if x in ctx.asserted}
 
 
+def _specializes_am4(ctx, t):
+    """t is outside am4 and its nearest ancestor owned by a language module is an am4 class (an ArchiMate
+    specialization), not a class of another notation aligned to am4 (bpmn:Process ⊑ am4:Process)."""
+    if t.startswith(AM4):
+        return False
+    lang = next((d for d in ctx.ancestors(t) if getattr(owner(ctx.mods, d), "kind", None) == "Language"), None)
+    return bool(lang and lang.startswith(AM4))
+
+
+def _archimate_types(ctx, types):
+    """The asserted types drawn with ArchiMate notation: am4 classes and ArchiMate specializations."""
+    return sorted(t for t in set(types) if t.startswith(AM4) or _specializes_am4(ctx, t))
+
+
 def _am4_type(ctx, types):
-    """The most specific asserted am4 type local name, or None."""
-    am = sorted(t for t in types if t.startswith(AM4))
+    """(local name of the most specific am4 class among the asserted ArchiMate types and their ancestors, or None;
+    the specialization class IRI when the most specific asserted type is a specialization of it, else None)."""
+    arch = _archimate_types(ctx, types)
+    am = sorted({a for t in arch for a in ctx.ancestors(t) if a.startswith(AM4)})
     am = [t for t in am if not any(u != t and t in ctx.ancestors(u) for u in am)]
-    return local(am[0]) if am else None
+    if not am:
+        return None, None
+    spec = [t for t in arch if not t.startswith(AM4) and am[0] in ctx.ancestors(t)]
+    spec = [t for t in spec if not any(u != t and t in ctx.ancestors(u) for u in spec)]
+    return local(am[0]), (spec[0] if spec else None)
+
+
+def _in_viewpoint(ctx, types, concepts):
+    """An asserted type, or an ancestor of an asserted ArchiMate type, is one of the viewpoint's concepts."""
+    return bool(set(types) & concepts or {a for t in _archimate_types(ctx, types) for a in ctx.ancestors(t)} & concepts)
+
+
+def _spec_label(ctx, c):
+    """The Chinese skos:prefLabel of a specialization class, its local name without one."""
+    zh = sorted(l for l, g in ctx.rows(f"SELECT ?l (LANG(?l) AS ?g) WHERE {{ <{c}> skos:prefLabel ?l }}")
+                if g.lower().startswith("zh"))
+    return zh[0] if zh else local(c)
+
+
+def _notation(ctx, types, rec):
+    """Add "type" (the am4 local name, or the first asserted type's local name) and, for a specialization,
+    "specialization" (its class IRI) and "specLabel" to rec."""
+    t, spec = _am4_type(ctx, types)
+    rec["type"] = t or local(sorted(types)[0])
+    if spec:
+        rec.update(specialization=spec, specLabel=_spec_label(ctx, spec))
+    return rec
 
 
 def select(ctx, model, view=None, viewpoint=None):
     """(title, subtitle, elements, relationships, warnings). elements: [{iri,type,label,band,definition}];
-    relationships: [{iri,type,source,target}]. Exactly one of view / viewpoint."""
+    relationships: [{iri,type,source,target}]; a specialization also has specialization (class IRI) and specLabel.
+    Exactly one of view / viewpoint."""
     members = _members(ctx, model)
     ends = {}  # a relationship with several sources/targets is an L1 Violation; still pick deterministically
     for x, s, t in sorted(ctx.rows(
@@ -175,7 +224,7 @@ def select(ctx, model, view=None, viewpoint=None):
         concepts = {c for (c,) in ctx.rows(f"SELECT ?c WHERE {{ <{vp}> arch:includesConcept ?c }}")}
         if not concepts:
             raise ValueError(f"unknown viewpoint or viewpoint without arch:includesConcept: {vp}")
-        elem_iris = {x for x, ts in members.items() if x not in ends and set(ts) & concepts}
+        elem_iris = {x for x, ts in members.items() if x not in ends and _in_viewpoint(ctx, ts, concepts)}
         explicit_rels = set()
         title = None
     concepts = {c for (c,) in ctx.rows(f"SELECT ?c WHERE {{ <{vp}> arch:includesConcept ?c }}")} if vp else set()
@@ -184,18 +233,17 @@ def select(ctx, model, view=None, viewpoint=None):
     elements = []
     for x in sorted(elem_iris):
         types = members[x]
-        if concepts and not set(types) & concepts:
+        if concepts and not _in_viewpoint(ctx, types, concepts):
             warnings.append(f"{x}: type not in viewpoint {local(vp)}")
         band = next((k for k, sup, _ in BANDS if sup and ctx.is_a(x, AM4 + sup)), "oth")
         d = ctx.rows(f'SELECT ?d WHERE {{ <{x}> skos:definition ?d FILTER(LANGMATCHES(LANG(?d),"zh")) }}')
-        elements.append({"iri": x, "type": _am4_type(ctx, types) or local(sorted(types)[0]), "label": ctx.label(x),
-                         "band": band, "definition": d[0][0] if d else ""})
+        elements.append(_notation(ctx, types, {"iri": x, "type": None, "label": ctx.label(x), "band": band,
+                                               "definition": d[0][0] if d else ""}))
     rels = []
     for x in sorted(set(ends) & set(members)):
         s, t = ends[x]
         if s in elem_iris and t in elem_iris and s != t:
-            rels.append({"iri": x, "type": _am4_type(ctx, members[x]) or local(sorted(members[x])[0]),
-                         "source": s, "target": t})
+            rels.append(_notation(ctx, members[x], {"iri": x, "type": None, "source": s, "target": t}))
         elif x in explicit_rels:
             warnings.append(f"{x}: in view but an end is not, not drawn")
     sub = f"{local(model.rstrip('/'))} · {vp_label} · 元素 {len(elements)} · 关系 {len(rels)} · 由 tools/aisep.py diagram 从模型生成"
@@ -226,6 +274,92 @@ def wrap(s, max_w, px):
     if cur.strip():
         lines.append(cur.strip())
     return lines or [""]
+
+
+def label_lines(e):
+    """The wrapped text lines of an element's box: «specialization» first when it has one, then its name."""
+    head = wrap(f"«{e['specLabel']}»", NODE_W - 48, 12) if e.get("specLabel") else []
+    return head + wrap(e["label"], NODE_W - 48, 12)
+
+
+def legend_lines(s, max_w):
+    """The text lines of a legend item (.lg-t, 11px): s itself when it fits in max_w px, else wrapped like a box's
+    label (wrap), so a long «specialization» stays in its legend column."""
+    return [s] if tw(s, 11) <= max_w else wrap(s, max_w, 11)
+
+
+def _legend_rows(texts, per_row):
+    """Height of each legend row of items with text lines texts: 26, plus 14 for each line beyond the first of the
+    row's longest text."""
+    return [26 + 14 * (max(len(t) for t in texts[i:i + per_row]) - 1) for i in range(0, len(texts), per_row)]
+
+
+def label_box(x, y, anchor, w):
+    """(x0, y0, x1, y1) of a line label's text estimated as drawn (.sub, 11px): width w (tw), ascent 11, descent 3
+    around baseline y, placed on x by its text-anchor."""
+    x0 = x - w / 2 if anchor == "middle" else x - w if anchor == "end" else x
+    return x0, y - 11, x0 + w, y + 3
+
+
+def _sides(x, y, horiz, d=0):
+    """Label positions d px further out than beside (x, y) on a line: above then below a horizontal stretch, right
+    then left of a vertical one, then the other two, then the four corners (above / below, starting right of x or
+    ending left of it)."""
+    above, below = (x, y - 5 - d, "middle"), (x, y + 16 + d, "middle")
+    right, left = (x + 5 + d, y + 4, "start"), (x - 5 - d, y + 4, "end")
+    corners = [(x + 5, y - 5 - d, "start"), (x - 5, y - 5 - d, "end"), (x + 5, y + 16 + d, "start"),
+               (x - 5, y + 16 + d, "end")]
+    return ([above, below, right, left] if horiz else [right, left, above, below]) + corners
+
+
+def _gap(bb, pts):
+    """Squared distance from text box bb (x0, y0, x1, y1) to the orthogonal polyline pts."""
+    return min(max(bb[0] - max(a[0], b[0]), min(a[0], b[0]) - bb[2], 0) ** 2
+               + max(bb[1] - max(a[1], b[1]), min(a[1], b[1]) - bb[3], 0) ** 2
+               for a, b in (list(zip(pts, pts[1:])) or [(pts[0], pts[0])]))
+
+
+def _line_label(pts, text, boxes, ends, area):
+    """(x, y, text-anchor) of a relationship's «specialization» label text, placed the way graphviz / ELK place edge
+    labels: candidate positions beside the polyline pts (its middle at half its length, then each segment's middle
+    and eighths, nearest the middle along the line first; above then below a horizontal stretch, right then left of a
+    vertical one), the first whose estimated text box (label_box) lies inside area (x0, y0, x1, y1: the canvas below
+    the title and above the legend) and keeps 2 px (its halo) off pts and off boxes (every element's x, y, w, h), so
+    the box as printed (one decimal) still misses them. When none is clear (no room between close boxes; a route
+    between touching boxes collapsed to one point), rings of positions around those points (_sides), 4 px further out
+    each ring up to 400 px. Then the first of all those inside area clear of ends (the two end boxes); then beside the
+    middle."""
+    w = tw(text, 11)
+    segs = [(a, b, abs(b[0] - a[0]) + abs(b[1] - a[1])) for a, b in zip(pts, pts[1:])] or [(pts[0], pts[0], 0)]
+    half, run, along, mid = sum(n for _, _, n in segs) / 2, 0.0, [], None
+    for i, (a, b, n) in enumerate(segs):
+        horiz = abs(b[0] - a[0]) >= abs(b[1] - a[1])
+        if mid is None and (half <= run + n or i == len(segs) - 1):
+            k = (half - run) / n if n else 0
+            mid = (a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, horiz)
+        for j in range(1, 8) if n else ():
+            along.append((abs(run + n * j / 8 - half), i, j, a[0] + (b[0] - a[0]) * j / 8,
+                          a[1] + (b[1] - a[1]) * j / 8, horiz))
+        run += n
+    at = [mid] + [(x, y, h) for *_, x, y, h in sorted(along)]
+    cands = [c for p in at for c in _sides(*p)[:2]]
+
+    def every():
+        yield from cands
+        for d in range(0, 401, 4):
+            for p in at:
+                yield from _sides(*p, d)
+
+    def clear(c, keep):
+        bb = label_box(c[0], c[1], c[2], w)
+        return area[0] <= bb[0] and bb[2] <= area[2] and area[1] <= bb[1] and bb[3] <= area[3] and \
+            _gap(bb, pts) > 3.9 and not any(bb[0] < x + bw + 2 and x - 2 < bb[2] and bb[1] < y + bh + 2
+                                           and y - 2 < bb[3] for x, y, bw, bh in keep)
+    for keep in (boxes, ends):
+        for c in every():
+            if clear(c, keep):
+                return c
+    return cands[0]
 
 
 # ------------------------------------------------------------------ layout (ELK, tools/elk)
@@ -367,13 +501,18 @@ def _icon(name, ox, oy):
     return out
 
 
+def _spec_attr(rec):
+    """data-specialization="<class IRI>" (with a trailing space) for a specialization, else nothing."""
+    return f'data-specialization="{escape(rec["specialization"])}" ' if rec.get("specialization") else ""
+
+
 def render(title, sub, elements, rels, stored=None, meta=None):
     """The SVG of a view. stored: the "nodes" of the view's layout file, or None (no layout: ELK's drawing, unchanged).
     meta: a dict that, when given, gets "origin" (where graph / layout coordinates (0, 0) are in the SVG: a hit box
     minus origin is the stored x, y) and "warnings" (the layout's [(rule, focus, message)], empty without one)."""
     check_xml_text(title, sub, elements, rels)
     by = {e["iri"]: e for e in elements}
-    lines = {e["iri"]: wrap(e["label"], NODE_W - 48, 12) for e in elements}
+    lines = {e["iri"]: label_lines(e) for e in elements}
     box, route, gw, gh = layout(elements, rels, lines) if elements else ({}, {}, 0, 0)
     top = MARGIN + 46 + BAND_PAD  # graph origin
     order, notes, origin = sorted(box), [], (MARGIN, top)
@@ -394,11 +533,14 @@ def render(title, sub, elements, rels, stored=None, meta=None):
         if ys:
             bands.append((name, top + min(a for a, _ in ys) - BAND_PAD, top + max(b for _, b in ys) + BAND_PAD))
     y = top + gh + BAND_PAD + 24
-    etypes = sorted({(e["band"], e["type"]) for e in elements}, key=lambda t: ([b[0] for b in BANDS].index(t[0]), t[1]))
-    rtypes = sorted({r["type"] for r in rels})
+    etypes = sorted({(e["band"], e["type"], e.get("specLabel", "")) for e in elements},
+                    key=lambda t: ([b[0] for b in BANDS].index(t[0]), t[1], t[2]))
+    rtypes = sorted({(r["type"], r.get("specLabel", "")) for r in rels})
     per_row = max(1, int((width - 2 * MARGIN - 60) // 150))
-    leg_rows = -(-len(etypes) // per_row) + -(-len(rtypes) // per_row)
-    height = y + 22 + leg_rows * 26 + MARGIN
+    etexts = [legend_lines(f"«{spec}»" if spec else ZH.get(t, t), 150 - 36) for _, t, spec in etypes]
+    rtexts = [legend_lines(f"«{spec}»" if spec else ZH.get(t, t), 150 - 40) for t, spec in rtypes]
+    erows, rrows = _legend_rows(etexts, per_row), _legend_rows(rtexts, per_row)
+    height = y + 22 + sum(erows) + sum(rrows) + MARGIN
 
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {f(width)} {f(height)}" width="{f(width)}" '
            f'height="{f(height)}" role="img" aria-label="{escape(title)}">',
@@ -414,17 +556,25 @@ def render(title, sub, elements, rels, stored=None, meta=None):
         d = "M" + " L".join(f"{f(x)},{f(y_)}" for x, y_ in pts)
         cls, ms, me = EDGES.get(r["type"], ("e", None, None))
         mk = (f' marker-start="url(#{ms})"' if ms else "") + (f' marker-end="url(#{me})"' if me else "")
-        tip = f'{ZH.get(r["type"], r["type"])}：{by[r["source"]]["label"]} → {by[r["target"]]["label"]}'
+        tip = f'{r.get("specLabel") or ZH.get(r["type"], r["type"])}：{by[r["source"]]["label"]} → {by[r["target"]]["label"]}'
         out.append(f'<path data-kind="relationship" data-iri="{escape(r["iri"])}" data-type="am4:{escape(r["type"])}" '
+                   + _spec_attr(r) +
                    f'data-source="{escape(r["source"])}" data-target="{escape(r["target"])}" '
                    f'd="{d}" class="{cls}"{mk}><title>{escape(tip)}</title></path>')
+        if r.get("specLabel"):
+            at = {n: (MARGIN + x, top + y_, w, h) for n, (x, y_, w, h) in box.items()}
+            lx, ly, anchor = _line_label(pts, f'«{r["specLabel"]}»', list(at.values()),
+                                         [at[r["source"]], at[r["target"]]], (2, MARGIN + 36, width - 2, y))
+            out.append(f'<text x="{f(lx)}" y="{f(ly)}" text-anchor="{anchor}" class="sub" style="paint-order:stroke;'
+                       f'stroke:var(--bg);stroke-width:3px;stroke-linejoin:round">«{escape(r["specLabel"])}»</text>')
     for n in order:
         e = by[n]
         x, y0, w, h = MARGIN + box[n][0], top + box[n][1], box[n][2], box[n][3]
         shape, icon = SHAPES.get(e["type"], ("rect", None))
-        tip = f'{ZH.get(e["type"], e["type"])}：{e["label"]}' + (f'\n{e["definition"]}' if e["definition"] else "")
+        tip = f'{e.get("specLabel") or ZH.get(e["type"], e["type"])}：{e["label"]}' + \
+            (f'\n{e["definition"]}' if e["definition"] else "")
         out.append(f'<g data-kind="element" data-iri="{escape(n)}" data-type="am4:{escape(e["type"])}" '
-                   f'data-box="{f(x)} {f(y0)} {f(w)} {f(h)}"><title>{escape(tip)}</title>')
+                   + _spec_attr(e) + f'data-box="{f(x)} {f(y0)} {f(w)} {f(h)}"><title>{escape(tip)}</title>')
         out += _shape(e, x, y0, w, h)
         out += _icon(icon, x + w - 21, y0 + 6)
         t0 = y0 + (16 if shape == "obj" else 0)
@@ -434,18 +584,20 @@ def render(title, sub, elements, rels, stored=None, meta=None):
         out.append("</g>")
     out.append(f'<text class="lg-h" x="{MARGIN}" y="{f(y + 12)}">图例</text>')
     ly = y + 22
-    for i, (band, t) in enumerate(etypes):
-        lx, yy = MARGIN + 60 + (i % per_row) * 150, ly + (i // per_row) * 26
+    for i, (band, t, spec) in enumerate(etypes):
+        lx, yy = MARGIN + 60 + (i % per_row) * 150, ly + sum(erows[:i // per_row])
         out += _shape({"type": t, "band": band}, lx, yy, 30, 18)
         out += _icon(SHAPES.get(t, ("rect", None))[1], lx + 7, yy + 3)
-        out.append(f'<text class="lg-t" x="{f(lx + 36)}" y="{f(yy + 13)}">{escape(ZH.get(t, t))}</text>')
-    ly += -(-len(etypes) // per_row) * 26
-    for i, t in enumerate(rtypes):
-        lx, yy = MARGIN + 60 + (i % per_row) * 150, ly + (i // per_row) * 26 + 9
+        for k, s in enumerate(etexts[i]):
+            out.append(f'<text class="lg-t" x="{f(lx + 36)}" y="{f(yy + 13 + 14 * k)}">{escape(s)}</text>')
+    ly += sum(erows)
+    for i, (t, spec) in enumerate(rtypes):
+        lx, yy = MARGIN + 60 + (i % per_row) * 150, ly + sum(rrows[:i // per_row]) + 9
         cls, ms, me = EDGES.get(t, ("e", None, None))
         mk = (f' marker-start="url(#{ms})"' if ms else "") + (f' marker-end="url(#{me})"' if me else "")
         out.append(f'<path d="M{f(lx + 2)},{f(yy)} L{f(lx + 32)},{f(yy)}" class="{cls}"{mk}/>')
-        out.append(f'<text class="lg-t" x="{f(lx + 40)}" y="{f(yy + 4)}">{escape(ZH.get(t, t))}</text>')
+        for k, s in enumerate(rtexts[i]):
+            out.append(f'<text class="lg-t" x="{f(lx + 40)}" y="{f(yy + 4 + 14 * k)}">{escape(s)}</text>')
     out.append("</svg>")
     if meta is not None:
         meta.update(origin=origin, warnings=notes)
