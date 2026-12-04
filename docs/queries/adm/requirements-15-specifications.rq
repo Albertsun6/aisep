@@ -1,0 +1,32 @@
+# adm-phase: requirements
+# section: 3. 规格
+# kind: inventory
+# title: 规格（aisep:Specification 及其子类）
+# 用法：经 tools/aisep.py adm 运行；直接交给 model_query 时只改 VALUES ?model 一行。
+# 规格按 rdfs:subClassOf* aisep:Specification 认（含模型自定的子类），不按 am4 前缀：它不进「需求」「验收标准」两节。
+# element、label、type 之外的变量是本节多出的列，变量名即列名；同一规格的多行由 adm 并成一行（具体化它的需求可有多条）。
+# 「具体化它的组织层需求」与 EV15 同一口径：经 aisep:Elaboration 指向本规格、本身是 am4:Requirement 但不是规格也不是验收标准；
+# 为空的规格由 EV15 报，这里只照实列出。
+PREFIX rdfs:  <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX skos:  <http://www.w3.org/2004/02/skos/core#>
+PREFIX prov:  <http://www.w3.org/ns/prov#>
+PREFIX arch:  <https://meta.linked.archi/core#>
+PREFIX am4:   <https://meta.linked.archi/archimate4/onto#>
+PREFIX bpmn:  <https://meta.linked.archi/bpmn/onto#>
+PREFIX ad:    <https://meta.linked.archi/arch-decision#>
+PREFIX ddd:   <https://aisep.example/ont/ddd#>
+PREFIX aisep: <https://aisep.example/ont/aisep#>
+
+SELECT DISTINCT ?element ?label ?type ?具体化它的组织层需求 ?优先级 WHERE {
+  VALUES ?model { <https://aisep.example/model/workbench/> }
+  ?element arch:inModel ?model ; a ?type .
+  ?type rdfs:subClassOf* aisep:Specification .
+  OPTIONAL { ?element skos:prefLabel ?label FILTER(lang(?label) = "zh") }
+  OPTIONAL {
+    ?elab a/rdfs:subClassOf* aisep:Elaboration ; arch:source ?具体化它的组织层需求 ; arch:target ?element .
+    ?具体化它的组织层需求 a/rdfs:subClassOf* am4:Requirement .
+    FILTER NOT EXISTS { ?具体化它的组织层需求 a/rdfs:subClassOf* aisep:Specification }
+    FILTER NOT EXISTS { ?具体化它的组织层需求 a/rdfs:subClassOf* aisep:AcceptanceCriterion }
+  }
+  OPTIONAL { ?element aisep:priority ?优先级 }
+} ORDER BY ?type ?element ?具体化它的组织层需求 ?优先级

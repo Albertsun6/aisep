@@ -1,0 +1,25 @@
+# adm-phase: requirements
+# section: 3. 规格
+# kind: gap
+# title: Must 规格没有聚合验收标准
+# source: requirements/template.md 第 4 节 规格—验收标准
+# 用法：经 tools/aisep.py adm 运行；直接交给 model_query 时只改 VALUES ?model 一行。
+# 规格按 rdfs:subClassOf* aisep:Specification 认；只认以规格为源、以验收标准为目标的 am4:Aggregation（含子类），
+# 关联、验证、指向规格的具体化等别的关系都不算。
+PREFIX rdfs:  <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX skos:  <http://www.w3.org/2004/02/skos/core#>
+PREFIX prov:  <http://www.w3.org/ns/prov#>
+PREFIX arch:  <https://meta.linked.archi/core#>
+PREFIX am4:   <https://meta.linked.archi/archimate4/onto#>
+PREFIX bpmn:  <https://meta.linked.archi/bpmn/onto#>
+PREFIX ad:    <https://meta.linked.archi/arch-decision#>
+PREFIX ddd:   <https://aisep.example/ont/ddd#>
+PREFIX aisep: <https://aisep.example/ont/aisep#>
+SELECT DISTINCT ?element ?label WHERE {
+  VALUES ?model { <https://aisep.example/model/workbench/> }
+  ?element arch:inModel ?model ; a/rdfs:subClassOf* aisep:Specification ; aisep:priority aisep:Must .
+  FILTER NOT EXISTS {
+    ?r a/rdfs:subClassOf* am4:Aggregation ; arch:source ?element ; arch:target ?ac .
+    ?ac a/rdfs:subClassOf* aisep:AcceptanceCriterion }
+  OPTIONAL { ?element skos:prefLabel ?label FILTER(lang(?label) = "zh") }
+} ORDER BY ?element

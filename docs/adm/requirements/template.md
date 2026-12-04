@@ -35,6 +35,7 @@
 | 驱动因素 | `am4:Driver` | am4 | 同上 |
 | 目标 / 成果 | `am4:Goal` / `am4:Outcome` | am4 | 同上 |
 | 需求（含"不做什么"） | `am4:Requirement`，带 `aisep:priority` | am4 | 同上 |
+| 规格 | `aisep:Specification`，带 `aisep:priority` | am4（Extension 类，⊑ `am4:Requirement`） | `models/<slug>/verification.ttl` |
 | 验收标准 | `aisep:AcceptanceCriterion`，带 `aisep:priority`，可选 `aisep:gherkin` | am4（Extension 类，⊑ `am4:Requirement`） | `models/<slug>/verification.ttl` |
 | 使用者 | `am4:BusinessActor` / `am4:Role` | am4 | `models/<slug>/am4.ttl` |
 | 业务流程（枢纽） | `am4:Process` | am4 | 同上 |
@@ -54,6 +55,8 @@
 | 驱动因素 — 目标 | 枢纽关系 `am4:Influence` | Driver → Goal |
 | 成果 — 目标；需求 — 成果 | 枢纽关系 `am4:Realization` | Outcome → Goal；Requirement → Outcome |
 | 需求 — 验收标准 | 枢纽关系 `am4:Aggregation` | Requirement → AcceptanceCriterion |
+| 需求 — 规格 | `aisep:Elaboration`（具体化，`am4:Aggregation` 的子类） | 组织层 Requirement → Specification |
+| 规格 — 验收标准 | 枢纽关系 `am4:Aggregation` | Specification → AcceptanceCriterion |
 | 业务流程 — 需求 | 枢纽关系 `am4:Realization` | Process → Requirement |
 | 使用者 — 流程 | 枢纽关系 `am4:Assignment` | Role → Process（BusinessActor → Role） |
 | BPMN 流程 — am4 流程 | `arch:Refines`（design → hub） | `bpmn:Process` → `am4:Process` |
