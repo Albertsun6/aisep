@@ -259,31 +259,37 @@ def bands_case(name, model, fs, tmp, viewpoints=None):
     return drawn, layer
 
 
+def probe_model(d, name, nodes, rels):
+    """Write a small model of its own into the new directory d, never a copy of a sample model: nodes are
+    [(local name, am4 type)], rels [(am4 type, source, target)]. Returns (model IRI, its files)."""
+    mb = f"{M}bandprobe{name}/"
+    os.mkdir(d)
+    with open(os.path.join(d, "am4.ttl"), "w", encoding="utf-8") as fh:
+        fh.write("@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n"
+                 "@prefix arch: <https://meta.linked.archi/core#> .\n"
+                 "@prefix am4:  <https://meta.linked.archi/archimate4/onto#> .\n"
+                 f"@prefix :     <{mb}> .\n\n"
+                 f'<{mb}> a arch:Model ;\n    skos:prefLabel "层带探针模型 {name}"@zh .\n')
+        fh.write("".join(f"\n:{x} a am4:{t} ;\n    arch:inModel <{mb}> ;\n"
+                         f'    skos:prefLabel "层带探针：{t} {x[len("bandProbe"):]}"@zh .\n' for x, t in nodes))
+        fh.write("".join(f"\n:rel-{s}-{t} a am4:{r} ;\n    arch:inModel <{mb}> ;\n"
+                         f"    arch:source :{s} ;\n    arch:target :{t} .\n" for r, s, t in rels))
+    return mb, files(None, d)
+
+
 def one_band_case(tmp, cases):
     """Pictures with a single layer band: nothing can overlap, so ELK keeps packing connected components (a block near
     its default aspect ratio) and the unconnected elements must not all be laid in one row. Each case is
     (name, viewpoint, the one band title, relationship type, types of a 3-element chain, types the 12 unconnected
-    elements cycle through); each gets a small model of its own, written into tmp, never a copy of a sample model.
+    elements cycle through); each gets a small model of its own (probe_model), all drawn in one diagrams() batch.
     Returns name -> (model directory, model IRI)."""
     jobs, fixtures, made = [], [], {}
     for name, vp, band, rel, chain_t, lone_t in cases:
-        d, mb = os.path.join(tmp, f"oneband-{name}"), f"{M}bandprobe{name}/"
-        os.mkdir(d)
-        made[name] = (d, mb)
+        d = os.path.join(tmp, f"oneband-{name}")
         chain = [(f"bandProbeChain{i}", t) for i, t in enumerate(chain_t)]
         lone = [(f"bandProbeLone{i:02d}", lone_t[i % len(lone_t)]) for i in range(12)]
-        with open(os.path.join(d, "am4.ttl"), "w", encoding="utf-8") as fh:
-            fh.write("@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n"
-                     "@prefix arch: <https://meta.linked.archi/core#> .\n"
-                     "@prefix am4:  <https://meta.linked.archi/archimate4/onto#> .\n"
-                     f"@prefix :     <{mb}> .\n\n"
-                     f'<{mb}> a arch:Model ;\n    skos:prefLabel "层带探针模型 {name}"@zh .\n')
-            fh.write("".join(f"\n:{x} a am4:{t} ;\n    arch:inModel <{mb}> ;\n"
-                             f'    skos:prefLabel "层带探针：{t} {x[len("bandProbe"):]}"@zh .\n' for x, t in chain + lone))
-            fh.write("".join(f"\n:rel-{s}-{t} a am4:{rel} ;\n    arch:inModel <{mb}> ;\n"
-                             f"    arch:source :{s} ;\n    arch:target :{t} .\n"
-                             for (s, _), (t, _) in zip(chain, chain[1:])))
-        fs = files(None, d)
+        mb, fs = probe_model(d, name, chain + lone, [(rel, s, t) for (s, _), (t, _) in zip(chain, chain[1:])])
+        made[name] = (d, mb)
         vals = " ".join(f":{x}" for x, _ in lone)
         claim(f"single-band fixture {name}: the 12 probes have no relationship", count(
             f"PREFIX : <{mb}> SELECT (COUNT(*) AS ?n) WHERE {{ VALUES ?x {{ {vals} }} "
@@ -339,15 +345,47 @@ def main():
         claim("isolated-element fixture: the probe is drawn below the top band in some projection", bool(below),
               f"projections={below}")
 
-        # one band: nothing to overlap, so unconnected elements keep ELK's connected-component packing; two small
-        # models of their own, each drawing one band with several element types (not only Goals, not only Motivation)
+        # one band: nothing to overlap, so unconnected elements keep ELK's connected-component packing; one small
+        # model of its own per band (every layer and 其他), each drawing that one band with several element types, so
+        # no condition that looks at which bands are drawn instead of how many can pass
         made = one_band_case(tmp, [
             ("motivation", "MotivationViewpoint", "动机", "Influence",
              ["Driver", "Goal", "Outcome"],
              ["Stakeholder", "Driver", "Assessment", "Goal", "Outcome", "Principle", "Requirement"]),
+            ("strategy", "StrategyViewpoint", "策略", "Association",
+             ["Capability", "ValueStream", "Resource"], ["Capability", "Resource", "ValueStream", "CourseOfAction"]),
             ("business", "OrganizationViewpoint", "业务", "Association",
              ["BusinessActor", "BusinessInterface", "BusinessActor"],
-             ["BusinessActor", "BusinessInterface"])])
+             ["BusinessActor", "BusinessInterface"]),
+            ("common", "ProcessCooperationViewpoint", "通用", "Association",
+             ["Role", "Process", "Service"], ["Role", "Process", "Function", "Service", "Event", "Collaboration"]),
+            ("application", "ApplicationStructureViewpoint", "应用", "Association",
+             ["ApplicationComponent", "ApplicationInterface", "DataObject"],
+             ["ApplicationComponent", "ApplicationInterface", "DataObject"]),
+            ("technology", "TechnologyViewpoint", "技术", "Association",
+             ["Node", "SystemSoftware", "Artifact"],
+             ["Node", "Device", "SystemSoftware", "Artifact", "TechnologyInterface", "CommunicationNetwork"]),
+            ("implementation", "MigrationViewpoint", "实施与迁移", "Association",
+             ["WorkPackage", "Deliverable", "Plateau"], ["WorkPackage", "Deliverable", "Plateau"]),
+            ("other", "MigrationViewpoint", "其他", "Association",
+             ["AndJunction", "OrJunction", "AndJunction"], ["AndJunction", "OrJunction"])])
+
+        # two bands, 动机 and 业务 only: a Goal chain, an associated actor and interface, one unconnected actor
+        mb4, fs4 = probe_model(os.path.join(tmp, "twoband-motbiz"), "motbiz",
+                               [("bandProbeGoal0", "Goal"), ("bandProbeGoal1", "Goal"), ("bandProbeGoal2", "Goal"),
+                                ("bandProbeActor", "BusinessActor"), ("bandProbeInterface", "BusinessInterface"),
+                                ("bandProbeLoneActor", "BusinessActor")],
+                               [("Influence", "bandProbeGoal0", "bandProbeGoal1"),
+                                ("Influence", "bandProbeGoal1", "bandProbeGoal2"),
+                                ("Association", "bandProbeActor", "bandProbeInterface")])
+        claim("motivation + business fixture: the lone actor has no relationship", count(
+            f"SELECT (COUNT(*) AS ?n) WHERE {{ ?r arch:source|arch:target <{mb4}bandProbeLoneActor> }}", fs4) == 0,
+            "relationships counted by SPARQL")
+        two = ["RequirementsRealizationViewpoint", "ProjectViewpoint"]
+        drawn, _ = bands_case("motivation + business", mb4, fs4, tmp, two)
+        claim("motivation + business fixture: exactly the bands 动机 and 业务, the lone actor drawn, in both projections",
+              all(drawn[vp][0] == ["动机", "业务"] and short(f"{mb4}bandProbeLoneActor") in drawn[vp][1] for vp in two),
+              f"bands={[drawn[vp][0] for vp in two]}")
 
         # two bands, one of them 其他: the business fixture plus an unconnected am4:AndJunction (under no layer class),
         # named to sort between the business elements, so the first and the last element are both in 业务
