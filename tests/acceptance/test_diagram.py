@@ -387,6 +387,21 @@ def main():
               all(drawn[vp][0] == ["动机", "业务"] and short(f"{mb4}bandProbeLoneActor") in drawn[vp][1] for vp in two),
               f"bands={[drawn[vp][0] for vp in two]}")
 
+        # the same two bands with no unconnected element: two connected components, one per band, still must not overlap
+        mb5, fs5 = probe_model(os.path.join(tmp, "twoband-motbiz-nolone"), "motbiznolone",
+                               [("bandProbeGoal0", "Goal"), ("bandProbeGoal1", "Goal"), ("bandProbeGoal2", "Goal"),
+                                ("bandProbeActor", "BusinessActor"), ("bandProbeInterface", "BusinessInterface")],
+                               [("Influence", "bandProbeGoal0", "bandProbeGoal1"),
+                                ("Influence", "bandProbeGoal1", "bandProbeGoal2"),
+                                ("Association", "bandProbeActor", "bandProbeInterface")])
+        claim("motivation + business fixture without a lone element: every element is in a relationship", count(
+            f"SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE {{ ?x arch:inModel <{mb5}> FILTER NOT EXISTS {{ ?x arch:source ?s0 }} "
+            f"FILTER NOT EXISTS {{ ?r arch:source|arch:target ?x }} FILTER(?x != <{mb5}>) }}", fs5) == 0,
+            "elements without a relationship counted by SPARQL")
+        drawn, _ = bands_case("motivation + business, no lone element", mb5, fs5, tmp, two)
+        claim("motivation + business fixture without a lone element: exactly the bands 动机 and 业务 in both projections",
+              all(drawn[vp][0] == ["动机", "业务"] for vp in two), f"bands={[drawn[vp][0] for vp in two]}")
+
         # two bands, one of them 其他: the business fixture plus an unconnected am4:AndJunction (under no layer class),
         # named to sort between the business elements, so the first and the last element are both in 业务
         d2, mb2 = made["business"]
