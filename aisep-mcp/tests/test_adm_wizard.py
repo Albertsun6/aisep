@@ -185,3 +185,90 @@ def test_check_option_runs_only_the_given_files(tmp_path):
     other = os.path.join(ROOT, "docs", "queries", "adm", "01-vision-10-stakeholders.rq")
     p = subprocess.run(base + ["--check", other], cwd=ROOT, capture_output=True, text=True)
     assert p.returncode != 0 and "adm-phase 不是 02-business" in p.stderr, p.stdout + p.stderr
+
+
+AM4, AISEP, ARCH = ("https://meta.linked.archi/archimate4/onto#", "https://aisep.example/ont/aisep#",
+                    "https://meta.linked.archi/core#")
+
+
+def _el(local, cls, label=None, priority=None):
+    return (f"<{WB}{local}> a <{cls}> ; <{ARCH}inModel> <{WB}>"
+            + (f' ; <http://www.w3.org/2004/02/skos/core#prefLabel> "{label}"@zh' if label else "")
+            + (f" ; <{AISEP}priority> <{AISEP}{priority}>" if priority else "") + " .\n")
+
+
+def _rel(local, cls, source, target):
+    return f"<{WB}{local}> a <{cls}> ; <{ARCH}inModel> <{WB}> ; <{ARCH}source> <{WB}{source}> ; <{ARCH}target> <{WB}{target}> .\n"
+
+
+def test_specifications_section_and_must_spec_gap(tmp_path):
+    """规格（aisep:Specification 及模型自定子类）单列一节；Must 规格只认以它为源、以验收标准为目标的聚合（walkthrough 工具缺口 5）。"""
+    m = copy_models(tmp_path)
+    append(m / "workbench" / "verification.ttl",
+           f"<{WB}SecuritySpecProbe> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <{AISEP}Specification> .\n"
+           + _el("reqOrgProbe", AM4 + "Requirement", "组织层需求探针", "Should")
+           + _el("reqPlainProbe", AM4 + "Requirement", "别的需求探针", "Should")
+           + _el("specAProbe", AISEP + "Specification", "规格甲", "Must")
+           + _el("specBProbe", AISEP + "Specification", "规格乙", "Must")
+           + _el("specCProbe", WB + "SecuritySpecProbe", "规格丙", "Must")
+           + _el("acAProbe", AISEP + "AcceptanceCriterion", "验收甲", "Must")
+           + _el("acBProbe", AISEP + "AcceptanceCriterion", "验收乙", "Must")
+           + "".join(_rel(f"elab{s}Probe", AISEP + "Elaboration", "reqOrgProbe", f"spec{s}Probe") for s in "ABC")
+           + _rel("aggAProbe", AM4 + "Aggregation", "specAProbe", "acAProbe")
+           # 乙、丙只有别的关系连到验收标准：关联、验证、从验收标准指来的具体化与聚合、聚合到不是验收标准的需求
+           + _rel("assocBProbe", AM4 + "Association", "specBProbe", "acBProbe")
+           + _rel("verBProbe", AISEP + "Verification", "specBProbe", "acBProbe")
+           + _rel("elabFromAcBProbe", AISEP + "Elaboration", "acBProbe", "specBProbe")
+           + _rel("aggFromAcCProbe", AM4 + "Aggregation", "acBProbe", "specCProbe")
+           + _rel("aggToReqCProbe", AM4 + "Aggregation", "specCProbe", "reqPlainProbe"))
+    r = adm.run("requirements", "workbench", files(m))
+    by = {s: (inv, gaps) for s, inv, gaps in r["sections"]}
+    assert [s for s, _, _ in r["sections"]] == ["3. 需求", "3. 规格", "3. 验收标准"]
+    specs = by["3. 规格"][0]
+    assert [(x["element"], x["type"], x["具体化它的组织层需求"], x["优先级"]) for x in specs] == [
+        ("workbench:specCProbe", "workbench:SecuritySpecProbe", "workbench:reqOrgProbe", "aisep:Must"),
+        ("workbench:specAProbe", "aisep:Specification", "workbench:reqOrgProbe", "aisep:Must"),
+        ("workbench:specBProbe", "aisep:Specification", "workbench:reqOrgProbe", "aisep:Must")]
+    gaps = {c["file"]: elements(rows) for c, rows in by["3. 规格"][1]}
+    assert gaps == {"requirements-16-must-spec-no-criterion.rq": {"workbench:specBProbe", "workbench:specCProbe"}}
+    probes = {"workbench:specAProbe", "workbench:specBProbe", "workbench:specCProbe"}
+    assert not elements(by["3. 需求"][0]) & probes and not elements(by["3. 验收标准"][0]) & probes  # 旧过滤没放宽
+    assert "workbench:reqOrgProbe" in elements(by["3. 需求"][0])
+    assert not {e for _, e in gap_rows(r) if e in probes} - {"workbench:specBProbe", "workbench:specCProbe"}
+    vision = {s: inv for s, inv, _ in adm.run("01-vision", "workbench", files(m))["sections"]}
+    assert not elements(vision["7. 高层需求"]) & probes
+    lines = adm.render("requirements", "workbench", r).splitlines()
+    i = lines.index("## 3. 规格")
+    assert lines[i + 2:i + 9] == [
+        "已有 3 个：", "",
+        "| 元素 | 名称 | 类型 | 具体化它的组织层需求 | 优先级 |", "|---|---|---|---|---|",
+        "| `workbench:specCProbe` | 规格丙 | `workbench:SecuritySpecProbe` | workbench:reqOrgProbe | aisep:Must |",
+        "| `workbench:specAProbe` | 规格甲 | `aisep:Specification` | workbench:reqOrgProbe | aisep:Must |",
+        "| `workbench:specBProbe` | 规格乙 | `aisep:Specification` | workbench:reqOrgProbe | aisep:Must |"]
+    assert lines[i + 10:i + 13] == ["缺口：Must 规格没有聚合验收标准（requirements/template.md 第 4 节 规格—验收标准）",
+                                    "- `workbench:specBProbe` 规格乙", "- `workbench:specCProbe` 规格丙"]
+
+
+def test_specification_columns_are_as_is(tmp_path):
+    """具体化列照实列：没有组织层需求具体化的规格照样列出、该列为空（由 EV15 报）；多条具体化并成一行；非 Must 不报缺口。"""
+    m = copy_models(tmp_path)
+    append(m / "workbench" / "verification.ttl",
+           _el("reqOrg1Probe", AM4 + "Requirement", "组织层一")
+           + _el("reqOrg2Probe", AM4 + "Requirement", "组织层二")
+           + _el("specDProbe", AISEP + "Specification", "规格丁")
+           + _el("specEProbe", AISEP + "Specification", "规格戊", "Should")
+           + _el("specFProbe", AISEP + "Specification", "规格己", "Could")
+           + _el("acDProbe", AISEP + "AcceptanceCriterion", "验收丁", "Must")
+           + _rel("elabDProbe", AISEP + "Elaboration", "acDProbe", "specDProbe")  # 源是验收标准：不算组织层需求
+           + _rel("elabFDProbe", AISEP + "Elaboration", "specFProbe", "specDProbe")  # 源是规格：同上
+           + _rel("elabE1Probe", AISEP + "Elaboration", "reqOrg2Probe", "specEProbe")
+           + _rel("elabE2Probe", AISEP + "Elaboration", "reqOrg1Probe", "specEProbe"))
+    r = adm.run("requirements", "workbench", files(m))
+    by = {s: (inv, gaps) for s, inv, gaps in r["sections"]}
+    assert [(x["element"], x["具体化它的组织层需求"], x["优先级"]) for x in by["3. 规格"][0]] == [
+        ("workbench:specDProbe", "", ""),
+        ("workbench:specEProbe", "workbench:reqOrg1Probe、workbench:reqOrg2Probe", "aisep:Should"),
+        ("workbench:specFProbe", "", "aisep:Could")]
+    assert [rows for _, rows in by["3. 规格"][1]] == [[]]
+    assert "| `workbench:specDProbe` | 规格丁 | `aisep:Specification` |  |  |" in \
+        adm.render("requirements", "workbench", r).splitlines()

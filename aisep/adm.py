@@ -8,6 +8,8 @@ import glob
 import os
 import re
 
+import pyoxigraph as ox
+
 from aisep import gitio
 from aisep.core import ROOT, Ctx, discover, l4, short, shown
 from aisep.errors import AisepError
@@ -33,6 +35,7 @@ MANUAL = {  # 交付物里要人写的叙述节（取各阶段 template.md 的�
 QUERY_DIR = os.path.join("docs", "queries", "adm")
 VALUES_RE = re.compile(r"VALUES\s+\?model\s*\{\s*<[^>]*>\s*\}")
 HEADER_KEYS = ("adm-phase", "section", "kind", "title")
+BASE_COLUMNS = ("element", "label", "type")  # 清单表的固定三列；查询里另有的变量按变量名另成一列
 
 
 def load_checks(root=ROOT, paths=None):
@@ -62,6 +65,18 @@ def load_checks(root=ROOT, paths=None):
         checks.append({"file": name, "phase": meta["adm-phase"], "section": meta["section"], "kind": meta["kind"],
                        "title": meta["title"], "source": meta.get("source", ""), "query": text})
     return checks
+
+
+def _merge(rows):
+    """清单查询多出的列（element、label、type 之外的变量）可有多个取值（如规格的具体化需求）：元素、名称、类型都相同的行
+    并成一行，多出的列取不为空的不同取值，按出现顺序用「、」连接。"""
+    merged = {}
+    for r in rows:
+        m = merged.setdefault(tuple(r.get(k, "") for k in BASE_COLUMNS), {k: [] for k in r})
+        for k, v in r.items():
+            if v and v not in m[k]:
+                m[k].append(v)
+    return [{k: "、".join(v) for k, v in m.items()} for m in merged.values()]
 
 
 def _sort_key(section, order):
@@ -100,8 +115,10 @@ def run(phase, slug, files, read=None, root=ROOT, check_files=None):
         q = VALUES_RE.sub(f"VALUES ?model {{ <{model}> }}", c["query"])
         res = ctx.store.query(q, prefixes=ctx.prefixes, use_default_graph_as_union=True)
         names = [v.value for v in res.variables]
-        rows = [{n: ("" if s[n] is None else (short(s[n]) if n in ("element", "type") else s[n].value)) for n in names}
-                for s in res]
+        rows = [{n: ("" if s[n] is None else (short(s[n]) if n in ("element", "type") or isinstance(s[n], ox.NamedNode)
+                                              else s[n].value)) for n in names} for s in res]
+        if c["kind"] == "inventory" and set(names) - set(BASE_COLUMNS):
+            rows = _merge(rows)
         sec = sections.setdefault(c["section"], {"order": len(sections), "inventory": None, "gaps": []})
         if c["kind"] == "inventory":
             sec["inventory"] = (sec["inventory"] or []) + rows
@@ -140,8 +157,11 @@ def render(phase, slug, result, deliverable=False, root=ROOT):
             continue
         if inv is not None:
             if inv:
-                out += [f"已有 {len(inv)} 个：", "", "| 元素 | 名称 | 类型 |", "|---|---|---|"]
-                out += [f"| `{r['element']}` | {_cell(r.get('label', ''))} | `{r.get('type', '')}` |" for r in inv]
+                extra = [k for k in inv[0] if k not in BASE_COLUMNS]
+                out += [f"已有 {len(inv)} 个：", "", "| 元素 | 名称 | 类型 |" + "".join(f" {k} |" for k in extra),
+                        "|---|---|---|" + "---|" * len(extra)]
+                out += [f"| `{r['element']}` | {_cell(r.get('label', ''))} | `{r.get('type', '')}` |"
+                        + "".join(f" {_cell(r[k])} |" for k in extra) for r in inv]
                 out.append("")
             else:
                 empty.append(section)
