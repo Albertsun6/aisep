@@ -289,23 +289,32 @@ def main():
               f"projections={below}")
 
         # one band: nothing to overlap, so unconnected elements keep ELK's connected-component packing (laid out as a
-        # block near ELK's default aspect ratio) instead of all going in one row. A copy of workbench with 12 unconnected
-        # goals, drawn in the Motivation viewpoint (motivation elements only, so one band).
-        d1 = os.path.join(tmp, "oneband")
-        shutil.copytree(os.path.join(ROOT, "models", "workbench"), d1)
+        # block near ELK's default aspect ratio) instead of all going in one row. A small model of its own (not a copy
+        # of a sample model, whose Motivation projection may legitimately gain a second band): three goals in an
+        # influence chain plus 12 unconnected goals, drawn in the Motivation viewpoint. Goals only, so one band.
+        d1, mb = os.path.join(tmp, "oneband"), f"{M}bandprobe/"
+        os.mkdir(d1)
+        chain = [f"bandProbeChain{i}" for i in range(3)]
         lone = [f"bandProbeLone{i:02d}" for i in range(12)]
-        with open(os.path.join(d1, "am4.ttl"), "a", encoding="utf-8") as fh:
-            fh.write("".join(f"\n:{x} a am4:Goal ;\n    arch:inModel <{M}workbench/> ;\n"
-                             f'    skos:prefLabel "层带探针：孤立目标 {x[-2:]}"@zh .\n' for x in lone))
-        fs1 = files("workbench", d1)
+        with open(os.path.join(d1, "am4.ttl"), "w", encoding="utf-8") as fh:
+            fh.write("@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n"
+                     "@prefix arch: <https://meta.linked.archi/core#> .\n"
+                     "@prefix am4:  <https://meta.linked.archi/archimate4/onto#> .\n"
+                     f"@prefix :     <{mb}> .\n\n"
+                     f'<{mb}> a arch:Model ;\n    skos:prefLabel "层带探针模型"@zh .\n')
+            fh.write("".join(f"\n:{x} a am4:Goal ;\n    arch:inModel <{mb}> ;\n"
+                             f'    skos:prefLabel "层带探针：目标 {x[len("bandProbe"):]}"@zh .\n' for x in chain + lone))
+            fh.write("".join(f"\n:rel-{s}-influences-{t} a am4:Influence ;\n    arch:inModel <{mb}> ;\n"
+                             f"    arch:source :{s} ;\n    arch:target :{t} .\n" for s, t in zip(chain, chain[1:])))
+        fs1 = files("bandprobe", d1)
         vals = " ".join(f":{x}" for x in lone)
         claim("single-band fixture: the 12 probes have no relationship", count(
-            f"PREFIX : <{M}workbench/> SELECT (COUNT(*) AS ?n) WHERE {{ VALUES ?x {{ {vals} }} "
+            f"PREFIX : <{mb}> SELECT (COUNT(*) AS ?n) WHERE {{ VALUES ?x {{ {vals} }} "
             f"?r arch:source|arch:target ?x }}", fs1) == 0, "relationships counted by SPARQL")
         svg1, _, _ = diagram(os.path.join(tmp, "oneband.svg"), "--viewpoint", "MotivationViewpoint", "--model",
-                             "workbench", *fs1)
-        probs, _, seq = band_problems(svg1, layer_of(f"{M}workbench/", fs1))
-        boxes = [LAST_GEO["boxes"].get(f"{M}workbench/{x}") for x in lone]
+                             "bandprobe", *fs1)
+        probs, _, seq = band_problems(svg1, layer_of(mb, fs1))
+        boxes = [LAST_GEO["boxes"].get(f"{mb}{x}") for x in lone]
         claim("single-band fixture: one band, all 12 probes drawn inside it", len(seq) == 1 and None not in boxes
               and not probs, f"bands={seq} probes drawn={sum(b is not None for b in boxes)} problems={probs[:3]}")
         if None not in boxes:
