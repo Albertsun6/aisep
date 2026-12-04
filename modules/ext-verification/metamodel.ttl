@@ -4,7 +4,7 @@
 @prefix aisep: <https://aisep.example/ont/aisep#> .
 
 # AISEP module manifest — verification extension (spec §6.5): TestCase, Verification, TestResult,
-# AcceptanceCriterion. No test vocabulary exists upstream; OSLC QM/RM terms are referenced by
+# AcceptanceCriterion, Specification, Elaboration (v0.5.0). No test vocabulary exists upstream; OSLC QM/RM terms are referenced by
 # skos:*Match only (not imported, spec §12).
 # aisep:ownsNamespace is deliberately NOT declared: the aisep# namespace is shared by aisep-core and the
 # three ext-* modules, so a namespace prefix cannot tell them apart. The shapes use sh:targetClass on
@@ -15,7 +15,7 @@
     skos:prefLabel   "验证扩展"@zh ;
     skos:altLabel    "Verification extension"@en ;
     aisep:moduleKind aisep:Extension ;
-    owl:versionInfo  "0.4.0" ;
+    owl:versionInfo  "0.5.0" ;
     aisep:loads      "vendor/meta.linked.archi/ttl/core.ttl" ,
                      "vendor/meta.linked.archi/ttl/archimate4_onto.ttl" ,
                      "modules/ext-verification/onto.ttl" ;

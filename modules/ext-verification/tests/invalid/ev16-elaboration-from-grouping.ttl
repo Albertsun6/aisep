@@ -1,0 +1,32 @@
+# expect: EV16: the source
+# Invalid: an Elaboration from a grouping (the upstream ArchiMate shapes let a Grouping aggregate anything).
+@prefix skos:  <http://www.w3.org/2004/02/skos/core#> .
+@prefix arch:  <https://meta.linked.archi/core#> .
+@prefix am4:   <https://meta.linked.archi/archimate4/onto#> .
+@prefix aisep: <https://aisep.example/ont/aisep#> .
+@prefix :      <https://aisep.example/model/ext-verification-test/> .
+
+:model a arch:Model ;
+    skos:prefLabel "验证扩展测试模型"@zh .
+
+:reqOrg a am4:Requirement ;
+    arch:inModel :model ;
+    skos:prefLabel "报价按金额分级审批"@zh .
+
+:specLevel a aisep:Specification ;
+    arch:inModel :model ;
+    skos:prefLabel "报价审批分级规则"@zh .
+
+:elab1 a aisep:Elaboration ;
+    arch:inModel :model ;
+    arch:source :reqOrg ;
+    arch:target :specLevel .
+
+:grpQuote a am4:Grouping ;
+    arch:inModel :model ;
+    skos:prefLabel "报价相关"@zh .
+
+:elabFromGrp a aisep:Elaboration ;
+    arch:inModel :model ;
+    arch:source :grpQuote ;
+    arch:target :specLevel .

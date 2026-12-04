@@ -1,0 +1,42 @@
+# Valid: an organizational requirement is elaborated by a specification (EV15); the specification aggregates
+# its acceptance criterion (EV7) and a second specification hangs under the same requirement.
+@prefix skos:  <http://www.w3.org/2004/02/skos/core#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix arch:  <https://meta.linked.archi/core#> .
+@prefix am4:   <https://meta.linked.archi/archimate4/onto#> .
+@prefix aisep: <https://aisep.example/ont/aisep#> .
+@prefix :      <https://aisep.example/model/ext-verification-test/> .
+
+:model a arch:Model ;
+    skos:prefLabel "验证扩展测试模型"@zh .
+
+:reqOrg a am4:Requirement ;
+    arch:inModel :model ;
+    skos:prefLabel "报价按金额分级审批"@zh .
+
+:specLevel a aisep:Specification ;
+    arch:inModel :model ;
+    skos:prefLabel "报价审批分级规则"@zh .
+
+:elab1 a aisep:Elaboration ;
+    arch:inModel :model ;
+    arch:source :reqOrg ;
+    arch:target :specLevel .
+
+:specManual a aisep:Specification ;
+    arch:inModel :model ;
+    skos:prefLabel "超额报价人工复核"@zh .
+
+:elab2 a aisep:Elaboration ;
+    arch:inModel :model ;
+    arch:source :reqOrg ;
+    arch:target :specManual .
+
+:acAt a aisep:AcceptanceCriterion ;
+    arch:inModel :model ;
+    skos:prefLabel "十万元整为一级审批"@zh .
+
+:aggSpecAc a am4:Aggregation ;
+    arch:inModel :model ;
+    arch:source :specLevel ;
+    arch:target :acAt .
