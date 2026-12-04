@@ -282,19 +282,49 @@ def label_lines(e):
     return head + wrap(e["label"], NODE_W - 48, 12)
 
 
-def _line_label(pts):
-    """(x, y, text-anchor) of a relationship's «specialization» label: beside the middle of its polyline (half its
-    length), above a horizontal stretch, right of a vertical one."""
-    if len(pts) < 2:  # a layout route between touching boxes collapses to one point (aisep/layout.py route)
-        return pts[0][0], pts[0][1] - 5, "middle"
-    segs = [(a, b, abs(b[0] - a[0]) + abs(b[1] - a[1])) for a, b in zip(pts, pts[1:])]
-    rest = sum(n for _, _, n in segs) / 2
-    for a, b, n in segs:
-        if rest <= n or (a, b, n) == segs[-1]:
-            k = rest / n if n else 0
-            x, y = a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k
-            return (x, y - 5, "middle") if abs(b[0] - a[0]) >= abs(b[1] - a[1]) else (x + 5, y + 4, "start")
-        rest -= n
+def label_box(x, y, anchor, w):
+    """(x0, y0, x1, y1) of a line label's text estimated as drawn (.sub, 11px): width w (tw), ascent 11, descent 3
+    around baseline y, placed on x by its text-anchor."""
+    x0 = x - w / 2 if anchor == "middle" else x - w if anchor == "end" else x
+    return x0, y - 11, x0 + w, y + 3
+
+
+def _sides(x, y, horiz, d=0):
+    """Label positions d px further out than beside (x, y) on a line: above then below a horizontal stretch, right
+    then left of a vertical one, then the other two."""
+    above, below = (x, y - 5 - d, "middle"), (x, y + 16 + d, "middle")
+    right, left = (x + 5 + d, y + 4, "start"), (x - 5 - d, y + 4, "end")
+    return [above, below, right, left] if horiz else [right, left, above, below]
+
+
+def _line_label(pts, text, boxes, ends):
+    """(x, y, text-anchor) of a relationship's «specialization» label text, placed the way graphviz / ELK place edge
+    labels: candidate positions beside the polyline pts (its middle at half its length, then each segment's middle
+    and eighths, nearest the middle along the line first; above then below a horizontal stretch, right then left of a
+    vertical one), the first whose estimated text box (label_box) meets none of boxes (every element's x, y, w, h).
+    When none is clear (no room between close boxes; a route between touching boxes collapsed to one point), the
+    middle's four sides moved outward 4 px at a time, up to 400 px; then the first candidate clear of ends (the two end
+    boxes); then beside the middle."""
+    w = tw(text, 11)
+    segs = [(a, b, abs(b[0] - a[0]) + abs(b[1] - a[1])) for a, b in zip(pts, pts[1:])] or [(pts[0], pts[0], 0)]
+    half, run, along, mid = sum(n for _, _, n in segs) / 2, 0.0, [], None
+    for i, (a, b, n) in enumerate(segs):
+        horiz = abs(b[0] - a[0]) >= abs(b[1] - a[1])
+        if mid is None and (half <= run + n or i == len(segs) - 1):
+            k = (half - run) / n if n else 0
+            mid = (a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, horiz)
+        for j in range(1, 8) if n else ():
+            along.append((abs(run + n * j / 8 - half), i, j, a[0] + (b[0] - a[0]) * j / 8,
+                          a[1] + (b[1] - a[1]) * j / 8, horiz))
+        run += n
+    cands = _sides(*mid)[:2] + [c for *_, x, y, h in sorted(along) for c in _sides(x, y, h)[:2]]
+    out = [c for d in range(4, 401, 4) for c in _sides(*mid, d)]
+    for keep in (boxes, ends):
+        for c in cands + out:
+            bb = label_box(c[0], c[1], c[2], w)
+            if not any(bb[0] < x + bw and x < bb[2] and bb[1] < y + bh and y < bb[3] for x, y, bw, bh in keep):
+                return c
+    return cands[0]
 
 
 # ------------------------------------------------------------------ layout (ELK, tools/elk)
@@ -490,7 +520,9 @@ def render(title, sub, elements, rels, stored=None, meta=None):
                    f'data-source="{escape(r["source"])}" data-target="{escape(r["target"])}" '
                    f'd="{d}" class="{cls}"{mk}><title>{escape(tip)}</title></path>')
         if r.get("specLabel"):
-            lx, ly, anchor = _line_label(pts)
+            at = {n: (MARGIN + x, top + y_, w, h) for n, (x, y_, w, h) in box.items()}
+            lx, ly, anchor = _line_label(pts, f'«{r["specLabel"]}»', list(at.values()),
+                                         [at[r["source"]], at[r["target"]]])
             out.append(f'<text x="{f(lx)}" y="{f(ly)}" text-anchor="{anchor}" class="sub" style="paint-order:stroke;'
                        f'stroke:var(--bg);stroke-width:3px;stroke-linejoin:round">«{escape(r["specLabel"])}»</text>')
     for n in order:

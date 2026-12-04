@@ -7,7 +7,10 @@ subclass of am4:Device and a subclass of that (one member asserted both, the par
 asserted both aisep:Specification and am4:Requirement, a model class with no Chinese label, and a declared view
 (MotivationViewpoint) of the first three. The unmodified procurement and workbench models are drawn in every am4
 viewpoint: elements drawn before (asserted type in the viewpoint) and the relationships among them stay, unspecialized;
-the only additions are specializations. Expected element sets come from
+the only additions are specializations. Full scan: copies of both models with every am4 relationship specialized,
+drawn in every am4 viewpoint, and two layout-file constructions with no room beside the line's middle (boxes side by
+side 32px apart; stacked touching, the route one point): no «label» text box overlaps any element box. Expected
+element sets come from
 SPARQL run through `aisep.py query`, never from aisep/diagram.py. Each claim prints CONFIRMED / REFUTED with evidence;
 exit 0 only if every claim is CONFIRMED.
 
@@ -155,45 +158,40 @@ def inside(x, y, b):
 
 
 def line_labels(root, items):
-    """For each specialized relationship path, the «label» text right after it: (iri, text bbox, anchor, polyline
-    midpoint, overlaps with its end boxes). The bbox is estimated from the label's text width (aisep.diagram.tw) at
-    the .sub font size (11px): baseline y, ascent 11, descent 3; text-anchor middle / start positions it on x."""
+    """For each specialized relationship path, the «label» text right after it: (iri, text, text bbox, distance from
+    the bbox to the polyline, element boxes it overlaps (any element, ends included)). The bbox is estimated from the
+    label's text width (aisep.diagram.tw) at the .sub font size (11px): baseline y, ascent 11, descent 3; text-anchor
+    middle / start / end positions it on x."""
     sys.path.insert(0, ROOT)
     from aisep.diagram import tw
     kids, out = list(root), []
+    boxes = {i: box(e) for i, e in items.items() if e.get("data-kind") == "element"}
     for i, p in enumerate(kids):
         if p.get("data-kind") != "relationship" or not p.get("data-specialization"):
             continue
         t = kids[i + 1]
         pts = [tuple(float(v) for v in xy.split(",")) for xy in p.get("d").lstrip("M").split(" L")]
-        segs = [(a, b, ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5) for a, b in zip(pts, pts[1:])]
-        rest = sum(n for _, _, n in segs) / 2
-        for a, b, n in segs:
-            if rest <= n:
-                k = rest / n if n else 0
-                mid = (a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k)
-                break
-            rest -= n
         x, y, w = float(t.get("x")), float(t.get("y")), tw(t.text, 11)
-        x0 = x - w / 2 if t.get("text-anchor") == "middle" else x
+        x0 = {"middle": x - w / 2, "end": x - w}.get(t.get("text-anchor"), x)
         bb = (x0, y - 11, x0 + w, y + 3)
-        hits = [e for e in (p.get("data-source"), p.get("data-target"))
-                if bb[0] < box(items[e])[0] + box(items[e])[2] and box(items[e])[0] < bb[2]
-                and bb[1] < box(items[e])[1] + box(items[e])[3] and box(items[e])[1] < bb[3]]
-        out.append((p.get("data-iri"), t.text, bb, (x, y), mid, hits))
+        dist = min(max(max(bb[0] - max(a[0], b[0]), min(a[0], b[0]) - bb[2], 0) ** 2
+                       + max(bb[1] - max(a[1], b[1]), min(a[1], b[1]) - bb[3], 0) ** 2, 0) ** 0.5
+                   for a, b in (list(zip(pts, pts[1:])) or [(pts[0], pts[0])]))
+        hits = sorted(e for e, b in boxes.items()
+                      if bb[0] < b[0] + b[2] and b[0] < bb[2] and bb[1] < b[1] + b[3] and b[1] < bb[3])
+        out.append((p.get("data-iri"), t.text, bb, dist, hits))
     return out
 
 
 def check_line_labels(what, root, items, n):
-    """The «label» of each specialized relationship: its estimated text box overlaps neither end box, and its anchor
-    is within 10px of the polyline's midpoint (the label sits 5px above / right of the line, at most ~6.4px off)."""
+    """The «label» of each specialized relationship: its estimated text box overlaps no element box, and it sits
+    beside its line (the text box within 5px of the polyline)."""
     ls = line_labels(root, items)
-    claim(f"{what}: each «具体化» label's text box ({n}) overlaps neither end box of its relationship",
-          len(ls) == n and all(t == "«具体化»" and not hits for _, t, _, _, _, hits in ls),
-          [(t, tuple(round(v) for v in bb), hits) for _, t, bb, _, _, hits in ls])
-    claim(f"{what}: each «具体化» label is anchored within 10px of its polyline's midpoint",
-          len(ls) == n and all(((at[0] - m[0]) ** 2 + (at[1] - m[1]) ** 2) ** 0.5 <= 10 for _, _, _, at, m, _ in ls),
-          [(tuple(round(v) for v in at), tuple(round(v) for v in m)) for _, _, _, at, m, _ in ls])
+    claim(f"{what}: each «具体化» label's text box ({n}) overlaps no element box",
+          len(ls) == n and all(t == "«具体化»" and not hits for _, t, _, _, hits in ls),
+          [(t, tuple(round(v) for v in bb), hits) for _, t, bb, _, hits in ls])
+    claim(f"{what}: each «具体化» label sits beside its line (text box within 5px of the polyline)",
+          len(ls) == n and all(d <= 5 for _, _, _, d, _ in ls), [round(d, 1) for _, _, _, d, _ in ls])
 
 
 def direct(model, vp, fs):
@@ -250,6 +248,62 @@ def existing_case(slug, tmp):
     claim(f"existing model {slug}: in every am4 viewpoint the elements drawn before and the relationships among them "
           f"stay, unspecialized; the only additions are specializations",
           not bad and n > 0, f"viewpoints={n} changed={changed} bad={bad[:3]}")
+
+
+def scan_case(slug, tmp):
+    """Full scan: in a copy of the model, every relationship asserted an am4 type also gets a specialization of that
+    type («全量扫描特化»); every am4 viewpoint is drawn. (viewpoints drawn, relationships drawn, of them specialized,
+    labels, labels overlapping an element box with evidence, labels more than 5px off their line)."""
+    sys.path.insert(0, ROOT)
+    from aisep import diagram as dg
+    from aisep.core import Ctx, discover
+    model, d = f"https://aisep.example/model/{slug}/", os.path.join(tmp, "scan-" + slug)
+    shutil.copytree(os.path.join(ROOT, "models", slug), d)
+    fs = sorted(glob.glob(os.path.join(d, "**", "*.ttl"), recursive=True))
+    rels = Ctx(discover(), fs).rows(f"""SELECT DISTINCT ?r ?t WHERE {{ ?r arch:inModel <{model}> ; arch:source ?s ; a ?t
+                                        FILTER(STRSTARTS(STR(?t), "{dg.AM4}")) }}""")
+    ttl = ["@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .", "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+           "@prefix skos: <http://www.w3.org/2004/02/skos/core#> ."]
+    for t in sorted({t for _, t in rels}):
+        ttl.append(f'<{model}ScanSpec{local_name(t)}> a owl:Class ; rdfs:subClassOf <{t}> ; '
+                   f'skos:prefLabel "全量扫描特化"@zh .')
+    ttl += [f"<{r}> a <{model}ScanSpec{local_name(t)}> ." for r, t in sorted(rels)]
+    with open(os.path.join(d, "scan-specializations.ttl"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(ttl) + "\n")
+    fs = sorted(glob.glob(os.path.join(d, "**", "*.ttl"), recursive=True))
+    ctx = Ctx(discover(), fs)
+    vps = sorted({v for (v,) in ctx.rows(f"""SELECT DISTINCT ?v WHERE {{ ?v arch:includesConcept ?c
+                                            FILTER(STRSTARTS(STR(?v), "{dg.AM4VP}")) }}""")})
+    n_rel = n_spec = n_lab = 0
+    bad, far = [], []
+    for vp in vps:
+        title, sub, els, rs, _ = dg.select(ctx, model, viewpoint=local_name(vp))
+        root = ElementTree.fromstring(dg.render(title, sub, els, rs))
+        items = {e.get("data-iri"): e for e in root.iter() if e.get("data-kind")}
+        drawn = [e for e in items.values() if e.get("data-kind") == "relationship"]
+        n_rel += len(drawn)
+        n_spec += sum(1 for e in drawn if e.get("data-specialization"))
+        for iri, text, bb, dist, hits in line_labels(root, items):
+            n_lab += 1
+            if hits:
+                bad.append((local_name(vp), local_name(iri), tuple(round(v) for v in bb), [local_name(h) for h in hits]))
+            if dist > 5:
+                far.append((local_name(vp), local_name(iri), round(dist, 1)))
+    return len(vps), n_rel, n_spec, n_lab, bad, far
+
+
+def beside_mid(pts, w):
+    """The text box of a label of width w beside the middle (half the length) of polyline pts, above a horizontal
+    stretch or a single point, right of a vertical one: where a label goes when it does not avoid boxes."""
+    segs = [(a, b, abs(b[0] - a[0]) + abs(b[1] - a[1])) for a, b in zip(pts, pts[1:])] or [(pts[0], pts[0], 0)]
+    rest = sum(n for _, _, n in segs) / 2
+    for a, b, n in segs:
+        if rest <= n:
+            break
+        rest -= n
+    k = rest / n if n else 0
+    x, y = a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k
+    return (x - w / 2, y - 16, x + w / 2, y - 2) if abs(b[0] - a[0]) >= abs(b[1] - a[1]) else (x + 5, y - 7, x + 5 + w, y + 7)
 
 
 def local_name(iri):
@@ -366,6 +420,15 @@ def main():
         for slug in ("procurement", "workbench"):
             existing_case(slug, tmp)
 
+        # ---- full scan: every am4 relationship of both models specialized, every am4 viewpoint drawn (ELK layout)
+        for slug in ("procurement", "workbench"):
+            nv, nr, ns, nl, bad, far = scan_case(slug, tmp)
+            claim(f"full scan {slug}: with every am4 relationship specialized, every drawn relationship carries a "
+                  f"«label» and no label's text box overlaps any element box",
+                  nr > 0 and ns == nr == nl and not bad,
+                  f"viewpoints={nv} relationships={nr} specialized={ns} labels={nl} overlapping={len(bad)} "
+                  f"{bad[:4]} more_than_5px_off_line={len(far)} {far[:3]}")
+
         # ---- the unmodified procurement model: its aisep:Deployable (ext-code, ⊑ am4:Artifact) is now drawn, as an
         #      artifact «可部署包»; every element drawn before is still drawn, unspecialized
         pfs = sorted(glob.glob(os.path.join(ROOT, "models", "procurement", "**", "*.ttl"), recursive=True))
@@ -410,8 +473,6 @@ def main():
         # ---- the layout-file path (aisep/layout.py compose): natural sizes include the «规格» line
         sys.path.insert(0, ROOT)
         from aisep import diagram as dg, layout
-        claim("layout: a route collapsed to one point (touching boxes) still places its «label» above that point",
-              dg._line_label([(10.0, 20.0)]) == (10.0, 15.0, "middle"), dg._line_label([(10.0, 20.0)]))
         from aisep.core import Ctx, discover
         ctx = Ctx(discover(), fs)
         nat = layout.scene(ctx, VIEW)["natural"]
@@ -430,6 +491,28 @@ def main():
               (bx[0] - ox, bx[1] - oy, bx[2], bx[3]) == (400, 10, 168, 70) and texts(items[SPEC])[0] == "«规格»"
               and items[ELAB].get("data-specialization") == AISEP_NS + "Elaboration" and ">«具体化»<" in a and a == b,
               f"box={bx} origin={meta['origin']} same={a == b}")
+        # stored layouts with no room beside the line's middle: side by side 32px apart (the middle is on the vertical
+        # stretch between them), and stacked touching (the route collapses to one point on the shared edge)
+        w = dg.tw("«具体化»", 11)
+        for what, st, one in (
+                ("side by side 32px apart", {REQ: {"x": 120, "y": 10, "w": 168, "h": 54},
+                                             SPEC: {"x": 320, "y": 40, "w": 168, "h": 70}}, False),
+                ("stacked touching", {REQ: {"x": 120, "y": 10, "w": 168, "h": 54},
+                                      SPEC: {"x": 120, "y": 64, "w": 168, "h": 70}}, True)):
+            a = dg.render(title, sub, elements, rels_, st, {})
+            root = ElementTree.fromstring(a)
+            items = {e.get("data-iri"): e for e in root.iter() if e.get("data-kind")}
+            pts = [tuple(float(v) for v in xy.split(",")) for xy in items[ELAB].get("d").lstrip("M").split(" L")]
+            mid = beside_mid(pts, w)
+            ends = [box(items[REQ]), box(items[SPEC])]
+            hit = [b for b in ends if mid[0] < b[0] + b[2] and b[0] < mid[2] and mid[1] < b[1] + b[3] and b[1] < mid[3]]
+            ls = line_labels(root, items)
+            claim(f"layout, {what}: a label beside the line's middle would overlap an end box"
+                  + (" (the route is one point)" if one else ""), bool(hit) and (len(pts) == 1) == one,
+                  f"route={pts} beside_middle={tuple(round(v) for v in mid)}")
+            claim(f"layout, {what}: the «具体化» label's text box overlaps no element box; same bytes twice",
+                  len(ls) == 1 and not ls[0][4] and a == dg.render(title, sub, elements, rels_, st, {}),
+                  [(t, tuple(round(v) for v in bb), [local_name(h) for h in hits]) for _, t, bb, _, hits in ls])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     ok = all(results)
