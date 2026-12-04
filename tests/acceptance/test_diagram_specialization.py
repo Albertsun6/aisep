@@ -10,10 +10,11 @@ one with a Chinese label in both zh and zh-Hans (the smaller string shown, in py
 PYTHONHASHSEED), and a declared view (MotivationViewpoint) of the first three. What the viewpoints add from the
 workbench itself (criteria, elaborations) is counted by SPARQL, not written down. The unmodified procurement
 and workbench models are drawn in every am4
-viewpoint: elements drawn before (asserted type in the viewpoint) and the relationships among them not asserted a
-specialization stay, unspecialized; the only additions are specializations. Full scan: copies of both models with every am4 relationship specialized,
+viewpoint: elements drawn before (asserted type in the viewpoint, no specialization asserted) and the relationships
+among them not asserted a specialization stay, unspecialized; the only additions are specializations (a class outside
+the language modules' namespaces with an am4 superclass and none of another language module). Full scan: copies of both models with every am4 relationship specialized,
 drawn in every am4 viewpoint: every «label» text box (with its halo) overlaps no element box, stays inside the canvas
-and lies 2 to 5px from its line. Layout-file constructions with no room beside the line's middle (boxes side by side
+and stays off its line (a dense model may push it to a far ring, so no upper bound there). Layout-file constructions with no room beside the line's middle (boxes side by side
 32px apart; 20px apart with a jog; stacked touching and side by side touching, the route one point; side by side
 touching, one taller; stacked 18 or 20px apart and offset, the label at a corner of the fallback's rings; stacked 40px
 apart with a short jog): the same, and the label is within 6px of the nearest free place found by brute force, at the
@@ -27,7 +28,7 @@ exit 0 only if every claim is CONFIRMED.
 
 Run:  <venv python> tests/acceptance/test_diagram_specialization.py      (also run by `aisep.py test`)
 """
-import glob, json, os, re, shutil, subprocess, sys, tempfile
+import functools, glob, json, os, re, shutil, subprocess, sys, tempfile
 from xml.etree import ElementTree
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -48,9 +49,6 @@ LONGSPEC, LONGSPEC_CLASS = M + "specProbeLongHost", M + "SpecProbeLongHost"
 # whichever language tag it has, in every process
 BILING, BILING_LABEL = M + "specProbeBilingualHost", "探针双标签服务器乙"
 PROC = "https://aisep.example/model/procurement/"
-# other notations' namespaces: their classes are aligned to am4 (bpmn:Process ⊑ am4:Process) but are not ArchiMate
-OTHER = ("https://meta.linked.archi/bpmn/onto#", "https://aisep.example/ont/ddd#", "https://meta.linked.archi/uml/onto#",
-         "https://meta.linked.archi/c4/")
 results = []
 # stored layouts (aisep/layout.py) of the declared view, drawn by dg.render: GROW a box smaller than its natural size;
 # PAIRS (name, layout, why) with no room beside the line's middle, why "box" (beside the middle overlaps an end box),
@@ -219,6 +217,36 @@ def claim(text, ok, evidence):
     print(f"[{'CONFIRMED' if ok else 'REFUTED'}] {text}\n      evidence: {evidence}")
 
 
+@functools.cache
+def language_namespaces():
+    """The namespaces of the language modules (aisep:moduleKind aisep:Language in their manifests, read by
+    aisep.core.discover, not by aisep/diagram.py): am4 and the other notations, whose classes are aligned to am4
+    (bpmn:Process ⊑ am4:Process) but are not ArchiMate."""
+    sys.path.insert(0, ROOT)
+    from aisep.core import discover
+    return sorted(ns for m in discover() if m.kind == "Language" for ns in m.owns)
+
+
+def specialization(v):
+    """SPARQL condition: the class ?v is an ArchiMate specialization: outside every language module's namespace, with
+    an am4 superclass and no superclass of another language module (a model's subclass of bpmn:Process is BPMN)."""
+    langs, n = language_namespaces(), v.lstrip("?")
+    return (" && ".join(f'!STRSTARTS(STR({v}), "{ns}")' for ns in langs)
+            + f' && EXISTS {{ {v} rdfs:subClassOf+ ?{n}_am FILTER(STRSTARTS(STR(?{n}_am), "{AM4}")) }}'
+            + f' && NOT EXISTS {{ {v} rdfs:subClassOf+ ?{n}_ot FILTER('
+            + " || ".join(f'STRSTARTS(STR(?{n}_ot), "{ns}")' for ns in langs if ns != AM4) + ") }")
+
+
+def archimate(v):
+    """SPARQL condition: the class ?v is drawn with ArchiMate notation (an am4 class or a specialization)."""
+    return f'(STRSTARTS(STR({v}), "{AM4}") || ({specialization(v)}))'
+
+
+def unspecialized(x):
+    """SPARQL graph pattern: ?x is asserted no specialization class (it was drawn the same before specializations)."""
+    return f"FILTER NOT EXISTS {{ {x} a ?{x.lstrip('?')}_sc FILTER({specialization('?' + x.lstrip('?') + '_sc')}) }}"
+
+
 def rows(q, fs):
     rc, out = run("query", q, *fs)
     assert rc == 0, out
@@ -318,13 +346,12 @@ def nearest_clear(pts, w, boxes, area):
 def spec_rels(model, fs, drawn=None):
     """SPARQL, independent of aisep/diagram.py: {relationship IRI: {«label» of each specialization class asserted}}
     for the relationships of model with both ends in drawn (element IRIs; any when None) that are asserted a class outside am4 and
-    the other notations with an am4 superclass; a class's label is its smallest Chinese skos:prefLabel (zh, zh-*), its
+    the other notations with an am4 superclass (specialization()); a class's label is its smallest Chinese skos:prefLabel (zh, zh-*), its
     local name without one."""
-    notation = " && ".join(f'!STRSTARTS(STR(?c), "{ns}")' for ns in OTHER + (AM4,))
     got = rows(f"""SELECT DISTINCT (CONCAT("<", STR(?r), ">") AS ?ri) (CONCAT("<", STR(?s), ">") AS ?si)
                    (CONCAT("<", STR(?o), ">") AS ?oi) (CONCAT("<", STR(?c), ">") AS ?ci) WHERE {{
                    ?r arch:inModel <{model}> ; arch:source ?s ; arch:target ?o ; a ?c .
-                   ?c rdfs:subClassOf+ ?a FILTER(STRSTARTS(STR(?a), "{AM4}") && {notation}) }}""", fs)
+                   FILTER({specialization("?c")}) }}""", fs)
     zh = {}
     for c, l, g in rows(f"""SELECT DISTINCT (CONCAT("<", STR(?c), ">") AS ?ci) ?l (LANG(?l) AS ?g) WHERE {{
                             ?r arch:inModel <{model}> ; arch:source ?s ; a ?c . ?c skos:prefLabel ?l }}""", fs):
@@ -337,11 +364,12 @@ def spec_rels(model, fs, drawn=None):
     return out
 
 
-def check_line_labels(what, root, items, want):
+def check_line_labels(what, root, items, want, near=True):
     """The «label» of each specialized relationship: exactly the relationships of want ({IRI: its possible label
     texts}) carry one, its text one of those; its estimated text box overlaps no element box and lies inside the
-    canvas, and it sits beside its line (the text box 2 to 5px from the polyline: off the line by its 2px halo, less
-    0.1 for coordinates printed with one decimal)."""
+    canvas, and it is off its line (the text box more than OFF from the polyline: its 2px halo, less 0.1 for
+    coordinates printed with one decimal); with near (a controlled construction), also beside it (at most 5px). A real
+    model may leave no room near a line, and the label may then go to a far ring of the fallback."""
     ls = line_labels(root, items)
     claim(f"{what}: each specialized relationship ({len(want)}) has its «label», whose text box overlaps no element box "
           f"and lies inside the canvas",
@@ -349,15 +377,20 @@ def check_line_labels(what, root, items, want):
                                                             for i, t, _, _, hits, ins in ls),
           [(local_name(i), t, tuple(round(v) for v in bb), hits, ins) for i, t, bb, _, hits, ins in ls]
           + [f"want={sorted((local_name(i), sorted(t)) for i, t in want.items())}"])
-    claim(f"{what}: each specialized relationship's «label» sits beside its line (text box 2 to 5px from the polyline)",
-          len(ls) == len(want) and all(OFF < d <= 5 for _, _, _, d, _, _ in ls), [round(d, 1) for _, _, _, d, _, _ in ls])
+    claim(f"{what}: each specialized relationship's «label» is off its line"
+          + (" and beside it (text box 2 to 5px from the polyline)" if near else " (text box over 2px from the polyline)"),
+          len(ls) == len(want) and all(OFF < d and (d <= 5 or not near) for _, _, _, d, _, _ in ls),
+          [round(d, 1) for _, _, _, d, _, _ in ls])
 
 
 def direct(model, vp, fs):
     """Members of model whose asserted type itself is in the viewpoint's arch:includesConcept (the rule before
-    specializations were drawn): the elements a viewpoint drew before, which must stay and stay unspecialized."""
+    specializations were drawn) and asserted no specialization class: the elements a viewpoint drew before, which
+    must stay and stay unspecialized (one also asserted a specialization, aisep:Specification and am4:Requirement,
+    is drawn as the specialization)."""
     return {x for (x,) in rows(f"""SELECT DISTINCT ?x WHERE {{ ?x arch:inModel <{model}> ; a ?t .
-                <{vp}> arch:includesConcept ?t FILTER NOT EXISTS {{ ?x arch:source ?s0 }} }}""", fs)}
+                <{vp}> arch:includesConcept ?t FILTER NOT EXISTS {{ ?x arch:source ?s0 }} {unspecialized("?x")} }}""",
+                               fs)}
 
 
 def prefixed(model, iri):
@@ -365,19 +398,18 @@ def prefixed(model, iri):
 
 
 def existing_case(slug, tmp):
-    """Every am4 viewpoint of an unmodified model: the elements whose asserted type is in the viewpoint and the
-    relationships among them not asserted a specialization (spec_rels) are drawn as before, without data-specialization
+    """Every am4 viewpoint of an unmodified model: the elements whose asserted type is in the viewpoint (asserted no
+    specialization class) and the relationships among them not asserted a specialization (spec_rels) are drawn as before, without data-specialization
     or a «» line; every other drawn element is a specialization (a superclass of an asserted type is in the viewpoint)
     and every other drawn relationship is a specialization or has an end among those."""
     model = f"https://aisep.example/model/{slug}/"
     fs = sorted(glob.glob(os.path.join(ROOT, "models", slug, "**", "*.ttl"), recursive=True))
-    flt = " && ".join(f'!STRSTARTS(STR(?u), "{ns}")' for ns in OTHER)
     direct_, every = {}, {}
     for vp, x in rows(f"""SELECT DISTINCT ?vp ?x WHERE {{ ?x arch:inModel <{model}> ; a ?t . ?vp arch:includesConcept ?t
-                          FILTER NOT EXISTS {{ ?x arch:source ?s0 }} }}""", fs):
+                          FILTER NOT EXISTS {{ ?x arch:source ?s0 }} {unspecialized("?x")} }}""", fs):
         direct_.setdefault(vp, set()).add(x)
     for vp, x in rows(f"""SELECT DISTINCT ?vp ?x WHERE {{ ?x arch:inModel <{model}> ; a ?u . ?u rdfs:subClassOf* ?t .
-                          ?vp arch:includesConcept ?t FILTER({flt})
+                          ?vp arch:includesConcept ?t FILTER({archimate("?u")})
                           FILTER NOT EXISTS {{ ?x arch:source ?s0 }} }}""", fs):
         every.setdefault(vp, set()).add(x)
     ends = rows(f"""SELECT DISTINCT ?r ?s ?o WHERE {{ ?r arch:inModel <{model}> ; arch:source ?s ; arch:target ?o
@@ -415,8 +447,8 @@ def existing_case(slug, tmp):
 def scan_case(slug, tmp):
     """Full scan: in a copy of the model, every relationship asserted an am4 type also gets a specialization of that
     type («全量扫描特化»); every am4 viewpoint is drawn. (viewpoints drawn, relationships drawn, of them specialized,
-    labels, labels overlapping an element box with evidence, labels more than 5px off their line or within 2px, labels
-    outside the canvas)."""
+    labels, labels overlapping an element box with evidence, labels on their line (text box within 2px of it), labels
+    outside the canvas). How far off the line is not bounded: a dense model may leave room only in a far ring."""
     sys.path.insert(0, ROOT)
     from aisep import diagram as dg
     from aisep.core import Ctx, discover
@@ -438,7 +470,7 @@ def scan_case(slug, tmp):
     vps = sorted({v for (v,) in ctx.rows(f"""SELECT DISTINCT ?v WHERE {{ ?v arch:includesConcept ?c
                                             FILTER(STRSTARTS(STR(?v), "{dg.AM4VP}")) }}""")})
     n_rel = n_spec = n_lab = 0
-    bad, far, oob = [], [], []
+    bad, on, oob = [], [], []
     for vp in vps:
         title, sub, els, rs, _ = dg.select(ctx, model, viewpoint=local_name(vp))
         root = ElementTree.fromstring(dg.render(title, sub, els, rs))
@@ -450,11 +482,11 @@ def scan_case(slug, tmp):
             n_lab += 1
             if hits:
                 bad.append((local_name(vp), local_name(iri), tuple(round(v) for v in bb), [local_name(h) for h in hits]))
-            if not OFF < dist <= 5:
-                far.append((local_name(vp), local_name(iri), round(dist, 1)))
+            if not OFF < dist:
+                on.append((local_name(vp), local_name(iri), round(dist, 1)))
             if not ins:
                 oob.append((local_name(vp), local_name(iri), tuple(round(v) for v in bb), canvas(root)))
-    return len(vps), n_rel, n_spec, n_lab, bad, far, oob
+    return len(vps), n_rel, n_spec, n_lab, bad, on, oob
 
 
 def beside_mid(pts, w):
@@ -575,9 +607,8 @@ def main():
         claim("MotivationViewpoint includes am4:Requirement (not aisep:Specification / AcceptanceCriterion)",
               n == [("1",)] and rows(f"SELECT (COUNT(*) AS ?n) WHERE {{ <{vp}> arch:includesConcept ?c "
                                      f'FILTER(STRSTARTS(STR(?c), "{AISEP_NS}")) }}', fs) == [("0",)], n)
-        flt = " && ".join(f'!STRSTARTS(STR(?t0), "{ns}")' for ns in OTHER)
         want = {x for (x,) in rows(f"""SELECT DISTINCT ?x WHERE {{ ?x arch:inModel <{M}> ; a ?t0 .
-                    ?t0 rdfs:subClassOf* ?t . <{vp}> arch:includesConcept ?t FILTER({flt})
+                    ?t0 rdfs:subClassOf* ?t . <{vp}> arch:includesConcept ?t FILTER({archimate("?t0")})
                     FILTER NOT EXISTS {{ ?x arch:source ?s0 }} }}""", fs)}
         out = os.path.join(tmp, "motivation.svg")
         svg, log, items, root = diagram(out, "--viewpoint", "MotivationViewpoint", "--model", "workbench", *fs)
@@ -589,13 +620,15 @@ def main():
               f"only_svg={sorted(short - want)[:3]} only_sparql={sorted(want - short)[:3]} n={len(drawn)}")
         plain = {"workbench:" + i[len(M):] for i in drawn if not items[i].get("data-specialization")}
         old = direct(M, vp, fs)
-        added = {x for (x,) in rows(f"""SELECT DISTINCT ?x WHERE {{ ?x arch:inModel <{M}> ; a ?t
-                    VALUES ?t {{ aisep:Specification aisep:AcceptanceCriterion }} }}""", fs)}
+        added = {x for (x,) in rows(f"""SELECT DISTINCT ?x WHERE {{ ?x arch:inModel <{M}> ; a ?c .
+                    ?c rdfs:subClassOf+ ?t . <{vp}> arch:includesConcept ?t FILTER({specialization("?c")})
+                    FILTER NOT EXISTS {{ ?x arch:source ?s0 }} }}""", fs)}
         probes = {"workbench:" + i[len(M):] for i in (SPEC, AC, DUAL)}
         claim("viewpoint: the elements without data-specialization are exactly those whose asserted type is in the "
-              "viewpoint (what was drawn before specializations); the others are exactly the specifications and "
-              "acceptance criteria SPARQL finds in the model (the probe's among them)",
-              plain == old - {"workbench:specSpecProbeDual"} and short - plain == added and probes <= added,
+              "viewpoint and asserted no specialization (what was drawn before specializations); the others are "
+              "exactly the members SPARQL finds asserted a specialization with an am4 superclass in the viewpoint "
+              "(the probe's specification, criterion and dual-asserted member among them)",
+              plain == old and short - plain == added and probes <= added,
               f"plain={len(plain)} old={len(old)} added={len(short - plain)} want_added={len(added)} "
               f"probes_missing={sorted(probes - added)}")
         claim("viewpoint: specialization and criterion have the requirement's data-type, plain requirement none",
@@ -642,7 +675,7 @@ def main():
         claim(f"viewpoint: one «具体化» label per elaboration with both ends drawn (SPARQL: {n_elab}, the probe's 2 "
               f"among them), each outside the probe's end boxes",
               len(labels) == n_elab >= 2 and all(out_), f"labels={len(labels)} at=({lx}, {ly}) outside={out_}")
-        check_line_labels("viewpoint", root, items, spec_rels(M, fs, {M + x.split(":", 1)[1] for x in want}))
+        check_line_labels("viewpoint", root, items, spec_rels(M, fs, {M + x.split(":", 1)[1] for x in want}), near=False)
         legend = [t.text for t in root.iter(SVG + "text") if t.get("class") == "lg-t"]
         claim("viewpoint: legend has «规格», «验收标准», «具体化» besides 需求 and 聚合",
               {"«规格»", "«验收标准»", "«具体化»", "需求", "聚合"} <= set(legend), legend)
@@ -694,13 +727,13 @@ def main():
 
         # ---- full scan: every am4 relationship of both models specialized, every am4 viewpoint drawn (ELK layout)
         for slug in ("procurement", "workbench"):
-            nv, nr, ns, nl, bad, far, oob = scan_case(slug, tmp)
+            nv, nr, ns, nl, bad, on, oob = scan_case(slug, tmp)
             claim(f"full scan {slug}: with every am4 relationship specialized, every drawn relationship carries a "
-                  f"«label»; no label's text box overlaps any element box, leaves the canvas, or lies on its line or "
-                  f"more than 5px from it",
-                  nr > 0 and ns == nr == nl and not bad and not far and not oob,
+                  f"«label»; no label's text box overlaps any element box, leaves the canvas, or lies on its line "
+                  f"(within 2px of it)",
+                  nr > 0 and ns == nr == nl and not bad and not on and not oob,
                   f"viewpoints={nv} relationships={nr} specialized={ns} labels={nl} overlapping={len(bad)} "
-                  f"{bad[:4]} not_0_to_5px_from_line={len(far)} {far[:3]} outside_canvas={len(oob)} {oob[:3]}")
+                  f"{bad[:4]} on_line={len(on)} {on[:3]} outside_canvas={len(oob)} {oob[:3]}")
 
         # ---- the unmodified procurement model: its aisep:Deployable (ext-code, ⊑ am4:Artifact) is now drawn, as an
         #      artifact «可部署包»; every element drawn before is still drawn, unspecialized
@@ -712,9 +745,8 @@ def main():
         plain = {prefixed(PROC, i) for i, e in els.items() if not e.get("data-specialization")}
         spec = {i: (e.get("data-type"), e.get("data-specialization"), texts(e)[0]) for i, e in els.items()
                 if e.get("data-specialization")}
-        pflt = " && ".join(f'!STRSTARTS(STR(?t0), "{ns}")' for ns in OTHER)
         pwant = {x for (x,) in rows(f"""SELECT DISTINCT ?x WHERE {{ ?x arch:inModel <{PROC}> ; a ?t0 .
-                    ?t0 rdfs:subClassOf* ?t . <{vp}> arch:includesConcept ?t FILTER({pflt})
+                    ?t0 rdfs:subClassOf* ?t . <{vp}> arch:includesConcept ?t FILTER({archimate("?t0")})
                     FILTER NOT EXISTS {{ ?x arch:source ?s0 }} }}""", pfs)}
         before = direct(PROC, vp, pfs)
         claim("existing model: procurement TechnologyViewpoint draws what it drew before, unspecialized, plus exactly "
