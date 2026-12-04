@@ -5,7 +5,7 @@ Each claim prints CONFIRMED / REFUTED with evidence; exit 0 only if every claim 
 
 Run:  <venv python> tests/acceptance/test_diagram.py      (also run by `aisep.py test`)
 """
-import glob, os, re, shutil, subprocess, sys, tempfile
+import glob, json, os, re, shutil, subprocess, sys, tempfile
 from xml.etree import ElementTree
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -55,11 +55,41 @@ def claim(text, ok, evidence):
     print(f"[{'CONFIRMED' if ok else 'REFUTED'}] {text}\n      evidence: {evidence}")
 
 
+# Several `aisep.py diagram` runs in one process: tools/aisep.py's main() once per argument list, the same command-line
+# path, without paying interpreter start-up and imports for every picture. Prints [[exit code, output], ...] last.
+BATCH = ("import contextlib, io, json, runpy, sys\n"
+         "cli, res = runpy.run_path(sys.argv[1], run_name='aisep_cli'), []\n"
+         "for argv in json.load(sys.stdin):\n"
+         "    with contextlib.redirect_stdout(io.StringIO()) as out:\n"
+         "        rc = cli['main'](argv)\n"
+         "    res.append((rc, out.getvalue()))\n"
+         "print('\\n' + json.dumps(res))\n")
+
+
+def diagrams(jobs):
+    """[(out, args), ...] -> the SVG text of each `aisep.py diagram args -o out`, all run in one process (BATCH)."""
+    p = subprocess.run([sys.executable, "-P", "-c", BATCH, AISEP], input=json.dumps(
+        [["diagram", *args, "-o", out] for out, args in jobs]), cwd=ROOT, capture_output=True, text=True, timeout=600)
+    assert p.returncode == 0, p.stdout + p.stderr
+    res = json.loads(p.stdout.splitlines()[-1])
+    assert len(res) == len(jobs), res
+    svgs = []
+    for (rc, log), (out, _) in zip(res, jobs):
+        assert rc == 0, log
+        with open(out, encoding="utf-8") as fh:
+            svgs.append(fh.read())
+    return svgs
+
+
 def diagram(out, *args):
     rc, log = run("diagram", *args, "-o", out)
     assert rc == 0, log
     with open(out, encoding="utf-8") as fh:
-        svg = fh.read()
+        return parse(fh.read())
+
+
+def parse(svg):
+    """svg -> (svg, element IRIs, relationship IRIs); LAST_ENDS and LAST_GEO describe this picture afterwards."""
     root = ElementTree.fromstring(svg)  # claim: well-formed XML (raises otherwise)
     kinds, ends, boxes, paths = {}, {}, {}, {}
     for e in root.iter():
@@ -163,6 +193,138 @@ def ends_claim(name, model, fs):
           len(swapped) == len(LAST_ENDS) > 0, f"caught={len(swapped)} of {len(LAST_ENDS)}")
 
 
+# ArchiMate 4 layers top to bottom (the band titles the picture draws) and the am4 class each one gathers; an element
+# under none of them goes in "其他", last. An element under several takes the first.
+LAYERS = [("动机", "MotivationElement"), ("策略", "StrategyElement"), ("业务", "BusinessDomainElement"),
+          ("通用", "CommonDomainElement"), ("应用", "ApplicationDomainElement"), ("技术", "TechnologyDomainElement"),
+          ("实施与迁移", "ImplementationAndMigrationDomainElement"), ("其他", None)]
+
+
+def layer_of(model, fs):
+    """element (short IRI) -> layer title, by SPARQL over the am4 class hierarchy."""
+    sups = " ".join(f"am4:{s}" for _, s in LAYERS if s)
+    got = {}
+    for x, sup in rows(f"SELECT ?x ?sup WHERE {{ ?x arch:inModel <{model}> ; a ?t . VALUES ?sup {{ {sups} }} "
+                       f"?t rdfs:subClassOf* ?sup }}", fs):
+        got.setdefault(x, []).append(sup.split(":", 1)[1])
+    return {x: next(n for n, s in LAYERS if s in ss) for x, ss in got.items()}
+
+
+def band_problems(svg, layer):
+    """Problems of one picture's layer bands: two band rectangles overlapping vertically, bands out of layer order,
+    an element box not inside the band of its own layer. Also the containment problems if every element were moved to
+    the next band down (mutation control: must be one per element whenever there are two bands or more)."""
+    root, ns = ElementTree.fromstring(svg), "{http://www.w3.org/2000/svg}"
+    rects = [r for r in root.iter(ns + "rect") if r.get("class") == "band"]
+    names = [t.text for t in root.iter(ns + "text") if t.get("class") == "band-t"]
+    assert len(rects) == len(names), (len(rects), names)
+    bands = sorted((float(r.get("y")), float(r.get("y")) + float(r.get("height")), n) for r, n in zip(rects, names))
+    order = [n for n, _ in LAYERS]
+    bad = [f"{a[2]}[{a[0]:.0f},{a[1]:.0f}] overlaps {b[2]}[{b[0]:.0f},{b[1]:.0f}]"
+           for i, a in enumerate(bands) for b in bands[i + 1:] if b[0] < a[1]]
+    seq = [n for _, _, n in bands]
+    if seq != sorted(seq, key=order.index):
+        bad.append(f"band order {seq}")
+    span = {n: (y0, y1) for y0, y1, n in bands}
+    nxt = {n: seq[(i + 1) % len(seq)] for i, n in enumerate(seq)}
+
+    def outside(where):
+        out = []
+        for e in root.iter(ns + "g"):
+            if e.get("data-kind") == "element":
+                _, y, _, h = (float(v) for v in e.get("data-box").split())
+                y0, y1 = span.get(where(layer.get(short(e.get("data-iri")), "其他")), (0, -1))
+                if not (y0 <= y and y + h <= y1):
+                    out.append(short(e.get("data-iri")))
+        return out
+    bad += [f"{x} outside its band" for x in outside(lambda n: n)]
+    return bad, (outside(lambda n: nxt.get(n, n)) if len(seq) > 1 else None), seq
+
+
+def bands_case(name, model, fs, tmp, viewpoints=None):
+    """Every ArchiMate viewpoint projection of the model (the viewpoints SPARQL finds an element of the model for, or
+    the ones given): bands do not overlap and stack in layer order, every element box is inside its own layer's band."""
+    if viewpoints is None:
+        viewpoints = sorted(v.split(":", 1)[1] for (v,) in rows(
+            f'SELECT DISTINCT ?v WHERE {{ ?v arch:includesConcept ?t FILTER(STRSTARTS(STR(?v), "{VP}")) '
+            f"?x arch:inModel <{model}> ; a ?t FILTER NOT EXISTS {{ ?x arch:source ?s0 }} }}", fs))
+    layer, bad, missed, multi, drawn = layer_of(model, fs), [], [], 0, {}
+    svgs = diagrams([(os.path.join(tmp, f"bands-{name}-{vp}.svg"),
+                      ("--viewpoint", vp, "--model", model[len(M):].rstrip("/"), *fs)) for vp in viewpoints])
+    for vp, svg in zip(viewpoints, svgs):
+        parse(svg)
+        probs, moved, seq = band_problems(svg, layer)
+        drawn[vp] = (seq, {short(x) for x in LAST_GEO["boxes"]})
+        bad += [f"{vp}: {p}" for p in probs]
+        if moved is not None:
+            multi += 1
+            if len(moved) != len(LAST_GEO["boxes"]):
+                missed.append(f"{vp}: caught {len(moved)} of {len(LAST_GEO['boxes'])}")
+    claim(f"{name}: in all {len(viewpoints)} ArchiMate viewpoint projections the layer bands do not overlap, stack in "
+          "layer order, and every element box is inside its own layer's band", not bad and len(viewpoints) > 0,
+          f"problems={bad[:4]} ({len(bad)})")
+    claim(f"{name}: mutation control - every element moved to another band is caught by the band check",
+          not missed and multi > 0, f"views with 2+ bands={multi} missed={missed[:3]}")
+    return drawn, layer
+
+
+def probe_model(d, name, nodes, rels):
+    """Write a small model of its own into the new directory d, never a copy of a sample model: nodes are
+    [(local name, am4 type)], rels [(am4 type, source, target)]. Returns (model IRI, its files)."""
+    mb = f"{M}bandprobe{name}/"
+    os.mkdir(d)
+    with open(os.path.join(d, "am4.ttl"), "w", encoding="utf-8") as fh:
+        fh.write("@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n"
+                 "@prefix arch: <https://meta.linked.archi/core#> .\n"
+                 "@prefix am4:  <https://meta.linked.archi/archimate4/onto#> .\n"
+                 f"@prefix :     <{mb}> .\n\n"
+                 f'<{mb}> a arch:Model ;\n    skos:prefLabel "层带探针模型 {name}"@zh .\n')
+        fh.write("".join(f"\n:{x} a am4:{t} ;\n    arch:inModel <{mb}> ;\n"
+                         f'    skos:prefLabel "层带探针：{t} {x[len("bandProbe"):]}"@zh .\n' for x, t in nodes))
+        fh.write("".join(f"\n:rel-{s}-{t} a am4:{r} ;\n    arch:inModel <{mb}> ;\n"
+                         f"    arch:source :{s} ;\n    arch:target :{t} .\n" for r, s, t in rels))
+    return mb, files(None, d)
+
+
+def one_band_case(tmp, cases):
+    """Pictures with a single layer band: nothing can overlap, so ELK keeps packing connected components (a block near
+    its default aspect ratio) and the unconnected elements must not all be laid in one row. Each case is
+    (name, viewpoint, the one band title, relationship type, types of a 3-element chain, types the 12 unconnected
+    elements cycle through); each gets a small model of its own (probe_model), all drawn in one diagrams() batch.
+    Returns name -> (model directory, model IRI)."""
+    jobs, fixtures, made = [], [], {}
+    for name, vp, band, rel, chain_t, lone_t in cases:
+        d = os.path.join(tmp, f"oneband-{name}")
+        chain = [(f"bandProbeChain{i}", t) for i, t in enumerate(chain_t)]
+        lone = [(f"bandProbeLone{i:02d}", lone_t[i % len(lone_t)]) for i in range(12)]
+        mb, fs = probe_model(d, name, chain + lone, [(rel, s, t) for (s, _), (t, _) in zip(chain, chain[1:])])
+        made[name] = (d, mb)
+        vals = " ".join(f":{x}" for x, _ in lone)
+        claim(f"single-band fixture {name}: the 12 probes have no relationship", count(
+            f"PREFIX : <{mb}> SELECT (COUNT(*) AS ?n) WHERE {{ VALUES ?x {{ {vals} }} "
+            f"?r arch:source|arch:target ?x }}", fs) == 0, "relationships counted by SPARQL")
+        jobs.append((os.path.join(tmp, f"oneband-{name}.svg"),
+                     ("--viewpoint", vp, "--model", f"bandprobe{name}", *fs)))
+        fixtures.append((name, band, mb, lone, layer_of(mb, fs)))
+    for svg, (name, band, mb, lone, layer) in zip(diagrams(jobs), fixtures):
+        parse(svg)
+        probs, _, seq = band_problems(svg, layer)
+        types = {e.get("data-type") for e in ElementTree.fromstring(svg).iter()
+                 if e.get("data-kind") == "element"}
+        boxes = [LAST_GEO["boxes"].get(f"{mb}{x}") for x, _ in lone]
+        claim(f"single-band fixture {name}: one band ({band}), several element types, all 12 probes drawn inside it",
+              seq == [band] and len(types) > 1 and None not in boxes and not probs,
+              f"bands={seq} types={sorted(types)} probes drawn={sum(b is not None for b in boxes)} "
+              f"problems={probs[:3]}")
+        if None not in boxes:
+            # one row = some horizontal line crosses every probe box
+            one_row = max(y for _, y, _, _ in boxes) < min(y + h for _, y, _, h in boxes)
+            size = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg).groups()
+            claim(f"single-band fixture {name}: the 12 unconnected probes are packed, not all laid in one row",
+                  not one_row, f"probe rows y={sorted({round(y) for _, y, _, _ in boxes})} picture={'x'.join(size)}")
+    return made
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="aisep-diagram-")
     try:
@@ -172,6 +334,100 @@ def main():
         claim("workbench view contains a business/common-domain element (am4:Process)",
               'data-type="am4:Process"' in svg, "am4:Process present" if 'am4:Process' in svg else "absent")
         viewpoint_case("procurement", "LayeredViewpoint", tmp)
+
+        # layer bands: every ArchiMate projection of both sample models, then a copy with an element that has no
+        # relationship (its own connected component) in the technology layer, which is never the top band
+        for slug in ("workbench", "procurement"):
+            bands_case(slug, f"{M}{slug}/", files(slug), tmp)
+        d0 = os.path.join(tmp, "isolated")
+        shutil.copytree(os.path.join(ROOT, "models", "procurement"), d0)
+        probe = "procurement:bandProbeIsolated"
+        with open(os.path.join(d0, "am4.ttl"), "a", encoding="utf-8") as fh:
+            fh.write(f"\n:bandProbeIsolated a am4:Artifact ;\n    arch:inModel <{M}procurement/> ;\n"
+                     f'    skos:prefLabel "层带探针：孤立制品"@zh .\n')
+        fs0 = files("procurement", d0)
+        claim("isolated-element fixture: the probe has no relationship", count(
+            f"PREFIX : <{M}procurement/> SELECT (COUNT(*) AS ?n) WHERE {{ ?r arch:source|arch:target :bandProbeIsolated }}",
+            fs0) == 0, "relationships counted by SPARQL")
+        drawn, layer = bands_case("procurement + isolated element", f"{M}procurement/", fs0, tmp)
+        below = sorted(vp for vp, (seq, xs) in drawn.items() if probe in xs and seq.index(layer[probe]) > 0)
+        claim("isolated-element fixture: the probe is drawn below the top band in some projection", bool(below),
+              f"projections={below}")
+
+        # one band: nothing to overlap, so unconnected elements keep ELK's connected-component packing; one small
+        # model of its own per band (every layer and 其他), each drawing that one band with several element types, so
+        # no condition that looks at which bands are drawn instead of how many can pass
+        made = one_band_case(tmp, [
+            ("motivation", "MotivationViewpoint", "动机", "Influence",
+             ["Driver", "Goal", "Outcome"],
+             ["Stakeholder", "Driver", "Assessment", "Goal", "Outcome", "Principle", "Requirement"]),
+            ("strategy", "StrategyViewpoint", "策略", "Association",
+             ["Capability", "ValueStream", "Resource"], ["Capability", "Resource", "ValueStream", "CourseOfAction"]),
+            ("business", "OrganizationViewpoint", "业务", "Association",
+             ["BusinessActor", "BusinessInterface", "BusinessActor"],
+             ["BusinessActor", "BusinessInterface"]),
+            ("common", "ProcessCooperationViewpoint", "通用", "Association",
+             ["Role", "Process", "Service"], ["Role", "Process", "Function", "Service", "Event", "Collaboration"]),
+            ("application", "ApplicationStructureViewpoint", "应用", "Association",
+             ["ApplicationComponent", "ApplicationInterface", "DataObject"],
+             ["ApplicationComponent", "ApplicationInterface", "DataObject"]),
+            ("technology", "TechnologyViewpoint", "技术", "Association",
+             ["Node", "SystemSoftware", "Artifact"],
+             ["Node", "Device", "SystemSoftware", "Artifact", "TechnologyInterface", "CommunicationNetwork"]),
+            ("implementation", "MigrationViewpoint", "实施与迁移", "Association",
+             ["WorkPackage", "Deliverable", "Plateau"], ["WorkPackage", "Deliverable", "Plateau"]),
+            ("other", "MigrationViewpoint", "其他", "Association",
+             ["AndJunction", "OrJunction", "AndJunction"], ["AndJunction", "OrJunction"])])
+
+        # two bands, 动机 and 业务 only: a Goal chain, an associated actor and interface, one unconnected actor
+        mb4, fs4 = probe_model(os.path.join(tmp, "twoband-motbiz"), "motbiz",
+                               [("bandProbeGoal0", "Goal"), ("bandProbeGoal1", "Goal"), ("bandProbeGoal2", "Goal"),
+                                ("bandProbeActor", "BusinessActor"), ("bandProbeInterface", "BusinessInterface"),
+                                ("bandProbeLoneActor", "BusinessActor")],
+                               [("Influence", "bandProbeGoal0", "bandProbeGoal1"),
+                                ("Influence", "bandProbeGoal1", "bandProbeGoal2"),
+                                ("Association", "bandProbeActor", "bandProbeInterface")])
+        claim("motivation + business fixture: the lone actor has no relationship", count(
+            f"SELECT (COUNT(*) AS ?n) WHERE {{ ?r arch:source|arch:target <{mb4}bandProbeLoneActor> }}", fs4) == 0,
+            "relationships counted by SPARQL")
+        two = ["RequirementsRealizationViewpoint", "ProjectViewpoint"]
+        drawn, _ = bands_case("motivation + business", mb4, fs4, tmp, two)
+        claim("motivation + business fixture: exactly the bands 动机 and 业务, the lone actor drawn, in both projections",
+              all(drawn[vp][0] == ["动机", "业务"] and short(f"{mb4}bandProbeLoneActor") in drawn[vp][1] for vp in two),
+              f"bands={[drawn[vp][0] for vp in two]}")
+
+        # the same two bands with no unconnected element: two connected components, one per band, still must not overlap
+        mb5, fs5 = probe_model(os.path.join(tmp, "twoband-motbiz-nolone"), "motbiznolone",
+                               [("bandProbeGoal0", "Goal"), ("bandProbeGoal1", "Goal"), ("bandProbeGoal2", "Goal"),
+                                ("bandProbeActor", "BusinessActor"), ("bandProbeInterface", "BusinessInterface")],
+                               [("Influence", "bandProbeGoal0", "bandProbeGoal1"),
+                                ("Influence", "bandProbeGoal1", "bandProbeGoal2"),
+                                ("Association", "bandProbeActor", "bandProbeInterface")])
+        claim("motivation + business fixture without a lone element: every element is in a relationship", count(
+            f"SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE {{ ?x arch:inModel <{mb5}> FILTER NOT EXISTS {{ ?x arch:source ?s0 }} "
+            f"FILTER NOT EXISTS {{ ?r arch:source|arch:target ?x }} FILTER(?x != <{mb5}>) }}", fs5) == 0,
+            "elements without a relationship counted by SPARQL")
+        drawn, _ = bands_case("motivation + business, no lone element", mb5, fs5, tmp, two)
+        claim("motivation + business fixture without a lone element: exactly the bands 动机 and 业务 in both projections",
+              all(drawn[vp][0] == ["动机", "业务"] for vp in two), f"bands={[drawn[vp][0] for vp in two]}")
+
+        # two bands, one of them 其他: the business fixture plus an unconnected am4:AndJunction (under no layer class),
+        # named to sort between the business elements, so the first and the last element are both in 业务
+        d2, mb2 = made["business"]
+        d3 = os.path.join(tmp, "twoband-business")
+        shutil.copytree(d2, d3)
+        with open(os.path.join(d3, "am4.ttl"), "a", encoding="utf-8") as fh:
+            fh.write(f"\n<{mb2}bandProbeJunction> a am4:AndJunction ;\n    arch:inModel <{mb2}> ;\n"
+                     f'    skos:prefLabel "层带探针：孤立联结"@zh .\n')
+        fs3 = files(None, d3)
+        claim("business + isolated junction fixture: the junction has no relationship", count(
+            f"SELECT (COUNT(*) AS ?n) WHERE {{ ?r arch:source|arch:target <{mb2}bandProbeJunction> }}", fs3) == 0,
+            "relationships counted by SPARQL")
+        drawn, _ = bands_case("business + isolated junction", mb2, fs3, tmp, ["OrganizationViewpoint"])
+        claim("business + isolated junction fixture: exactly the bands 业务 and 其他, the junction drawn",
+              drawn["OrganizationViewpoint"][0] == ["业务", "其他"]
+              and short(f"{mb2}bandProbeJunction") in drawn["OrganizationViewpoint"][1],
+              f"bands={drawn['OrganizationViewpoint'][0]}")
 
         # 3: renaming an element changes the picture, nothing else
         d = os.path.join(tmp, "wb")
