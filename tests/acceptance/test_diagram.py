@@ -76,22 +76,31 @@ def diagram(out, *args):
     return svg, kinds.get("element", []), kinds.get("relationship", [])
 
 
-ELEM = ("{{ ?x arch:inModel <{m}> . ?x a ?t . <{vp}> arch:includesConcept ?t "
-        "FILTER NOT EXISTS {{ ?x arch:source ?s0 }} }}")
+# other notations' namespaces: their classes are aligned to am4 (bpmn:Process ⊑ am4:Process) but are not ArchiMate
+OTHER = ("https://meta.linked.archi/bpmn/onto#", "https://aisep.example/ont/ddd#", "https://meta.linked.archi/uml/onto#",
+         "https://meta.linked.archi/c4/")
+
+
+def elem(m, vp, x="?x", t="?t", u="?u", s0="?s0"):
+    """Elements of model m in viewpoint vp: an asserted type (not of another notation), or a superclass of it, is in
+    the viewpoint's arch:includesConcept (an ArchiMate specialization such as aisep:AcceptanceCriterion counts)."""
+    notation = " && ".join(f'!STRSTARTS(STR({u}), "{ns}")' for ns in OTHER)
+    return (f"{{ {x} arch:inModel <{m}> . {x} a {u} . {u} rdfs:subClassOf* {t} . <{vp}> arch:includesConcept {t} "
+            f"FILTER({notation}) FILTER NOT EXISTS {{ {x} arch:source {s0} }} }}")
 
 
 def viewpoint_case(slug, viewpoint, tmp):
     model, vp, fs = f"{M}{slug}/", VP + viewpoint, files(slug)
-    want_e = count(f"SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE {ELEM.format(m=model, vp=vp)}", fs)
-    el_s = ELEM.format(m=model, vp=vp).replace("?x", "?s").replace("?t ", "?ts ").replace("?s0", "?s1")
-    el_t = ELEM.format(m=model, vp=vp).replace("?x", "?o").replace("?t ", "?to ").replace("?s0", "?s2")
+    want_e = count(f"SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE {elem(model, vp)}", fs)
+    el_s = elem(model, vp, "?s", "?ts", "?us", "?s1")
+    el_t = elem(model, vp, "?o", "?to", "?uo", "?s2")
     want_r = count(f"""SELECT (COUNT(DISTINCT ?r) AS ?n) WHERE {{ ?r arch:inModel <{model}> ; arch:source ?s ;
                        arch:target ?o FILTER(?s != ?o) {el_s} {el_t} }}""", fs)
     out = os.path.join(tmp, f"{slug}-{viewpoint}.svg")
     svg, els, rels = diagram(out, "--viewpoint", viewpoint, "--model", slug, *fs)
     claim(f"{slug} {viewpoint}: element count equals SPARQL count (>0)", len(els) == want_e > 0,
           f"svg={len(els)} sparql={want_e}")
-    want_set = {x for (x,) in rows(f"SELECT DISTINCT ?x WHERE {ELEM.format(m=model, vp=vp)}", fs)}
+    want_set = {x for (x,) in rows(f"SELECT DISTINCT ?x WHERE {elem(model, vp)}", fs)}
     claim(f"{slug} {viewpoint}: drawn element set equals the SPARQL element set",
           {short(i) for i in els} == want_set, f"only_svg={sorted({short(i) for i in els} - want_set)[:3]} "
           f"only_sparql={sorted(want_set - {short(i) for i in els})[:3]}")
