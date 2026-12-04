@@ -3,7 +3,7 @@ specializes an am4 class is drawn with that class's notation and «its Chinese l
 
 Fixture: a copy of models/workbench plus one file with an organizational requirement elaborated by an
 aisep:Specification (aisep:Elaboration ⊑ am4:Aggregation), aggregating an aisep:AcceptanceCriterion, a model's own
-subclass of am4:Device, and a declared view (MotivationViewpoint) of the first three. Expected element sets come from
+subclass of am4:Device and a subclass of that (one member asserted both, the parent IRI sorting first), and a declared view (MotivationViewpoint) of the first three. Expected element sets come from
 SPARQL run through `aisep.py query`, never from aisep/diagram.py. Each claim prints CONFIRMED / REFUTED with evidence;
 exit 0 only if every claim is CONFIRMED.
 
@@ -22,6 +22,8 @@ VIEW = M + "view-specProbe"
 REQ, SPEC, AC, SRV = M + "reqSpecProbe", M + "specSpecProbe", M + "acSpecProbe", M + "specProbeServer"
 ELAB, AGG = M + "rel-reqSpecProbe-elaboratedBy-specSpecProbe", M + "rel-reqSpecProbe-aggregates-acSpecProbe"
 SRV_CLASS = M + "SpecProbeServer"
+GPU, GPU_CLASS = M + "specProbeGpuServer", M + "SpecProbeServerGpu"
+PROC = "https://aisep.example/model/procurement/"
 # other notations' namespaces: their classes are aligned to am4 (bpmn:Process ⊑ am4:Process) but are not ArchiMate
 OTHER = ("https://meta.linked.archi/bpmn/onto#", "https://aisep.example/ont/ddd#", "https://meta.linked.archi/uml/onto#",
          "https://meta.linked.archi/c4/")
@@ -69,6 +71,14 @@ FIXTURE = f"""@prefix :      <{M}> .
 :specProbeServer a :SpecProbeServer ;
     arch:inModel <{M}> ;
     skos:prefLabel "出图探针推理机"@zh .
+
+:SpecProbeServerGpu a owl:Class ;
+    rdfs:subClassOf :SpecProbeServer ;
+    skos:prefLabel "探针GPU服务器"@zh .
+
+:specProbeGpuServer a :SpecProbeServer, :SpecProbeServerGpu ;
+    arch:inModel <{M}> ;
+    skos:prefLabel "出图探针训练机"@zh .
 
 <{VIEW}> a arch:Diagram ;
     arch:inModel <{M}> ;
@@ -122,6 +132,17 @@ def inside(x, y, b):
     return b[0] <= x <= b[0] + b[2] and b[1] <= y <= b[1] + b[3]
 
 
+def direct(model, vp, fs):
+    """Members of model whose asserted type itself is in the viewpoint's arch:includesConcept (the rule before
+    specializations were drawn): the elements a viewpoint drew before, which must stay and stay unspecialized."""
+    return {x for (x,) in rows(f"""SELECT DISTINCT ?x WHERE {{ ?x arch:inModel <{model}> ; a ?t .
+                <{vp}> arch:includesConcept ?t FILTER NOT EXISTS {{ ?x arch:source ?s0 }} }}""", fs)}
+
+
+def prefixed(model, iri):
+    return f"{model.rstrip('/').rsplit('/', 1)[1]}:{iri[len(model):]}"
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="aisep-diagram-spec-")
     try:
@@ -151,6 +172,15 @@ def main():
               "other notations excluded), specification and acceptance criterion included",
               short == want and {REQ, SPEC, AC} <= drawn,
               f"only_svg={sorted(short - want)[:3]} only_sparql={sorted(want - short)[:3]} n={len(drawn)}")
+        plain = {"workbench:" + i[len(M):] for i in drawn if not items[i].get("data-specialization")}
+        old = direct(M, vp, fs)
+        added = {x for (x,) in rows(f"""SELECT DISTINCT ?x WHERE {{ ?x arch:inModel <{M}> ; a ?t
+                    VALUES ?t {{ aisep:Specification aisep:AcceptanceCriterion }} }}""", fs)}
+        claim("viewpoint: the elements without data-specialization are exactly those whose asserted type is in the "
+              "viewpoint (what was drawn before specializations); the others are exactly the specifications and "
+              "acceptance criteria (workbench's 34 existing criteria included)",
+              plain == old and short - plain == added and len(added) == 36,
+              f"plain={len(plain)} old={len(old)} added={len(short - plain)} want_added={len(added)}")
         claim("viewpoint: specialization and criterion have the requirement's data-type, plain requirement none",
               [items[x].get("data-type") for x in (REQ, SPEC, AC)] == ["am4:Requirement"] * 3,
               [items[x].get("data-type") for x in (REQ, SPEC, AC)])
@@ -200,6 +230,28 @@ def main():
               s is not None and s.get("data-type") == "am4:Device" and s.get("data-specialization") == SRV_CLASS
               and texts(s)[0] == "«探针服务器»",
               None if s is None else (s.get("data-type"), s.get("data-specialization"), texts(s)))
+        g = items.get(GPU)
+        claim("model specialization: a member asserted a class and its subclass (parent IRI sorts first) is drawn "
+              "as the most specific one, «探针GPU服务器»",
+              g is not None and g.get("data-type") == "am4:Device" and g.get("data-specialization") == GPU_CLASS
+              and texts(g)[0] == "«探针GPU服务器»" and g.find(SVG + "title").text.startswith("探针GPU服务器："),
+              None if g is None else (g.get("data-specialization"), texts(g)))
+
+        # ---- the unmodified procurement model: its aisep:Deployable (ext-code, ⊑ am4:Artifact) is now drawn, as an
+        #      artifact «可部署包»; every element drawn before is still drawn, unspecialized
+        pfs = sorted(glob.glob(os.path.join(ROOT, "models", "procurement", "**", "*.ttl"), recursive=True))
+        vp = VP + "TechnologyViewpoint"
+        _, _, items, _ = diagram(os.path.join(tmp, "proc-tech.svg"), "--viewpoint", "TechnologyViewpoint",
+                                 "--model", "procurement", *pfs)
+        els = {i: e for i, e in items.items() if e.get("data-kind") == "element"}
+        plain = {prefixed(PROC, i) for i, e in els.items() if not e.get("data-specialization")}
+        spec = {i: (e.get("data-type"), e.get("data-specialization"), texts(e)[0]) for i, e in els.items()
+                if e.get("data-specialization")}
+        claim("existing model: procurement TechnologyViewpoint draws what it drew before, unspecialized, plus only "
+              "quotationPackage as am4:Artifact «可部署包» (aisep:Deployable)",
+              plain == direct(PROC, vp, pfs) and spec == {PROC + "quotationPackage": (
+                  "am4:Artifact", AISEP_NS + "Deployable", "«可部署包»")},
+              f"plain={sorted(plain)} before={sorted(direct(PROC, vp, pfs))} spec={spec}")
 
         # ---- declared view (MotivationViewpoint): no false "type not in viewpoint" warning
         out = os.path.join(tmp, "view.svg")
