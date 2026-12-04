@@ -232,9 +232,11 @@ def wrap(s, max_w, px):
 
 ELK_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "elk")
 # Fixed options and a fixed seed: the same graph always gets the same coordinates (asserted by test_diagram.py).
+# separateConnectedComponents off: layered splits the graph into connected components before the partition constraints
+# are added, so with it on an isolated element is laid out alone and packed beside or above other bands (bands overlap).
 ELK_OPTIONS = {
     "elk.algorithm": "layered", "elk.direction": "DOWN", "elk.randomSeed": "1",
-    "elk.partitioning.activate": "true", "elk.edgeRouting": "ORTHOGONAL",
+    "elk.partitioning.activate": "true", "elk.separateConnectedComponents": "false", "elk.edgeRouting": "ORTHOGONAL",
     "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
     "elk.spacing.nodeNode": "28", "elk.layered.spacing.nodeNodeBetweenLayers": "46",
     "elk.spacing.edgeNode": "14", "elk.spacing.edgeEdge": "8",

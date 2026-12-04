@@ -154,6 +154,80 @@ def ends_claim(name, model, fs):
           len(swapped) == len(LAST_ENDS) > 0, f"caught={len(swapped)} of {len(LAST_ENDS)}")
 
 
+# ArchiMate 4 layers top to bottom (the band titles the picture draws) and the am4 class each one gathers; an element
+# under none of them goes in "其他", last. An element under several takes the first.
+LAYERS = [("动机", "MotivationElement"), ("策略", "StrategyElement"), ("业务", "BusinessDomainElement"),
+          ("通用", "CommonDomainElement"), ("应用", "ApplicationDomainElement"), ("技术", "TechnologyDomainElement"),
+          ("实施与迁移", "ImplementationAndMigrationDomainElement"), ("其他", None)]
+
+
+def layer_of(model, fs):
+    """element (short IRI) -> layer title, by SPARQL over the am4 class hierarchy."""
+    sups = " ".join(f"am4:{s}" for _, s in LAYERS if s)
+    got = {}
+    for x, sup in rows(f"SELECT ?x ?sup WHERE {{ ?x arch:inModel <{model}> ; a ?t . VALUES ?sup {{ {sups} }} "
+                       f"?t rdfs:subClassOf* ?sup }}", fs):
+        got.setdefault(x, []).append(sup.split(":", 1)[1])
+    return {x: next(n for n, s in LAYERS if s in ss) for x, ss in got.items()}
+
+
+def band_problems(svg, layer):
+    """Problems of one picture's layer bands: two band rectangles overlapping vertically, bands out of layer order,
+    an element box not inside the band of its own layer. Also the containment problems if every element were moved to
+    the next band down (mutation control: must be one per element whenever there are two bands or more)."""
+    root, ns = ElementTree.fromstring(svg), "{http://www.w3.org/2000/svg}"
+    rects = [r for r in root.iter(ns + "rect") if r.get("class") == "band"]
+    names = [t.text for t in root.iter(ns + "text") if t.get("class") == "band-t"]
+    assert len(rects) == len(names), (len(rects), names)
+    bands = sorted((float(r.get("y")), float(r.get("y")) + float(r.get("height")), n) for r, n in zip(rects, names))
+    order = [n for n, _ in LAYERS]
+    bad = [f"{a[2]}[{a[0]:.0f},{a[1]:.0f}] overlaps {b[2]}[{b[0]:.0f},{b[1]:.0f}]"
+           for i, a in enumerate(bands) for b in bands[i + 1:] if b[0] < a[1]]
+    seq = [n for _, _, n in bands]
+    if seq != sorted(seq, key=order.index):
+        bad.append(f"band order {seq}")
+    span = {n: (y0, y1) for y0, y1, n in bands}
+    nxt = {n: seq[(i + 1) % len(seq)] for i, n in enumerate(seq)}
+
+    def outside(where):
+        out = []
+        for e in root.iter(ns + "g"):
+            if e.get("data-kind") == "element":
+                _, y, _, h = (float(v) for v in e.get("data-box").split())
+                y0, y1 = span.get(where(layer.get(short(e.get("data-iri")), "其他")), (0, -1))
+                if not (y0 <= y and y + h <= y1):
+                    out.append(short(e.get("data-iri")))
+        return out
+    bad += [f"{x} outside its band" for x in outside(lambda n: n)]
+    return bad, (outside(lambda n: nxt.get(n, n)) if len(seq) > 1 else None), seq
+
+
+def bands_case(name, model, fs, tmp, viewpoints=None):
+    """Every ArchiMate viewpoint projection of the model (the viewpoints SPARQL finds an element of the model for, or
+    the ones given): bands do not overlap and stack in layer order, every element box is inside its own layer's band."""
+    if viewpoints is None:
+        viewpoints = sorted(v.split(":", 1)[1] for (v,) in rows(
+            f'SELECT DISTINCT ?v WHERE {{ ?v arch:includesConcept ?t FILTER(STRSTARTS(STR(?v), "{VP}")) '
+            f"?x arch:inModel <{model}> ; a ?t FILTER NOT EXISTS {{ ?x arch:source ?s0 }} }}", fs))
+    layer, bad, missed, multi, drawn = layer_of(model, fs), [], [], 0, {}
+    for vp in viewpoints:
+        svg, _, _ = diagram(os.path.join(tmp, f"bands-{name}-{vp}.svg"), "--viewpoint", vp,
+                            "--model", model[len(M):].rstrip("/"), *fs)
+        probs, moved, seq = band_problems(svg, layer)
+        drawn[vp] = (seq, {short(x) for x in LAST_GEO["boxes"]})
+        bad += [f"{vp}: {p}" for p in probs]
+        if moved is not None:
+            multi += 1
+            if len(moved) != len(LAST_GEO["boxes"]):
+                missed.append(f"{vp}: caught {len(moved)} of {len(LAST_GEO['boxes'])}")
+    claim(f"{name}: in all {len(viewpoints)} ArchiMate viewpoint projections the layer bands do not overlap, stack in "
+          "layer order, and every element box is inside its own layer's band", not bad and len(viewpoints) > 0,
+          f"problems={bad[:4]} ({len(bad)})")
+    claim(f"{name}: mutation control - every element moved to another band is caught by the band check",
+          not missed and multi > 0, f"views with 2+ bands={multi} missed={missed[:3]}")
+    return drawn, layer
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="aisep-diagram-")
     try:
@@ -163,6 +237,25 @@ def main():
         claim("workbench view contains a business/common-domain element (am4:Process)",
               'data-type="am4:Process"' in svg, "am4:Process present" if 'am4:Process' in svg else "absent")
         viewpoint_case("procurement", "LayeredViewpoint", tmp)
+
+        # layer bands: every ArchiMate projection of both sample models, then a copy with an element that has no
+        # relationship (its own connected component) in the technology layer, which is never the top band
+        for slug in ("workbench", "procurement"):
+            bands_case(slug, f"{M}{slug}/", files(slug), tmp)
+        d0 = os.path.join(tmp, "isolated")
+        shutil.copytree(os.path.join(ROOT, "models", "procurement"), d0)
+        probe = "procurement:bandProbeIsolated"
+        with open(os.path.join(d0, "am4.ttl"), "a", encoding="utf-8") as fh:
+            fh.write(f"\n:bandProbeIsolated a am4:Artifact ;\n    arch:inModel <{M}procurement/> ;\n"
+                     f'    skos:prefLabel "层带探针：孤立制品"@zh .\n')
+        fs0 = files("procurement", d0)
+        claim("isolated-element fixture: the probe has no relationship", count(
+            f"PREFIX : <{M}procurement/> SELECT (COUNT(*) AS ?n) WHERE {{ ?r arch:source|arch:target :bandProbeIsolated }}",
+            fs0) == 0, "relationships counted by SPARQL")
+        drawn, layer = bands_case("procurement + isolated element", f"{M}procurement/", fs0, tmp)
+        below = sorted(vp for vp, (seq, xs) in drawn.items() if probe in xs and seq.index(layer[probe]) > 0)
+        claim("isolated-element fixture: the probe is drawn below the top band in some projection", bool(below),
+              f"projections={below}")
 
         # 3: renaming an element changes the picture, nothing else
         d = os.path.join(tmp, "wb")
