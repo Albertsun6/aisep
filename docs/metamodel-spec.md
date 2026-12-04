@@ -154,6 +154,8 @@
 - `aisep:TestCase` ⊑ `arch:Element`，**不挂到任何 am4 类下**。
 - `aisep:Verification`（限定关系，TestCase → 任意元素），直连谓词 `aisep:verifies`。
 - `aisep:AcceptanceCriterion` ⊑ `am4:Requirement`：通过 `am4:Aggregation` 从属于父需求（表里可以直接画），可选 `aisep:gherkin`。
+- `aisep:Specification`「规格」⊑ `am4:Requirement`（模块 v0.5.0）：把组织层需求落到一个领域里去做的说法。可带 `aisep:priority`（EV9/EV10 的目标是 `am4:Requirement`，含其子类）；验收标准可以用 `am4:Aggregation` 挂在规格下（EV7 只要求父端是 `am4:Requirement`）。EV15：每条规格必须是一条 `aisep:Elaboration` 的目标，且源是组织层需求（`am4:Requirement`，但不是规格也不是验收标准）；只用普通聚合、组合挂着不算。
+- `aisep:Elaboration`「具体化」⊑ `am4:Aggregation`（限定关系，组织层需求 → 规格，模块 v0.5.0），直连谓词 `aisep:elaboratedBy` ⊑ `am4:aggregates`。EV16：源必须是组织层需求，目标必须是规格。不叫「细化」：那是 `arch:refines`（§7.2）。影响方向见 §9。
 - `aisep:TestResult`：`aisep:resultOf` → TestCase；`aisep:verdict` ∈ {Passed, Failed, Blocked, Skipped, Error}；`prov:generatedAtTime`。
   - 可选的运行出处（模块 v0.3.0）：`aisep:testedCommit`（被测提交，40 位小写十六进制字符串，写法同 `aisep:headCommit`）、`aisep:ciRun`（产出该结果的 CI 运行或作业的网址，如 GitHub Actions 的 run 或 job 网址，IRI）、`schema:codeRepository`（代码仓库网址，IRI），各至多一个（EV11–EV13）。`aisep:testedCommit`、`aisep:ciRun` 只能写在 TestResult 上（EV14）；提交锚点挂在每次运行的结果上，不改已批准的代码位置。
 - `aisep:priority` ∈ {Must, Should, Could, Wont}（MoSCoW），挂在需求上。**只有 Must 级**的需求或验收标准没有 TestCase 时，才算追溯缺口（L4）。
@@ -310,6 +312,7 @@
 | 决策 `ad:AddressesForce` | Backward | 从方案画向它应对的驱动力或约束（`ad:Force`）：方案依赖它；与上一行相接，约束变了能走到决策 |
 | 决策 `ad:RelatedConcept` | None | 上游定义「相关或受影响」没有给出方向，不传播；在第 1 跳两头都列出，标为"相关" |
 | `aisep:verifies`、`aisep:implements` | Backward | 测试、代码依赖设计 |
+| `aisep:Elaboration`「具体化」（验证扩展 v0.5.0） | **Both** | 组织层需求变了可能改坏它的规格，规格变了也可能不再满足它具体化的需求；不取父类 Aggregation 的 Backward。副作用同 Composition：从一条规格出发，第 1 跳到需求，第 2 跳会经需求走到同一需求下的兄弟规格 |
 
 **两种模式**：
 - **`depends`（默认）**：沿上表的依赖方向找，默认深度 3。回答"谁会被改坏"。

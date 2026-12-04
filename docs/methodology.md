@@ -129,7 +129,8 @@ AISEP 是以 AI 辅助贯穿全过程软件研发（SDLC）的工程体系。目
 | 元素 | 类型 | 关系（源 → 目标） | §7.1 类别 |
 |---|---|---|---|
 | 需求 | `am4:Requirement`，带 `aisep:priority` | — | — |
-| 验收标准 | `aisep:AcceptanceCriterion`，带 `aisep:gherkin` | `am4:Aggregation` 需求 → 验收标准 | 枢纽关系 |
+| 规格（可选，验证扩展 v0.5.0） | `aisep:Specification`，带 `aisep:priority` | `aisep:Elaboration`「具体化」组织层需求 → 规格 | 枢纽关系（`am4:Aggregation` 的子类） |
+| 验收标准 | `aisep:AcceptanceCriterion`，带 `aisep:gherkin` | `am4:Aggregation` 规格 → 验收标准；不用规格时仍是需求 → 验收标准 | 枢纽关系 |
 | 流程 | `am4:Process` | `am4:Realization` 流程 → 需求 | 枢纽关系 |
 | 能力 | `ddd:Subdomain`（是 `am4:Capability` 的子类） | `am4:Realization` 流程 → 子域 | 枢纽关系 |
 | 限界上下文 | `ddd:BoundedContext` | `ddd:SubdomainImplementation` 限界上下文 → 子域 | 枢纽关系 |
