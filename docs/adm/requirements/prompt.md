@@ -32,6 +32,7 @@
 - **异常情况**：失败、超时、撤回、重复提交、并发修改、数据缺失、权限不足时分别怎样？
 - **不做什么**：哪些看起来相关但明确不做？这次不做、以后可能做的有哪些？
 - **优先级**：每条需求是 Must / Should / Could / Won't？
+- **要不要拆成规格**：这批需求要不要再拆成规格（软件里能逐条验收的说法）？一条需求要分给不同领域（如不同应用、不同团队）各自落实，或一句话里含几条要分别验收的规则时，就拆；需求本身已能直接写出验收标准时不拆。用户答「不用」就跳过规格，`tools/aisep.py adm requirements` 报的空「3. 规格」节不再追问。
 
 用户的回答含糊、前后矛盾或只说"一般情况"时，指出来并追问；不要自己补全。所有问题答完前不进入第二步。
 
@@ -47,7 +48,8 @@
 
 - 业务干系人写成 `am4:Stakeholder`（表示关注点，用 `am4:Association` 连驱动因素）；关口批准人是 `governance.ttl` 里另外的 `arch:Stakeholder`，不拿来连线（aisep #83）。
 - `am4:Stakeholder`、`am4:Driver`、`am4:Goal`、`am4:Outcome`、`am4:Requirement`、`am4:BusinessActor`、`am4:Role`、`am4:Process` 写进 `models/<slug>/am4.ttl`。
-- `aisep:AcceptanceCriterion`（带 `aisep:priority`，尽量带 `aisep:gherkin`）写进 `models/<slug>/verification.ttl`，用 `am4:Aggregation` 挂到父需求下。
+- 用了规格时：`aisep:Specification`（带 `aisep:priority`）写进 `models/<slug>/verification.ttl`，用 `aisep:Elaboration`（具体化）从组织层需求连到规格；每条规格至少被一条组织层需求具体化（EV15），具体化不能从规格或验收标准连出，也只能连到规格（EV16）。
+- `aisep:AcceptanceCriterion`（带 `aisep:priority`，尽量带 `aisep:gherkin`）写进 `models/<slug>/verification.ttl`，用 `am4:Aggregation` 挂到规格下（用了规格时）或父需求下。
 - `bpmn:Process` 及其节点写进 `models/<slug>/bpmn.ttl`，用 `arch:Refines` 指向对应的 `am4:Process`。
 - "不做什么"写成 `aisep:priority aisep:Wont` 的 `am4:Requirement`。
 
@@ -67,6 +69,7 @@
 
 - [ ] 追问清单全部有答案，用户已确认复述和流程。
 - [ ] 每条 Must 需求至少有一条验收标准，每条验收标准可直接写成测试。
+- [ ] 用了规格时，每条 Must 规格至少聚合一条验收标准；组织层需求 1.0 先不标 Must：`requirements-30` 只认需求直接聚合的验收标准，L4 追溯也只往下看一层，都不会经规格找到下面的验收标准和测试，标了会一直报缺口。
 - [ ] "不做什么"已作为 Won't 需求落入模型。
 - [ ] `gate` 结果为 PASS；遗留 Warning 已在文档中列出。
 - [ ] 向用户汇报：新增 / 修改了哪些元素（IRI）、为什么、还剩哪些风险。
