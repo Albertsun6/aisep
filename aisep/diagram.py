@@ -232,11 +232,9 @@ def wrap(s, max_w, px):
 
 ELK_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "elk")
 # Fixed options and a fixed seed: the same graph always gets the same coordinates (asserted by test_diagram.py).
-# separateConnectedComponents off: layered splits the graph into connected components before the partition constraints
-# are added, so with it on an isolated element is laid out alone and packed beside or above other bands (bands overlap).
 ELK_OPTIONS = {
     "elk.algorithm": "layered", "elk.direction": "DOWN", "elk.randomSeed": "1",
-    "elk.partitioning.activate": "true", "elk.separateConnectedComponents": "false", "elk.edgeRouting": "ORTHOGONAL",
+    "elk.partitioning.activate": "true", "elk.edgeRouting": "ORTHOGONAL",
     "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
     "elk.spacing.nodeNode": "28", "elk.layered.spacing.nodeNodeBetweenLayers": "46",
     "elk.spacing.edgeNode": "14", "elk.spacing.edgeEdge": "8",
@@ -307,7 +305,12 @@ def layout(elements, rels, lines):
     domain band is an ELK partition, so bands come out top to bottom without overlapping."""
     order = [k for k, _, _ in BANDS]
     nid = {e["iri"]: f"n{i}" for i, e in enumerate(elements)}
-    graph = {"id": "root", "layoutOptions": ELK_OPTIONS,
+    # With more than one band, separateConnectedComponents goes off: layered splits the graph into connected components
+    # before the partition constraints are added, so an unconnected element would be laid out alone and packed beside or
+    # above other bands (bands overlap). One band has nothing to overlap, so it keeps the default component packing.
+    multi = len({e["band"] for e in elements}) > 1
+    graph = {"id": "root",
+             "layoutOptions": {**ELK_OPTIONS, "elk.separateConnectedComponents": "false"} if multi else ELK_OPTIONS,
              "children": [{"id": nid[e["iri"]], "width": NODE_W, "height": max(54, 22 + 16 * len(lines[e["iri"]])),
                            "layoutOptions": {"elk.partitioning.partition": str(order.index(e["band"]))}}
                           for e in elements],

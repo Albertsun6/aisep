@@ -5,7 +5,7 @@ Each claim prints CONFIRMED / REFUTED with evidence; exit 0 only if every claim 
 
 Run:  <venv python> tests/acceptance/test_diagram.py      (also run by `aisep.py test`)
 """
-import glob, os, re, shutil, subprocess, sys, tempfile
+import glob, json, os, re, shutil, subprocess, sys, tempfile
 from xml.etree import ElementTree
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -55,11 +55,41 @@ def claim(text, ok, evidence):
     print(f"[{'CONFIRMED' if ok else 'REFUTED'}] {text}\n      evidence: {evidence}")
 
 
+# Several `aisep.py diagram` runs in one process: tools/aisep.py's main() once per argument list, the same command-line
+# path, without paying interpreter start-up and imports for every picture. Prints [[exit code, output], ...] last.
+BATCH = ("import contextlib, io, json, runpy, sys\n"
+         "cli, res = runpy.run_path(sys.argv[1], run_name='aisep_cli'), []\n"
+         "for argv in json.load(sys.stdin):\n"
+         "    with contextlib.redirect_stdout(io.StringIO()) as out:\n"
+         "        rc = cli['main'](argv)\n"
+         "    res.append((rc, out.getvalue()))\n"
+         "print('\\n' + json.dumps(res))\n")
+
+
+def diagrams(jobs):
+    """[(out, args), ...] -> the SVG text of each `aisep.py diagram args -o out`, all run in one process (BATCH)."""
+    p = subprocess.run([sys.executable, "-P", "-c", BATCH, AISEP], input=json.dumps(
+        [["diagram", *args, "-o", out] for out, args in jobs]), cwd=ROOT, capture_output=True, text=True, timeout=600)
+    assert p.returncode == 0, p.stdout + p.stderr
+    res = json.loads(p.stdout.splitlines()[-1])
+    assert len(res) == len(jobs), res
+    svgs = []
+    for (rc, log), (out, _) in zip(res, jobs):
+        assert rc == 0, log
+        with open(out, encoding="utf-8") as fh:
+            svgs.append(fh.read())
+    return svgs
+
+
 def diagram(out, *args):
     rc, log = run("diagram", *args, "-o", out)
     assert rc == 0, log
     with open(out, encoding="utf-8") as fh:
-        svg = fh.read()
+        return parse(fh.read())
+
+
+def parse(svg):
+    """svg -> (svg, element IRIs, relationship IRIs); LAST_ENDS and LAST_GEO describe this picture afterwards."""
     root = ElementTree.fromstring(svg)  # claim: well-formed XML (raises otherwise)
     kinds, ends, boxes, paths = {}, {}, {}, {}
     for e in root.iter():
@@ -210,9 +240,10 @@ def bands_case(name, model, fs, tmp, viewpoints=None):
             f'SELECT DISTINCT ?v WHERE {{ ?v arch:includesConcept ?t FILTER(STRSTARTS(STR(?v), "{VP}")) '
             f"?x arch:inModel <{model}> ; a ?t FILTER NOT EXISTS {{ ?x arch:source ?s0 }} }}", fs))
     layer, bad, missed, multi, drawn = layer_of(model, fs), [], [], 0, {}
-    for vp in viewpoints:
-        svg, _, _ = diagram(os.path.join(tmp, f"bands-{name}-{vp}.svg"), "--viewpoint", vp,
-                            "--model", model[len(M):].rstrip("/"), *fs)
+    svgs = diagrams([(os.path.join(tmp, f"bands-{name}-{vp}.svg"),
+                      ("--viewpoint", vp, "--model", model[len(M):].rstrip("/"), *fs)) for vp in viewpoints])
+    for vp, svg in zip(viewpoints, svgs):
+        parse(svg)
         probs, moved, seq = band_problems(svg, layer)
         drawn[vp] = (seq, {short(x) for x in LAST_GEO["boxes"]})
         bad += [f"{vp}: {p}" for p in probs]
@@ -256,6 +287,33 @@ def main():
         below = sorted(vp for vp, (seq, xs) in drawn.items() if probe in xs and seq.index(layer[probe]) > 0)
         claim("isolated-element fixture: the probe is drawn below the top band in some projection", bool(below),
               f"projections={below}")
+
+        # one band: nothing to overlap, so unconnected elements keep ELK's connected-component packing (laid out as a
+        # block near ELK's default aspect ratio) instead of all going in one row. A copy of workbench with 12 unconnected
+        # goals, drawn in the Motivation viewpoint (motivation elements only, so one band).
+        d1 = os.path.join(tmp, "oneband")
+        shutil.copytree(os.path.join(ROOT, "models", "workbench"), d1)
+        lone = [f"bandProbeLone{i:02d}" for i in range(12)]
+        with open(os.path.join(d1, "am4.ttl"), "a", encoding="utf-8") as fh:
+            fh.write("".join(f"\n:{x} a am4:Goal ;\n    arch:inModel <{M}workbench/> ;\n"
+                             f'    skos:prefLabel "层带探针：孤立目标 {x[-2:]}"@zh .\n' for x in lone))
+        fs1 = files("workbench", d1)
+        vals = " ".join(f":{x}" for x in lone)
+        claim("single-band fixture: the 12 probes have no relationship", count(
+            f"PREFIX : <{M}workbench/> SELECT (COUNT(*) AS ?n) WHERE {{ VALUES ?x {{ {vals} }} "
+            f"?r arch:source|arch:target ?x }}", fs1) == 0, "relationships counted by SPARQL")
+        svg1, _, _ = diagram(os.path.join(tmp, "oneband.svg"), "--viewpoint", "MotivationViewpoint", "--model",
+                             "workbench", *fs1)
+        probs, _, seq = band_problems(svg1, layer_of(f"{M}workbench/", fs1))
+        boxes = [LAST_GEO["boxes"].get(f"{M}workbench/{x}") for x in lone]
+        claim("single-band fixture: one band, all 12 probes drawn inside it", len(seq) == 1 and None not in boxes
+              and not probs, f"bands={seq} probes drawn={sum(b is not None for b in boxes)} problems={probs[:3]}")
+        if None not in boxes:
+            # one row = some horizontal line crosses every probe box
+            one_row = max(y for _, y, _, _ in boxes) < min(y + h for _, y, _, h in boxes)
+            size = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg1).groups()
+            claim("single-band fixture: the 12 unconnected probes are packed, not all laid in one row", not one_row,
+                  f"probe rows y={sorted({round(y) for _, y, _, _ in boxes})} picture={'x'.join(size)}")
 
         # 3: renaming an element changes the picture, nothing else
         d = os.path.join(tmp, "wb")
