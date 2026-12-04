@@ -12,8 +12,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 AISEP = os.path.join(ROOT, "tools", "aisep.py")
 M = "https://aisep.example/model/"
 VP = "https://meta.linked.archi/archimate4/viewpoints#"
+AM4 = "https://meta.linked.archi/archimate4/onto#"
 results = []
 LAST_ENDS = {}  # relationship IRI -> (source, target, data-type) of the last diagram() call
+LAST_SPEC = {}  # relationship IRI -> data-specialization (class IRI) or None, of the last diagram() call
 LAST_GEO = {}   # "boxes": element IRI -> (x, y, w, h); "paths": relationship IRI -> [(x, y), ...]
 
 
@@ -91,17 +93,19 @@ def diagram(out, *args):
 def parse(svg):
     """svg -> (svg, element IRIs, relationship IRIs); LAST_ENDS and LAST_GEO describe this picture afterwards."""
     root = ElementTree.fromstring(svg)  # claim: well-formed XML (raises otherwise)
-    kinds, ends, boxes, paths = {}, {}, {}, {}
+    kinds, ends, boxes, paths, spec = {}, {}, {}, {}, {}
     for e in root.iter():
         k = e.get("data-kind")
         if k:
             kinds.setdefault(k, []).append(e.get("data-iri"))
         if k == "relationship":
             ends[e.get("data-iri")] = (e.get("data-source"), e.get("data-target"), e.get("data-type"))
+            spec[e.get("data-iri")] = e.get("data-specialization")
             paths[e.get("data-iri")] = [tuple(float(v) for v in p.split(",")) for p in e.get("d")[1:].split(" L")]
         if k == "element":
             boxes[e.get("data-iri")] = tuple(float(v) for v in e.get("data-box").split())
     LAST_ENDS.clear(); LAST_ENDS.update(ends)
+    LAST_SPEC.clear(); LAST_SPEC.update(spec)
     LAST_GEO.clear(); LAST_GEO.update(boxes=boxes, paths=paths)
     return svg, kinds.get("element", []), kinds.get("relationship", [])
 
@@ -176,14 +180,23 @@ def geometry_claim(name):
 
 
 def ends_claim(name, model, fs):
-    """Every drawn relationship has the model's source, target and type (SPARQL)."""
-    facts = rows(f"SELECT ?r ?s ?o ?t WHERE {{ ?r arch:inModel <{model}> ; arch:source ?s ; arch:target ?o ; a ?t }}", fs)
-    st, types = {r: (s, o) for r, s, o, _ in facts}, {}
-    for r, _, _, t in facts:
+    """Every drawn relationship has the model's source, target and type (SPARQL): its data-type is an asserted type or
+    an am4 superclass of one (not of another notation's class), its data-specialization, if any, an asserted type."""
+    facts = rows(f"""SELECT ?r ?s ?o ?t (CONCAT("<", STR(?t), ">") AS ?f) WHERE {{ ?r arch:inModel <{model}> ;
+                     arch:source ?s ; arch:target ?o ; a ?t }}""", fs)
+    notation = " && ".join(f'!STRSTARTS(STR(?t), "{ns}")' for ns in OTHER)
+    anc = rows(f"""SELECT DISTINCT ?r ?a WHERE {{ ?r arch:inModel <{model}> ; arch:source ?s ; a ?t .
+                   ?t rdfs:subClassOf+ ?a FILTER(STRSTARTS(STR(?a), "{AM4}") && {notation}) }}""", fs)
+    st, types, asserted = {r: (s, o) for r, s, o, _, _ in facts}, {}, {}
+    for r, _, _, t, f in facts:
         types.setdefault(r, set()).add(t)
+        asserted.setdefault(r, set()).add(f[1:-1])
+    for r, a in anc:
+        types.setdefault(r, set()).add(a)
     def mismatched(ends):
         return [short(r) for r, (s, o, t) in ends.items()
-                if (short(s), short(o)) != st.get(short(r)) or t not in types.get(short(r), set())]
+                if (short(s), short(o)) != st.get(short(r)) or t not in types.get(short(r), set())
+                or LAST_SPEC.get(r) not in asserted.get(short(r), set()) | {None}]
     bad = mismatched(LAST_ENDS)
     claim(f"{name}: every drawn relationship has the model's source, target and type", not bad and bool(LAST_ENDS),
           f"mismatched={bad[:3]} checked={len(LAST_ENDS)}")

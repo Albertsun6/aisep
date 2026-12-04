@@ -10,8 +10,8 @@ one with a Chinese label in both zh and zh-Hans (the smaller string shown, in py
 PYTHONHASHSEED), and a declared view (MotivationViewpoint) of the first three. What the viewpoints add from the
 workbench itself (criteria, elaborations) is counted by SPARQL, not written down. The unmodified procurement
 and workbench models are drawn in every am4
-viewpoint: elements drawn before (asserted type in the viewpoint) and the relationships among them stay, unspecialized;
-the only additions are specializations. Full scan: copies of both models with every am4 relationship specialized,
+viewpoint: elements drawn before (asserted type in the viewpoint) and the relationships among them not asserted a
+specialization stay, unspecialized; the only additions are specializations. Full scan: copies of both models with every am4 relationship specialized,
 drawn in every am4 viewpoint: every «label» text box (with its halo) overlaps no element box, stays inside the canvas
 and lies 2 to 5px from its line. Layout-file constructions with no room beside the line's middle (boxes side by side
 32px apart; 20px apart with a jog; stacked touching and side by side touching, the route one point; side by side
@@ -20,7 +20,7 @@ apart with a short jog): the same, and the label is within 6px of the nearest fr
 exact place for all but the first two;
 the middle blocked by a third box: the exact place along the line; one clear horizontal stretch: above its middle;
 a long label beside a line near the SVG's right
-edge: inside the canvas. Every layout-file drawing (those and 12 more stacked pairs) has the same bytes in python
+edge, and a longer one beside a line near its left edge with a box right of the line: inside the canvas. Every layout-file drawing (those and 12 more stacked pairs) has the same bytes in python
 processes with different PYTHONHASHSEED. Expected element sets come from SPARQL run
 through `aisep.py query`, never from aisep/diagram.py. Each claim prints CONFIRMED / REFUTED with evidence;
 exit 0 only if every claim is CONFIRMED.
@@ -34,6 +34,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 AISEP = os.path.join(ROOT, "tools", "aisep.py")
 M = "https://aisep.example/model/workbench/"
 VP = "https://meta.linked.archi/archimate4/viewpoints#"
+AM4 = "https://meta.linked.archi/archimate4/onto#"
 AISEP_NS = "https://aisep.example/ont/aisep#"
 SVG = "{http://www.w3.org/2000/svg}"
 VIEW = M + "view-specProbe"
@@ -85,6 +86,11 @@ BLOCKED = {REQ: {"x": 0, "y": 0, "w": 168, "h": 54}, SPEC: {"x": 400, "y": 200, 
 LONG = {AC: {"x": 0, "y": 0, "w": 168, "h": 54}, REQ: {"x": 400, "y": 0, "w": 168, "h": 54},
         SPEC: {"x": 400, "y": 150, "w": 168, "h": 54}}
 LONG_LABEL = "超长特化名用于画布右缘探针"
+# its mirror at the canvas's left: the pair stacked at the left of the drawing, the criterion right of the line between
+# them, so the label (LEFT_LABEL, longer) fits neither right of the line (the criterion) nor left of it (the SVG's edge)
+LEFT = {REQ: {"x": 0, "y": 0, "w": 168, "h": 54}, SPEC: {"x": 0, "y": 120, "w": 168, "h": 54},
+        AC: {"x": 90, "y": 60, "w": 168, "h": 54}}
+LEFT_LABEL = "采购平台报价服务部署节点特化类型名称"
 # long specializations of the declared view's specification and criterion: in its legend (3 columns, 560px wide) the
 # first sorts into the middle column, the second into the last one; unwrapped, one would run into the next item, the
 # other out of the SVG
@@ -309,16 +315,42 @@ def nearest_clear(pts, w, boxes, area):
     return best
 
 
-def check_line_labels(what, root, items, n):
-    """The «label» of each specialized relationship: its estimated text box overlaps no element box and lies inside
-    the canvas, and it sits beside its line (the text box 2 to 5px from the polyline: off the line by its 2px halo,
-    less 0.1 for coordinates printed with one decimal)."""
+def spec_rels(model, fs, drawn=None):
+    """SPARQL, independent of aisep/diagram.py: {relationship IRI: {«label» of each specialization class asserted}}
+    for the relationships of model with both ends in drawn (element IRIs; any when None) that are asserted a class outside am4 and
+    the other notations with an am4 superclass; a class's label is its smallest Chinese skos:prefLabel (zh, zh-*), its
+    local name without one."""
+    notation = " && ".join(f'!STRSTARTS(STR(?c), "{ns}")' for ns in OTHER + (AM4,))
+    got = rows(f"""SELECT DISTINCT (CONCAT("<", STR(?r), ">") AS ?ri) (CONCAT("<", STR(?s), ">") AS ?si)
+                   (CONCAT("<", STR(?o), ">") AS ?oi) (CONCAT("<", STR(?c), ">") AS ?ci) WHERE {{
+                   ?r arch:inModel <{model}> ; arch:source ?s ; arch:target ?o ; a ?c .
+                   ?c rdfs:subClassOf+ ?a FILTER(STRSTARTS(STR(?a), "{AM4}") && {notation}) }}""", fs)
+    zh = {}
+    for c, l, g in rows(f"""SELECT DISTINCT (CONCAT("<", STR(?c), ">") AS ?ci) ?l (LANG(?l) AS ?g) WHERE {{
+                            ?r arch:inModel <{model}> ; arch:source ?s ; a ?c . ?c skos:prefLabel ?l }}""", fs):
+        if g.lower().startswith("zh"):
+            zh.setdefault(c[1:-1], []).append(l)
+    out = {}
+    for r, a, b, c in got:
+        if drawn is None or a[1:-1] in drawn and b[1:-1] in drawn and a != b:
+            out.setdefault(r[1:-1], set()).add(f"«{min(zh[c[1:-1]]) if c[1:-1] in zh else local_name(c[1:-1])}»")
+    return out
+
+
+def check_line_labels(what, root, items, want):
+    """The «label» of each specialized relationship: exactly the relationships of want ({IRI: its possible label
+    texts}) carry one, its text one of those; its estimated text box overlaps no element box and lies inside the
+    canvas, and it sits beside its line (the text box 2 to 5px from the polyline: off the line by its 2px halo, less
+    0.1 for coordinates printed with one decimal)."""
     ls = line_labels(root, items)
-    claim(f"{what}: each «具体化» label's text box ({n}) overlaps no element box and lies inside the canvas",
-          len(ls) == n and all(t == "«具体化»" and not hits and ins for _, t, _, _, hits, ins in ls),
-          [(t, tuple(round(v) for v in bb), hits, ins) for _, t, bb, _, hits, ins in ls])
-    claim(f"{what}: each «具体化» label sits beside its line (text box 2 to 5px from the polyline)",
-          len(ls) == n and all(OFF < d <= 5 for _, _, _, d, _, _ in ls), [round(d, 1) for _, _, _, d, _, _ in ls])
+    claim(f"{what}: each specialized relationship ({len(want)}) has its «label», whose text box overlaps no element box "
+          f"and lies inside the canvas",
+          sorted(i for i, *_ in ls) == sorted(want) and all(t in want[i] and not hits and ins
+                                                            for i, t, _, _, hits, ins in ls),
+          [(local_name(i), t, tuple(round(v) for v in bb), hits, ins) for i, t, bb, _, hits, ins in ls]
+          + [f"want={sorted((local_name(i), sorted(t)) for i, t in want.items())}"])
+    claim(f"{what}: each specialized relationship's «label» sits beside its line (text box 2 to 5px from the polyline)",
+          len(ls) == len(want) and all(OFF < d <= 5 for _, _, _, d, _, _ in ls), [round(d, 1) for _, _, _, d, _, _ in ls])
 
 
 def direct(model, vp, fs):
@@ -334,9 +366,9 @@ def prefixed(model, iri):
 
 def existing_case(slug, tmp):
     """Every am4 viewpoint of an unmodified model: the elements whose asserted type is in the viewpoint and the
-    relationships among them are drawn as before, without data-specialization or a «» line; every other drawn element
-    is a specialization (a superclass of an asserted type is in the viewpoint) and every other drawn relationship has an
-    end among those."""
+    relationships among them not asserted a specialization (spec_rels) are drawn as before, without data-specialization
+    or a «» line; every other drawn element is a specialization (a superclass of an asserted type is in the viewpoint)
+    and every other drawn relationship is a specialization or has an end among those."""
     model = f"https://aisep.example/model/{slug}/"
     fs = sorted(glob.glob(os.path.join(ROOT, "models", slug, "**", "*.ttl"), recursive=True))
     flt = " && ".join(f'!STRSTARTS(STR(?u), "{ns}")' for ns in OTHER)
@@ -351,21 +383,24 @@ def existing_case(slug, tmp):
     ends = rows(f"""SELECT DISTINCT ?r ?s ?o WHERE {{ ?r arch:inModel <{model}> ; arch:source ?s ; arch:target ?o
                     FILTER(?s != ?o) }}""", fs)
     full = lambda i: model + i.split(":", 1)[1]
+    specialized = set(spec_rels(model, fs))
     bad, changed, vps = [], [], sorted(v for v in every if v.startswith("am4vp:"))
     n = len(vps)
     for vp in vps:
         name = vp.split(":", 1)[1]
         old = {full(x) for x in direct_.get(vp, set())}
         want = {full(x) for x in every[vp]}
-        old_r = {full(r) for r, a, b in ends if full(a) in old and full(b) in old}
+        both_old = {full(r) for r, a, b in ends if full(a) in old and full(b) in old}
+        old_r = both_old - specialized
         _, _, items, _ = diagram(os.path.join(tmp, f"{slug}-{name}.svg"), "--viewpoint", name, "--model", slug, *fs)
         els = {i: e for i, e in items.items() if e.get("data-kind") == "element"}
         rels = {i: e for i, e in items.items() if e.get("data-kind") == "relationship"}
         plain = {i for i, e in els.items() if not e.get("data-specialization") and not texts(e)[0].startswith("«")}
         spec = {i for i, e in els.items() if e.get("data-specialization")}
-        plain_r = {i for i in rels if rels[i].get("data-source") in old and rels[i].get("data-target") in old}
+        plain_r = {i for i in rels if rels[i].get("data-source") in old and rels[i].get("data-target") in old
+                   and not rels[i].get("data-specialization")}
         ok = (plain == old and spec == want - old and set(els) == want and plain_r == old_r
-              and not any(rels[i].get("data-specialization") for i in plain_r))
+              and old_r <= set(rels) and not any(rels[i].get("data-specialization") for i in old_r))
         if not ok:
             bad.append(f"{name}: plain={len(plain)} old={len(old)} spec={len(spec)} want={len(want)} "
                        f"rels_old={len(plain_r)}/{len(old_r)}")
@@ -440,8 +475,8 @@ def local_name(iri):
     return iri.rsplit("#", 1)[-1].rsplit("/", 1)[-1]
 
 
-def long_rels(rels_):
-    return [dict(r, specLabel=LONG_LABEL) if r.get("specLabel") else r for r in rels_]
+def long_rels(rels_, label=LONG_LABEL):
+    return [dict(r, specLabel=label) if r.get("specLabel") else r for r in rels_]
 
 
 def layout_svgs(fs):
@@ -607,7 +642,7 @@ def main():
         claim(f"viewpoint: one «具体化» label per elaboration with both ends drawn (SPARQL: {n_elab}, the probe's 2 "
               f"among them), each outside the probe's end boxes",
               len(labels) == n_elab >= 2 and all(out_), f"labels={len(labels)} at=({lx}, {ly}) outside={out_}")
-        check_line_labels("viewpoint", root, items, n_elab)
+        check_line_labels("viewpoint", root, items, spec_rels(M, fs, {M + x.split(":", 1)[1] for x in want}))
         legend = [t.text for t in root.iter(SVG + "text") if t.get("class") == "lg-t"]
         claim("viewpoint: legend has «规格», «验收标准», «具体化» besides 需求 and 聚合",
               {"«规格»", "«验收标准»", "«具体化»", "需求", "聚合"} <= set(legend), legend)
@@ -701,7 +736,7 @@ def main():
         claim("declared view: «规格», «验收标准», «具体化» drawn, elaboration with the hollow diamond",
               all(t in svg for t in (">«规格»<", ">«验收标准»<", ">«具体化»<"))
               and items[ELAB].get("marker-start") == "url(#m-dia-h)", "texts and marker checked")
-        check_line_labels("declared view", root, items, 1)
+        check_line_labels("declared view", root, items, {ELAB: {"«具体化»"}})
         svg2, _, _, _ = diagram(out + ".2.svg", "--view", VIEW, *fs)
         claim("declared view: generating twice gives identical bytes", svg == svg2, f"len={len(svg)}")
         # mutation control: a member outside the viewpoint (the device) is still reported
@@ -810,6 +845,23 @@ def main():
               len(pts) == 2 and pts[0][0] == pts[1][0] and right > cv[2] and len(ls) == 1 and ls[0][5]
               and not ls[0][4] and OFF < ls[0][3] <= 5,
               f"route={pts} right_of_line_ends={round(right, 1)} canvas={cv} "
+              f"label={[(tuple(round(v) for v in bb), round(d, 1), hits, ins) for _, _, bb, d, hits, ins in ls]}")
+        # the mirror at the canvas's left (LEFT): left of the down stretch the label would leave the SVG, right of it
+        # it would cover the criterion, so it goes elsewhere, inside the canvas
+        a = dg.render(title, sub, elements, long_rels(rels_, LEFT_LABEL), LEFT, {})
+        root = ElementTree.fromstring(a)
+        items = {e.get("data-iri"): e for e in root.iter() if e.get("data-kind")}
+        pts, ls, cv = path_pts(items[ELAB]), line_labels(root, items), canvas(root)
+        w = dg.tw(f"«{LEFT_LABEL}»", 11)
+        left = pts[0][0] - 5 - w
+        right = (pts[0][0] + 5, pts[0][1], pts[0][0] + 5 + w, pts[-1][1])
+        ac = box(items[AC])
+        covers = right[0] < ac[0] + ac[2] and ac[0] < right[2] and right[1] < ac[1] + ac[3] and ac[1] < right[3]
+        claim("layout, long label at the canvas's left: left of the line it would leave the SVG, right of it cover the "
+              "criterion; it is drawn inside the canvas, overlapping no element box, off its line",
+              len(pts) == 2 and pts[0][0] == pts[1][0] and left < cv[0] and covers and len(ls) == 1 and ls[0][5]
+              and not ls[0][4] and OFF < ls[0][3],
+              f"route={pts} left_of_line_starts={round(left, 1)} right_covers_criterion={covers} canvas={cv} "
               f"label={[(tuple(round(v) for v in bb), round(d, 1), hits, ins) for _, _, bb, d, hits, ins in ls]}")
         # long specializations in a narrow legend (ELK layout): each wraps in its column, the canvas grows to hold it
         els_ = [dict(e, specLabel=LEGEND_LONG[e["iri"]]) if e["iri"] in LEGEND_LONG else e for e in elements]
