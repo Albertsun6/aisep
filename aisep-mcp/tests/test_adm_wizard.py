@@ -261,6 +261,8 @@ def test_specification_columns_are_as_is(tmp_path):
            + _el("acDProbe", AISEP + "AcceptanceCriterion", "验收丁", "Must")
            + _rel("elabDProbe", AISEP + "Elaboration", "acDProbe", "specDProbe")  # 源是验收标准：不算组织层需求
            + _rel("elabFDProbe", AISEP + "Elaboration", "specFProbe", "specDProbe")  # 源是规格：同上
+           + _rel("assocDProbe", AM4 + "Association", "reqOrg1Probe", "specDProbe")  # 只认具体化，关联、普通聚合不算
+           + _rel("aggDProbe", AM4 + "Aggregation", "reqOrg2Probe", "specDProbe")
            + _rel("elabE1Probe", AISEP + "Elaboration", "reqOrg2Probe", "specEProbe")
            + _rel("elabE2Probe", AISEP + "Elaboration", "reqOrg1Probe", "specEProbe"))
     r = adm.run("requirements", "workbench", files(m))

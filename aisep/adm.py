@@ -69,12 +69,12 @@ def load_checks(root=ROOT, paths=None):
 
 def _merge(rows):
     """清单查询多出的列（element、label、type 之外的变量）可有多个取值（如规格的具体化需求）：元素、名称、类型都相同的行
-    并成一行，多出的列取不为空的不同取值，按出现顺序用「、」连接。"""
+    并成一行，多出的列取不同的取值，按出现顺序用「、」连接。"""
     merged = {}
     for r in rows:
         m = merged.setdefault(tuple(r.get(k, "") for k in BASE_COLUMNS), {k: [] for k in r})
         for k, v in r.items():
-            if v and v not in m[k]:
+            if v not in m[k]:
                 m[k].append(v)
     return [{k: "、".join(v) for k, v in m.items()} for m in merged.values()]
 
