@@ -250,7 +250,8 @@ def test_specifications_section_and_must_spec_gap(tmp_path):
 
 
 def test_specification_columns_are_as_is(tmp_path):
-    """具体化列照实列：没有组织层需求具体化的规格照样列出、该列为空（由 EV15 报）；多条具体化并成一行；非 Must 不报缺口。"""
+    """具体化列照实列：没有组织层需求具体化的规格照样列出、该列为空（由 EV15 报）；多条具体化并成一行；非 Must 不报缺口；
+    聚合、验收标准、具体化都含子类；别的模型的规格不进本模型的清单与缺口。"""
     m = copy_models(tmp_path)
     append(m / "workbench" / "verification.ttl",
            _el("reqOrg1Probe", AM4 + "Requirement", "组织层一")
@@ -264,13 +265,35 @@ def test_specification_columns_are_as_is(tmp_path):
            + _rel("assocDProbe", AM4 + "Association", "reqOrg1Probe", "specDProbe")  # 只认具体化，关联、普通聚合不算
            + _rel("aggDProbe", AM4 + "Aggregation", "reqOrg2Probe", "specDProbe")
            + _rel("elabE1Probe", AISEP + "Elaboration", "reqOrg2Probe", "specEProbe")
-           + _rel("elabE2Probe", AISEP + "Elaboration", "reqOrg1Probe", "specEProbe"))
+           + _rel("elabE2Probe", AISEP + "Elaboration", "reqOrg1Probe", "specEProbe")
+           # 「含子类」：G 经 am4:Composition、H 经模型自定的聚合子类、I 聚合到模型自定的验收标准子类，都算已聚合，不报
+           + "".join(f"<{WB}{c}Probe> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <{p}> .\n" for c, p in (
+               ("Aggregation", AM4 + "Aggregation"), ("Criterion", AISEP + "AcceptanceCriterion"),
+               ("Elaboration", AISEP + "Elaboration")))
+           + _el("acGProbe", WB + "CriterionProbe", "验收 I", "Must")
+           + "".join(_el(f"spec{s}Probe", AISEP + "Specification", f"规格{s}", "Must") for s in "GHI")
+           + _rel("compGProbe", AM4 + "Composition", "specGProbe", "acDProbe")
+           + _rel("aggHProbe", WB + "AggregationProbe", "specHProbe", "acDProbe")
+           + _rel("aggIProbe", AM4 + "Aggregation", "specIProbe", "acGProbe")
+           # J 只被 Goal 具体化（源不是需求）：该列为空；K 经模型自定的具体化子类：算具体化；L 没有任何入边：该列为空
+           + _el("goalProbe", AM4 + "Goal", "目标探针")
+           + "".join(_el(f"spec{s}Probe", AISEP + "Specification", f"规格{s}") for s in "JKL")
+           + _rel("elabJProbe", AISEP + "Elaboration", "goalProbe", "specJProbe")
+           + _rel("elabKProbe", WB + "ElaborationProbe", "reqOrg1Probe", "specKProbe"))
+    # 别的模型里的 Must 规格：不进 workbench 的清单与缺口
+    append(m / "procurement" / "verification.ttl",
+           "<https://aisep.example/model/procurement/specOtherProbe> a <https://aisep.example/ont/aisep#Specification> ;"
+           " <https://meta.linked.archi/core#inModel> <https://aisep.example/model/procurement/> ;"
+           " <https://aisep.example/ont/aisep#priority> <https://aisep.example/ont/aisep#Must> .\n")
     r = adm.run("requirements", "workbench", files(m))
     by = {s: (inv, gaps) for s, inv, gaps in r["sections"]}
     assert [(x["element"], x["具体化它的组织层需求"], x["优先级"]) for x in by["3. 规格"][0]] == [
         ("workbench:specDProbe", "", ""),
         ("workbench:specEProbe", "workbench:reqOrg1Probe、workbench:reqOrg2Probe", "aisep:Should"),
-        ("workbench:specFProbe", "", "aisep:Could")]
+        ("workbench:specFProbe", "", "aisep:Could"),
+        ("workbench:specGProbe", "", "aisep:Must"), ("workbench:specHProbe", "", "aisep:Must"),
+        ("workbench:specIProbe", "", "aisep:Must"), ("workbench:specJProbe", "", ""),
+        ("workbench:specKProbe", "workbench:reqOrg1Probe", ""), ("workbench:specLProbe", "", "")]
     assert [rows for _, rows in by["3. 规格"][1]] == [[]]
     assert "| `workbench:specDProbe` | 规格丁 | `aisep:Specification` |  |  |" in \
         adm.render("requirements", "workbench", r).splitlines()
