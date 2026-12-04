@@ -291,20 +291,32 @@ def label_box(x, y, anchor, w):
 
 def _sides(x, y, horiz, d=0):
     """Label positions d px further out than beside (x, y) on a line: above then below a horizontal stretch, right
-    then left of a vertical one, then the other two."""
+    then left of a vertical one, then the other two, then the four corners (above / below, starting right of x or
+    ending left of it)."""
     above, below = (x, y - 5 - d, "middle"), (x, y + 16 + d, "middle")
     right, left = (x + 5 + d, y + 4, "start"), (x - 5 - d, y + 4, "end")
-    return [above, below, right, left] if horiz else [right, left, above, below]
+    corners = [(x + 5, y - 5 - d, "start"), (x - 5, y - 5 - d, "end"), (x + 5, y + 16 + d, "start"),
+               (x - 5, y + 16 + d, "end")]
+    return ([above, below, right, left] if horiz else [right, left, above, below]) + corners
 
 
-def _line_label(pts, text, boxes, ends):
+def _gap(bb, pts):
+    """Squared distance from text box bb (x0, y0, x1, y1) to the orthogonal polyline pts."""
+    return min(max(bb[0] - max(a[0], b[0]), min(a[0], b[0]) - bb[2], 0) ** 2
+               + max(bb[1] - max(a[1], b[1]), min(a[1], b[1]) - bb[3], 0) ** 2
+               for a, b in (list(zip(pts, pts[1:])) or [(pts[0], pts[0])]))
+
+
+def _line_label(pts, text, boxes, ends, area):
     """(x, y, text-anchor) of a relationship's «specialization» label text, placed the way graphviz / ELK place edge
     labels: candidate positions beside the polyline pts (its middle at half its length, then each segment's middle
     and eighths, nearest the middle along the line first; above then below a horizontal stretch, right then left of a
-    vertical one), the first whose estimated text box (label_box) meets none of boxes (every element's x, y, w, h).
-    When none is clear (no room between close boxes; a route between touching boxes collapsed to one point), the
-    middle's four sides moved outward 4 px at a time, up to 400 px; then the first candidate clear of ends (the two end
-    boxes); then beside the middle."""
+    vertical one), the first whose estimated text box (label_box) lies inside area (x0, y0, x1, y1: the canvas below
+    the title and above the legend) and keeps 2 px (its halo) off pts and off boxes (every element's x, y, w, h), so
+    the box as printed (one decimal) still misses them. When none is clear (no room between close boxes; a route
+    between touching boxes collapsed to one point), rings of positions around those points (_sides), 4 px further out
+    each ring up to 400 px. Then the first of all those inside area clear of ends (the two end boxes); then beside the
+    middle."""
     w = tw(text, 11)
     segs = [(a, b, abs(b[0] - a[0]) + abs(b[1] - a[1])) for a, b in zip(pts, pts[1:])] or [(pts[0], pts[0], 0)]
     half, run, along, mid = sum(n for _, _, n in segs) / 2, 0.0, [], None
@@ -317,12 +329,23 @@ def _line_label(pts, text, boxes, ends):
             along.append((abs(run + n * j / 8 - half), i, j, a[0] + (b[0] - a[0]) * j / 8,
                           a[1] + (b[1] - a[1]) * j / 8, horiz))
         run += n
-    cands = _sides(*mid)[:2] + [c for *_, x, y, h in sorted(along) for c in _sides(x, y, h)[:2]]
-    out = [c for d in range(4, 401, 4) for c in _sides(*mid, d)]
+    at = [mid] + [(x, y, h) for *_, x, y, h in sorted(along)]
+    cands = [c for p in at for c in _sides(*p)[:2]]
+
+    def every():
+        yield from cands
+        for d in range(0, 401, 4):
+            for p in at:
+                yield from _sides(*p, d)
+
+    def clear(c, keep):
+        bb = label_box(c[0], c[1], c[2], w)
+        return area[0] <= bb[0] and bb[2] <= area[2] and area[1] <= bb[1] and bb[3] <= area[3] and \
+            _gap(bb, pts) > 3.9 and not any(bb[0] < x + bw + 2 and x - 2 < bb[2] and bb[1] < y + bh + 2
+                                           and y - 2 < bb[3] for x, y, bw, bh in keep)
     for keep in (boxes, ends):
-        for c in cands + out:
-            bb = label_box(c[0], c[1], c[2], w)
-            if not any(bb[0] < x + bw and x < bb[2] and bb[1] < y + bh and y < bb[3] for x, y, bw, bh in keep):
+        for c in every():
+            if clear(c, keep):
                 return c
     return cands[0]
 
@@ -522,7 +545,7 @@ def render(title, sub, elements, rels, stored=None, meta=None):
         if r.get("specLabel"):
             at = {n: (MARGIN + x, top + y_, w, h) for n, (x, y_, w, h) in box.items()}
             lx, ly, anchor = _line_label(pts, f'«{r["specLabel"]}»', list(at.values()),
-                                         [at[r["source"]], at[r["target"]]])
+                                         [at[r["source"]], at[r["target"]]], (2, MARGIN + 36, width - 2, y))
             out.append(f'<text x="{f(lx)}" y="{f(ly)}" text-anchor="{anchor}" class="sub" style="paint-order:stroke;'
                        f'stroke:var(--bg);stroke-width:3px;stroke-linejoin:round">«{escape(r["specLabel"])}»</text>')
     for n in order:
