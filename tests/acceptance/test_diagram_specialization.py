@@ -10,15 +10,18 @@ viewpoint: elements drawn before (asserted type in the viewpoint) and the relati
 the only additions are specializations. Full scan: copies of both models with every am4 relationship specialized,
 drawn in every am4 viewpoint: every «label» text box (with its halo) overlaps no element box, stays inside the canvas
 and lies 0 to 5px from its line. Layout-file constructions with no room beside the line's middle (boxes side by side
-32px apart; 20px apart with a jog; stacked touching, the route one point): the same, and the label is within 6px of
-the nearest free place found by brute force; the middle blocked by a third box: the exact place along the line; a
-long label beside a line near the SVG's right edge: inside the canvas. Expected element sets come from SPARQL run
+32px apart; 20px apart with a jog; stacked touching and side by side touching, the route one point; side by side
+touching, one taller): the same, and the label is within 6px of the nearest free place found by brute force, at the
+exact place for the three routes along a shared edge;
+the middle blocked by a third box: the exact place along the line; a long label beside a line near the SVG's right
+edge: inside the canvas. Every layout-file drawing has the same bytes in python processes with different
+PYTHONHASHSEED. Expected element sets come from SPARQL run
 through `aisep.py query`, never from aisep/diagram.py. Each claim prints CONFIRMED / REFUTED with evidence;
 exit 0 only if every claim is CONFIRMED.
 
 Run:  <venv python> tests/acceptance/test_diagram_specialization.py      (also run by `aisep.py test`)
 """
-import glob, os, shutil, subprocess, sys, tempfile
+import glob, json, os, shutil, subprocess, sys, tempfile
 from xml.etree import ElementTree
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -38,6 +41,38 @@ PROC = "https://aisep.example/model/procurement/"
 OTHER = ("https://meta.linked.archi/bpmn/onto#", "https://aisep.example/ont/ddd#", "https://meta.linked.archi/uml/onto#",
          "https://meta.linked.archi/c4/")
 results = []
+# stored layouts (aisep/layout.py) of the declared view, drawn by dg.render: GROW a box smaller than its natural size;
+# PAIRS (name, layout, route is one point) with no room beside the line's middle: side by side 32px apart (the middle
+# on the vertical stretch between them), 20px apart and 15px lower (a short jog), stacked touching and side by side
+# touching (the route collapses to one point on the shared edge), side by side touching with one taller (the route an
+# 8px stretch on the shared edge); the last three are placed by the rings of the fallback; BLOCKED the
+# line's middle covered by a third box; LONG a long label (LONG_LABEL) beside a vertical stretch at the canvas's right
+GROW = {SPEC: {"x": 400, "y": 10, "w": 100, "h": 20}, REQ: {"x": 120, "y": 10, "w": 168, "h": 54}}
+PAIRS = (("side by side 32px apart", {REQ: {"x": 120, "y": 10, "w": 168, "h": 54},
+                                      SPEC: {"x": 320, "y": 40, "w": 168, "h": 70}}, False),
+         ("side by side 20px apart, 15px lower", {REQ: {"x": 0, "y": 0, "w": 168, "h": 54},
+                                                  SPEC: {"x": 188, "y": 15, "w": 168, "h": 70}}, False),
+         ("stacked touching", {REQ: {"x": 120, "y": 10, "w": 168, "h": 54},
+                               SPEC: {"x": 120, "y": 64, "w": 168, "h": 70}}, True),
+         ("side by side touching", {REQ: {"x": 120, "y": 10, "w": 168, "h": 70},
+                                    SPEC: {"x": 288, "y": 10, "w": 168, "h": 70}}, True),
+         ("side by side touching, one 16px taller", {REQ: {"x": 120, "y": 10, "w": 168, "h": 54},
+                                                     SPEC: {"x": 288, "y": 10, "w": 168, "h": 70}}, False))
+BLOCKED = {REQ: {"x": 0, "y": 0, "w": 168, "h": 54}, SPEC: {"x": 400, "y": 200, "w": 168, "h": 54},
+           AC: {"x": 200, "y": 100, "w": 168, "h": 54}}
+LONG = {AC: {"x": 0, "y": 0, "w": 168, "h": 54}, REQ: {"x": 400, "y": 0, "w": 168, "h": 54},
+        SPEC: {"x": 400, "y": 150, "w": 168, "h": 54}}
+LONG_LABEL = "超长特化名用于画布右缘探针"
+# label (x, y, text-anchor) of the routes along a shared edge, as drawn when this test was written: the fallback's
+# rings stop at the first clear place in their fixed order, so any change of that order moves them
+RING_AT = {"stacked touching": ("224", "87", "middle"), "side by side touching": ("308", "177", "middle"),
+           "side by side touching, one 16px taller": ("303", "161", "end")}
+SEEDS = ("0", "1", "2", "5")  # PYTHONHASHSEED values for the cross-process check (they order a set of positions 3 ways)
+CHILD = """import json, os, sys
+sys.path[:0] = [sys.argv[1], os.path.join(sys.argv[1], "tests", "acceptance")]
+import test_diagram_specialization as T
+json.dump(T.layout_svgs(sys.argv[2:]), sys.stdout)
+"""
 
 FIXTURE = f"""@prefix :      <{M}> .
 @prefix aisep: <{AISEP_NS}> .
@@ -350,6 +385,37 @@ def local_name(iri):
     return iri.rsplit("#", 1)[-1].rsplit("/", 1)[-1]
 
 
+def long_rels(rels_):
+    return [dict(r, specLabel=LONG_LABEL) if r.get("specLabel") else r for r in rels_]
+
+
+def layout_svgs(fs):
+    """SVG text of the declared view drawn with each stored layout (GROW, PAIRS, BLOCKED, LONG with LONG_LABEL), from a
+    fresh model load of fs."""
+    sys.path.insert(0, ROOT)
+    from aisep import diagram as dg
+    from aisep.core import Ctx, discover
+    title, sub, elements, rels_, _ = dg.select(Ctx(discover(), fs), M, view=VIEW)
+    return [dg.render(title, sub, elements, rels_, st, {}) for st in [GROW] + [st for _, st, _ in PAIRS] + [BLOCKED]] \
+        + [dg.render(title, sub, elements, long_rels(rels_), LONG, {})]
+
+
+def across_processes(fs, tmp):
+    """{seed: layout_svgs(fs) from a separate python process with PYTHONHASHSEED=seed} (str hashing, so set order,
+    differs between them), run side by side; the child script is written to tmp."""
+    script = os.path.join(tmp, "layout_child.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(CHILD)
+    procs = {s: subprocess.Popen([sys.executable, script, ROOT, *fs], cwd=ROOT, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, env=dict(os.environ, PYTHONHASHSEED=s)) for s in SEEDS}
+    out = {}
+    for s, p in procs.items():
+        so, se = p.communicate(timeout=600)
+        assert p.returncode == 0, se.decode()
+        out[s] = json.loads(so)
+    return out
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="aisep-diagram-spec-")
     try:
@@ -520,10 +586,9 @@ def main():
         claim("layout: natural box of the specification counts the «规格» line (168 x 70)",
               nat[SPEC] == (168, 70) and nat[REQ] == (168, 54), f"spec={nat[SPEC]} req={nat[REQ]}")
         title, sub, elements, rels_, _ = dg.select(ctx, M, view=VIEW)
-        stored = {SPEC: {"x": 400, "y": 10, "w": 100, "h": 20}, REQ: {"x": 120, "y": 10, "w": 168, "h": 54}}
         meta = {}
-        a = dg.render(title, sub, elements, rels_, stored, meta)
-        b = dg.render(title, sub, elements, rels_, stored, {})
+        a = dg.render(title, sub, elements, rels_, GROW, meta)
+        b = dg.render(title, sub, elements, rels_, GROW, {})
         root = ElementTree.fromstring(a)
         items = {e.get("data-iri"): e for e in root.iter() if e.get("data-kind")}
         ox, oy = meta["origin"]
@@ -532,17 +597,9 @@ def main():
               (bx[0] - ox, bx[1] - oy, bx[2], bx[3]) == (400, 10, 168, 70) and texts(items[SPEC])[0] == "«规格»"
               and items[ELAB].get("data-specialization") == AISEP_NS + "Elaboration" and ">«具体化»<" in a and a == b,
               f"box={bx} origin={meta['origin']} same={a == b}")
-        # stored layouts with no room beside the line's middle: side by side 32px apart (the middle is on the vertical
-        # stretch between them), side by side 20px apart and 15px lower (a short jog between them), and stacked
-        # touching (the route collapses to one point on the shared edge)
+        # stored layouts with no room beside the line's middle (PAIRS)
         w = dg.tw("«具体化»", 11)
-        for what, st, one in (
-                ("side by side 32px apart", {REQ: {"x": 120, "y": 10, "w": 168, "h": 54},
-                                             SPEC: {"x": 320, "y": 40, "w": 168, "h": 70}}, False),
-                ("side by side 20px apart, 15px lower", {REQ: {"x": 0, "y": 0, "w": 168, "h": 54},
-                                                         SPEC: {"x": 188, "y": 15, "w": 168, "h": 70}}, False),
-                ("stacked touching", {REQ: {"x": 120, "y": 10, "w": 168, "h": 54},
-                                      SPEC: {"x": 120, "y": 64, "w": 168, "h": 70}}, True)):
+        for what, st, one in PAIRS:
             a = dg.render(title, sub, elements, rels_, st, {})
             root = ElementTree.fromstring(a)
             items = {e.get("data-iri"): e for e in root.iter() if e.get("data-kind")}
@@ -563,13 +620,17 @@ def main():
                   and a == dg.render(title, sub, elements, rels_, st, {}),
                   [(t, tuple(round(v) for v in bb), round(d, 1), [local_name(h) for h in hits], ins)
                    for _, t, bb, d, hits, ins in ls] + [f"nearest={best}"])
+            if what in RING_AT:
+                kids = list(root)
+                t = kids[kids.index(items[ELAB]) + 1]
+                got = (t.get("x"), t.get("y"), t.get("text-anchor"))
+                claim(f"layout, {what}: the «具体化» label is at exactly (x, y, text-anchor) = {RING_AT[what]}",
+                      got == RING_AT[what], f"route={pts} label={got}")
         # the middle blocked by a third box (the criterion) with room further along: REQ's right side to SPEC's left
         # side runs right 116, down 208, right 116; the criterion covers the down stretch around its middle. The
         # nearest free place along the line from the middle is the eighth 2/8 down that stretch (y + 52 from its top;
         # 6/8, as near, comes later), its right side: text starting 5px right of the line, baseline 4px below.
-        st = {REQ: {"x": 0, "y": 0, "w": 168, "h": 54}, SPEC: {"x": 400, "y": 200, "w": 168, "h": 54},
-              AC: {"x": 200, "y": 100, "w": 168, "h": 54}}
-        a = dg.render(title, sub, elements, rels_, st, {})
+        a = dg.render(title, sub, elements, rels_, BLOCKED, {})
         root = ElementTree.fromstring(a)
         items = {e.get("data-iri"): e for e in root.iter() if e.get("data-kind")}
         pts = path_pts(items[ELAB])
@@ -586,20 +647,26 @@ def main():
         # a long label beside a vertical stretch at the canvas's right: the pair stacked at the right of the drawing,
         # the line down their middle 84px from their right side, 38px more to the SVG's edge; right of the line the
         # label (12 characters, over 130px) would leave the canvas, so it goes left of the line
-        long_ = [dict(r, specLabel="超长特化名用于画布右缘探针") if r.get("specLabel") else r for r in rels_]
-        st = {AC: {"x": 0, "y": 0, "w": 168, "h": 54}, REQ: {"x": 400, "y": 0, "w": 168, "h": 54},
-              SPEC: {"x": 400, "y": 150, "w": 168, "h": 54}}
-        a = dg.render(title, sub, elements, long_, st, {})
+        a = dg.render(title, sub, elements, long_rels(rels_), LONG, {})
         root = ElementTree.fromstring(a)
         items = {e.get("data-iri"): e for e in root.iter() if e.get("data-kind")}
         pts, ls, cv = path_pts(items[ELAB]), line_labels(root, items), canvas(root)
-        right = pts[0][0] + 5 + dg.tw("«超长特化名用于画布右缘探针»", 11)
+        right = pts[0][0] + 5 + dg.tw(f"«{LONG_LABEL}»", 11)
         claim("layout, long label at the canvas's right: right of the line it would leave the SVG; it is drawn inside "
               "the canvas, overlapping no element box, 0 to 5px from its line",
               len(pts) == 2 and pts[0][0] == pts[1][0] and right > cv[2] and len(ls) == 1 and ls[0][5]
               and not ls[0][4] and 0 < ls[0][3] <= 5,
               f"route={pts} right_of_line_ends={round(right, 1)} canvas={cv} "
               f"label={[(tuple(round(v) for v in bb), round(d, 1), hits, ins) for _, _, bb, d, hits, ins in ls]}")
+        # same bytes across processes: "same bytes twice" above stays in this process, where str hashing (so the
+        # iteration order of any set of positions) is fixed; separate processes with different PYTHONHASHSEED are not
+        here, there = layout_svgs(fs), across_processes(fs, tmp)
+        diff = {s: [i for i, (x, y) in enumerate(zip(here, svgs)) if x != y] or len(svgs) != len(here)
+                for s, svgs in there.items()}
+        claim(f"layout: every stored-layout drawing ({len(here)}: grow, {', '.join(n for n, _, _ in PAIRS)}, middle "
+              f"blocked, long label) has the same SVG bytes in this process and in python processes with "
+              f"PYTHONHASHSEED {', '.join(SEEDS)}",
+              len(here) == len(PAIRS) + 3 and not any(diff.values()), f"differing drawings by seed={diff}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     ok = all(results)
