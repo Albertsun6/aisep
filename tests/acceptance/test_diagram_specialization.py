@@ -5,7 +5,10 @@ Fixture: a copy of models/workbench plus one file with an organizational require
 aisep:Specification (aisep:Elaboration ⊑ am4:Aggregation), aggregating an aisep:AcceptanceCriterion, a model's own
 subclass of am4:Device and a subclass of that (one member asserted both, the parent IRI sorting first), a member
 asserted both aisep:Specification and am4:Requirement, a model class with no Chinese label, one with a long Chinese
-label (wrapped to 2 lines), and a declared view (MotivationViewpoint) of the first three. The unmodified procurement
+label (wrapped to 2 lines in its box and in the legend, the legend text staying in its column and inside the SVG),
+one with a Chinese label in both zh and zh-Hans (the smaller string shown, in python processes with different
+PYTHONHASHSEED), and a declared view (MotivationViewpoint) of the first three. What the viewpoints add from the
+workbench itself (criteria, elaborations) is counted by SPARQL, not written down. The unmodified procurement
 and workbench models are drawn in every am4
 viewpoint: elements drawn before (asserted type in the viewpoint) and the relationships among them stay, unspecialized;
 the only additions are specializations. Full scan: copies of both models with every am4 relationship specialized,
@@ -15,7 +18,8 @@ and lies 2 to 5px from its line. Layout-file constructions with no room beside t
 touching, one taller; stacked 18 or 20px apart and offset, the label at a corner of the fallback's rings; stacked 40px
 apart with a short jog): the same, and the label is within 6px of the nearest free place found by brute force, at the
 exact place for all but the first two;
-the middle blocked by a third box: the exact place along the line; a long label beside a line near the SVG's right
+the middle blocked by a third box: the exact place along the line; one clear horizontal stretch: above its middle;
+a long label beside a line near the SVG's right
 edge: inside the canvas. Every layout-file drawing (those and 12 more stacked pairs) has the same bytes in python
 processes with different PYTHONHASHSEED. Expected element sets come from SPARQL run
 through `aisep.py query`, never from aisep/diagram.py. Each claim prints CONFIRMED / REFUTED with evidence;
@@ -23,7 +27,7 @@ exit 0 only if every claim is CONFIRMED.
 
 Run:  <venv python> tests/acceptance/test_diagram_specialization.py      (also run by `aisep.py test`)
 """
-import glob, json, os, shutil, subprocess, sys, tempfile
+import glob, json, os, re, shutil, subprocess, sys, tempfile
 from xml.etree import ElementTree
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -39,6 +43,9 @@ SRV_CLASS = M + "SpecProbeServer"
 GPU, GPU_CLASS = M + "specProbeGpuServer", M + "SpecProbeServerGpu"
 DUAL, NOZH, NOZH_CLASS = M + "specSpecProbeDual", M + "specProbeHost", M + "SpecProbeHost"
 LONGSPEC, LONGSPEC_CLASS = M + "specProbeLongHost", M + "SpecProbeLongHost"
+# a specialization class with a Chinese prefLabel in both zh and zh-Hans: the smaller string (乙 U+4E59 < 甲 U+7532),
+# whichever language tag it has, in every process
+BILING, BILING_LABEL = M + "specProbeBilingualHost", "探针双标签服务器乙"
 PROC = "https://aisep.example/model/procurement/"
 # other notations' namespaces: their classes are aligned to am4 (bpmn:Process ⊑ am4:Process) but are not ArchiMate
 OTHER = ("https://meta.linked.archi/bpmn/onto#", "https://aisep.example/ont/ddd#", "https://meta.linked.archi/uml/onto#",
@@ -78,6 +85,12 @@ BLOCKED = {REQ: {"x": 0, "y": 0, "w": 168, "h": 54}, SPEC: {"x": 400, "y": 200, 
 LONG = {AC: {"x": 0, "y": 0, "w": 168, "h": 54}, REQ: {"x": 400, "y": 0, "w": 168, "h": 54},
         SPEC: {"x": 400, "y": 150, "w": 168, "h": 54}}
 LONG_LABEL = "超长特化名用于画布右缘探针"
+# long specializations of the declared view's specification and criterion: in its legend (3 columns, 560px wide) the
+# first sorts into the middle column, the second into the last one; unwrapped, one would run into the next item, the
+# other out of the SVG
+LEGEND_LONG = {SPEC: "超长特化名称的探针服务器类", AC: "验收标准超长特化名称探针类"}
+# two boxes side by side 232px apart, vertical centres level: the route one horizontal stretch, its middle clear
+HORIZ = {REQ: {"x": 0, "y": 8, "w": 168, "h": 54}, SPEC: {"x": 400, "y": 0, "w": 168, "h": 70}}
 # label (x, y, text-anchor) of the constructions placed by the fallback's rings or the jog, as drawn when this test was
 # written: the rings stop at the first clear place in their fixed order (sides, then corners), so any change of that
 # order or of the 2px kept off the line moves them
@@ -91,12 +104,12 @@ RING_AT = {"stacked touching": ("224", "87", "middle"), "side by side touching":
 # in all but 2 of them another order of the rings' sides or corners gives another label place
 GRID = [{REQ: {"x": 120, "y": 10, "w": 168, "h": 54}, SPEC: {"x": 120 + dx, "y": 64 + gap, "w": 168, "h": 70}}
         for gap in (4, 18, 40) for dx in (-120, -100, 90, 120)]
-SEEDS = ("0", "1", "2", "5")
-OFF = 1.9  # a label's text box keeps more than this off its own line: its 2px halo, less printing round-off  # PYTHONHASHSEED values for the cross-process check (they order a set of positions 3 ways)
+SEEDS = ("0", "1", "2", "5")  # PYTHONHASHSEED values for the cross-process check (they order a set of positions 3 ways)
+OFF = 1.9  # a label's text box keeps more than this off its own line: its 2px halo, less printing round-off
 CHILD = """import json, os, sys
 sys.path[:0] = [sys.argv[1], os.path.join(sys.argv[1], "tests", "acceptance")]
 import test_diagram_specialization as T
-json.dump(T.layout_svgs(sys.argv[2:]), sys.stdout)
+json.dump({"svgs": T.layout_svgs(sys.argv[2:]), "bilingual": T.bilingual_label(sys.argv[2:])}, sys.stdout)
 """
 
 FIXTURE = f"""@prefix :      <{M}> .
@@ -166,6 +179,14 @@ FIXTURE = f"""@prefix :      <{M}> .
 :specProbeLongHost a :SpecProbeLongHost ;
     arch:inModel <{M}> ;
     skos:prefLabel "出图探针长类名机"@zh .
+
+:SpecProbeBilingualHost a owl:Class ;
+    rdfs:subClassOf am4:Device ;
+    skos:prefLabel "探针双标签服务器甲"@zh, "{BILING_LABEL}"@zh-Hans .
+
+:specProbeBilingualHost a :SpecProbeBilingualHost ;
+    arch:inModel <{M}> ;
+    skos:prefLabel "出图探针双标签机"@zh .
 
 :SpecProbeHost a owl:Class ;
     rdfs:subClassOf am4:Device ;
@@ -435,9 +456,53 @@ def layout_svgs(fs):
         + [dg.render(title, sub, elements, rels_, st, {}) for st in GRID]
 
 
+def bilingual_label(fs):
+    """The specLabel diagram.select gives the bilingual probe (BILING) in TechnologyViewpoint, from a fresh model
+    load of fs."""
+    sys.path.insert(0, ROOT)
+    from aisep import diagram as dg
+    from aisep.core import Ctx, discover
+    return next(e.get("specLabel") for e in dg.select(Ctx(discover(), fs), M, viewpoint="TechnologyViewpoint")[2]
+                if e["iri"] == BILING)
+
+
+def legend_problems(root):
+    """Legend items (after the 图例 heading, each its shape, icon and .lg-t text lines) whose text, as estimated (tw at
+    11px: ascent 11, descent 3 around the baseline), leaves the SVG, reaches the next item of its row (the item whose
+    first shape starts level with its own, nearest to its right) or overlaps another item's text."""
+    sys.path.insert(0, ROOT)
+    from aisep.diagram import tw
+    kids = list(root)
+    W, H = (float(v) for v in root.get("viewBox").split()[2:])
+    items, after_text = [], True
+    for k in kids[next(i for i, k in enumerate(kids) if k.get("class") == "lg-h") + 1:]:
+        if k.tag == SVG + "text":
+            x, y = float(k.get("x")), float(k.get("y"))
+            items[-1][2].append((x, y - 11, x + tw(k.text, 11), y + 3))
+            after_text = True
+            continue
+        if after_text:  # the item's shape: a rect, or a path starting at its top left (relationships: the line's start)
+            at = ((float(k.get("x")), float(k.get("y"))) if k.tag == SVG + "rect" else
+                  tuple(float(v) for v in re.match(r"M(-?[\d.]+),(-?[\d.]+)", k.get("d")).groups()))
+            items.append((at[0], at[1], []))
+        after_text = False
+    bad = []
+    for i, (x, y, tb) in enumerate(items):
+        nxt = min((x2 for x2, y2, _ in items if y2 == y and x2 > x), default=None)
+        for b in tb:
+            if b[0] < 0 or b[2] > W or b[1] < 0 or b[3] > H:
+                bad.append(("outside the SVG", tuple(round(v) for v in b), (W, H)))
+            if nxt is not None and b[2] > nxt:
+                bad.append(("reaches the next item", tuple(round(v) for v in b), nxt))
+            if any(b[0] < c[2] and c[0] < b[2] and b[1] < c[3] and c[1] < b[3]
+                   for j, (_, _, tc) in enumerate(items) if j != i for c in tc):
+                bad.append(("overlaps another item's text", tuple(round(v) for v in b)))
+    return len(items), bad
+
+
 def start_processes(fs, tmp):
     """{seed: a separate python process with PYTHONHASHSEED=seed (str hashing, so set order, differs between them)
-    printing layout_svgs(fs)}, started side by side (and alongside the rest of the test); the child script is written
+    printing layout_svgs(fs) and bilingual_label(fs)}, started side by side (and alongside the rest of the test); the child script is written
     to tmp."""
     script = os.path.join(tmp, "layout_child.py")
     with open(script, "w", encoding="utf-8") as fh:
@@ -447,7 +512,8 @@ def start_processes(fs, tmp):
 
 
 def across_processes(procs):
-    """{seed: layout_svgs(fs)} read from the processes of start_processes."""
+    """{seed: {"svgs": layout_svgs(fs), "bilingual": bilingual_label(fs)}} read from the processes of
+    start_processes."""
     out = {}
     for s, p in procs.items():
         so, se = p.communicate(timeout=600)
@@ -490,11 +556,13 @@ def main():
         old = direct(M, vp, fs)
         added = {x for (x,) in rows(f"""SELECT DISTINCT ?x WHERE {{ ?x arch:inModel <{M}> ; a ?t
                     VALUES ?t {{ aisep:Specification aisep:AcceptanceCriterion }} }}""", fs)}
+        probes = {"workbench:" + i[len(M):] for i in (SPEC, AC, DUAL)}
         claim("viewpoint: the elements without data-specialization are exactly those whose asserted type is in the "
               "viewpoint (what was drawn before specializations); the others are exactly the specifications and "
-              "acceptance criteria (workbench's 34 existing criteria included)",
-              plain == old - {"workbench:specSpecProbeDual"} and short - plain == added and len(added) == 37,
-              f"plain={len(plain)} old={len(old)} added={len(short - plain)} want_added={len(added)}")
+              "acceptance criteria SPARQL finds in the model (the probe's among them)",
+              plain == old - {"workbench:specSpecProbeDual"} and short - plain == added and probes <= added,
+              f"plain={len(plain)} old={len(old)} added={len(short - plain)} want_added={len(added)} "
+              f"probes_missing={sorted(probes - added)}")
         claim("viewpoint: specialization and criterion have the requirement's data-type, plain requirement none",
               [items[x].get("data-type") for x in (REQ, SPEC, AC)] == ["am4:Requirement"] * 3,
               [items[x].get("data-type") for x in (REQ, SPEC, AC)])
@@ -533,9 +601,13 @@ def main():
         lx, ly = (float(labels[0].get("x")), float(labels[0].get("y"))) if labels else (None, None)
         out_ = [not any(inside(float(t.get("x")), float(t.get("y")), box(items[e])) for e in (REQ, SPEC, DUAL))
                 for t in labels]
-        claim("viewpoint: one «具体化» label per elaboration (2), each outside the end boxes",
-              len(labels) == 2 and all(out_), f"labels={len(labels)} at=({lx}, {ly}) outside={out_}")
-        check_line_labels("viewpoint", root, items, 2)
+        n_elab = sum(1 for _, a, b in rows(f"""SELECT DISTINCT ?r ?s ?o WHERE {{ ?r arch:inModel <{M}> ;
+                         a aisep:Elaboration ; arch:source ?s ; arch:target ?o FILTER(?s != ?o) }}""", fs)
+                     if a in want and b in want)
+        claim(f"viewpoint: one «具体化» label per elaboration with both ends drawn (SPARQL: {n_elab}, the probe's 2 "
+              f"among them), each outside the probe's end boxes",
+              len(labels) == n_elab >= 2 and all(out_), f"labels={len(labels)} at=({lx}, {ly}) outside={out_}")
+        check_line_labels("viewpoint", root, items, n_elab)
         legend = [t.text for t in root.iter(SVG + "text") if t.get("class") == "lg-t"]
         claim("viewpoint: legend has «规格», «验收标准», «具体化» besides 需求 and 聚合",
               {"«规格»", "«验收标准»", "«具体化»", "需求", "聚合"} <= set(legend), legend)
@@ -570,6 +642,16 @@ def main():
               lg is not None and lg.get("data-specialization") == LONGSPEC_CLASS
               and lt == ["«超长特化名称的探针", "服务器类»", "出图探针长类名机"] and box(lg)[3] == 70,
               None if lg is None else (lt, box(lg)))
+        bl = items.get(BILING)
+        claim(f"model specialization: a class with a Chinese prefLabel in both zh and zh-Hans shows the smaller "
+              f"string «{BILING_LABEL}» (the zh-Hans one here)",
+              bl is not None and texts(bl)[0] == f"«{BILING_LABEL}»", None if bl is None else texts(bl))
+        legend = [t.text for t in root.iter(SVG + "text") if t.get("class") == "lg-t"]
+        n_leg, bad = legend_problems(root)
+        claim("legend: a long «超长特化名称的探针服务器类» wraps to 2 lines in its column, the canvas grows to hold "
+              "them; no legend text leaves the SVG, reaches the next item of its row or overlaps another item's text",
+              any(legend[i:i + 2] == ["«超长特化名称的探针", "服务器类»"] for i in range(len(legend)))
+              and n_leg > 1 and not bad, f"items={n_leg} problems={bad[:3]}")
 
         # ---- the unmodified models in every am4 viewpoint: only specializations are added
         for slug in ("procurement", "workbench"):
@@ -595,11 +677,17 @@ def main():
         plain = {prefixed(PROC, i) for i, e in els.items() if not e.get("data-specialization")}
         spec = {i: (e.get("data-type"), e.get("data-specialization"), texts(e)[0]) for i, e in els.items()
                 if e.get("data-specialization")}
-        claim("existing model: procurement TechnologyViewpoint draws what it drew before, unspecialized, plus only "
-              "quotationPackage as am4:Artifact «可部署包» (aisep:Deployable)",
-              plain == direct(PROC, vp, pfs) and spec == {PROC + "quotationPackage": (
-                  "am4:Artifact", AISEP_NS + "Deployable", "«可部署包»")},
-              f"plain={sorted(plain)} before={sorted(direct(PROC, vp, pfs))} spec={spec}")
+        pflt = " && ".join(f'!STRSTARTS(STR(?t0), "{ns}")' for ns in OTHER)
+        pwant = {x for (x,) in rows(f"""SELECT DISTINCT ?x WHERE {{ ?x arch:inModel <{PROC}> ; a ?t0 .
+                    ?t0 rdfs:subClassOf* ?t . <{vp}> arch:includesConcept ?t FILTER({pflt})
+                    FILTER NOT EXISTS {{ ?x arch:source ?s0 }} }}""", pfs)}
+        before = direct(PROC, vp, pfs)
+        claim("existing model: procurement TechnologyViewpoint draws what it drew before, unspecialized, plus exactly "
+              "the specializations SPARQL finds (a superclass of an asserted type in the viewpoint), quotationPackage "
+              "among them as am4:Artifact «可部署包» (aisep:Deployable)",
+              plain == before and {prefixed(PROC, i) for i in spec} == pwant - before
+              and spec.get(PROC + "quotationPackage") == ("am4:Artifact", AISEP_NS + "Deployable", "«可部署包»"),
+              f"plain={sorted(plain)} before={sorted(before)} spec={spec} want_spec={sorted(pwant - before)}")
 
         # ---- declared view (MotivationViewpoint): no false "type not in viewpoint" warning
         out = os.path.join(tmp, "view.svg")
@@ -696,6 +784,19 @@ def main():
               "(the nearest free place along the line), overlapping no element box",
               ok_route and got == want and len(ls) == 1 and not ls[0][4] and ls[0][5],
               f"route={pts} label={got} want={want} hits={ls[0][4] if ls else None}")
+        # one horizontal stretch with its middle clear: the label is above the middle (a horizontal stretch's first
+        # candidate is above, then below), centred on it, baseline 5px above the line
+        a = dg.render(title, sub, elements, rels_, HORIZ, {})
+        root = ElementTree.fromstring(a)
+        items = {e.get("data-iri"): e for e in root.iter() if e.get("data-kind")}
+        pts = path_pts(items[ELAB])
+        kids = list(root)
+        t = kids[kids.index(items[ELAB]) + 1]
+        got = (float(t.get("x")), float(t.get("y")), t.get("text-anchor"))
+        horiz = len(pts) == 2 and pts[0][1] == pts[1][1]
+        want = ((pts[0][0] + pts[1][0]) / 2, pts[0][1] - 5, "middle") if horiz else None
+        claim("layout, one horizontal stretch: the «具体化» label is above its middle (above before below), centred",
+              horiz and got == want, f"route={pts} label={got} want={want}")
         # a long label beside a vertical stretch at the canvas's right: the pair stacked at the right of the drawing,
         # the line down their middle 84px from their right side, 38px more to the SVG's edge; right of the line the
         # label (12 characters, over 130px) would leave the canvas, so it goes left of the line
@@ -710,13 +811,25 @@ def main():
               and not ls[0][4] and OFF < ls[0][3] <= 5,
               f"route={pts} right_of_line_ends={round(right, 1)} canvas={cv} "
               f"label={[(tuple(round(v) for v in bb), round(d, 1), hits, ins) for _, _, bb, d, hits, ins in ls]}")
+        # long specializations in a narrow legend (ELK layout): each wraps in its column, the canvas grows to hold it
+        els_ = [dict(e, specLabel=LEGEND_LONG[e["iri"]]) if e["iri"] in LEGEND_LONG else e for e in elements]
+        root = ElementTree.fromstring(dg.render(title, sub, els_, long_rels(rels_)))
+        legend = [t.text for t in root.iter(SVG + "text") if t.get("class") == "lg-t"]
+        n_leg, bad = legend_problems(root)
+        claim("legend, long specializations in the middle and last columns of a narrow drawing: wrapped (each a 2-line "
+              "item); no legend text leaves the SVG, reaches the next item of its row or overlaps another item's text",
+              n_leg == 5 and len(legend) == 8 and not bad,
+              f"width={root.get('viewBox').split()[2]} items={n_leg} lines={legend} problems={bad[:3]}")
         # same bytes across processes: "same bytes twice" above stays in this process, where str hashing (so the
         # iteration order of any set of positions) is fixed; separate processes with different PYTHONHASHSEED are not
         # (they run side by side, so the first seed's drawings are the reference rather than a drawing in this process)
         there = across_processes(procs)
-        ref = there[SEEDS[0]]
-        diff = {s: [i for i, (x, y) in enumerate(zip(ref, svgs)) if x != y] or len(svgs) != len(ref)
-                for s, svgs in there.items()}
+        ref = there[SEEDS[0]]["svgs"]
+        diff = {s: [i for i, (x, y) in enumerate(zip(ref, r["svgs"])) if x != y] or len(r["svgs"]) != len(ref)
+                for s, r in there.items()}
+        bil = {s: r["bilingual"] for s, r in there.items()}
+        claim(f"bilingual specialization label: python processes with PYTHONHASHSEED {', '.join(SEEDS)} all give "
+              f"{BILING_LABEL}", set(bil.values()) == {BILING_LABEL}, bil)
         claim(f"layout: every stored-layout drawing ({len(ref)}: grow, {', '.join(n for n, _, _ in PAIRS)}, middle "
               f"blocked, long label, {len(GRID)} stacked pairs) has the same SVG bytes in python processes with "
               f"PYTHONHASHSEED {', '.join(SEEDS)}",

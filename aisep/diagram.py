@@ -282,6 +282,18 @@ def label_lines(e):
     return head + wrap(e["label"], NODE_W - 48, 12)
 
 
+def legend_lines(s, max_w):
+    """The text lines of a legend item (.lg-t, 11px): s itself when it fits in max_w px, else wrapped like a box's
+    label (wrap), so a long «specialization» stays in its legend column."""
+    return [s] if tw(s, 11) <= max_w else wrap(s, max_w, 11)
+
+
+def _legend_rows(texts, per_row):
+    """Height of each legend row of items with text lines texts: 26, plus 14 for each line beyond the first of the
+    row's longest text."""
+    return [26 + 14 * (max(len(t) for t in texts[i:i + per_row]) - 1) for i in range(0, len(texts), per_row)]
+
+
 def label_box(x, y, anchor, w):
     """(x0, y0, x1, y1) of a line label's text estimated as drawn (.sub, 11px): width w (tw), ascent 11, descent 3
     around baseline y, placed on x by its text-anchor."""
@@ -520,8 +532,10 @@ def render(title, sub, elements, rels, stored=None, meta=None):
                     key=lambda t: ([b[0] for b in BANDS].index(t[0]), t[1], t[2]))
     rtypes = sorted({(r["type"], r.get("specLabel", "")) for r in rels})
     per_row = max(1, int((width - 2 * MARGIN - 60) // 150))
-    leg_rows = -(-len(etypes) // per_row) + -(-len(rtypes) // per_row)
-    height = y + 22 + leg_rows * 26 + MARGIN
+    etexts = [legend_lines(f"«{spec}»" if spec else ZH.get(t, t), 150 - 36) for _, t, spec in etypes]
+    rtexts = [legend_lines(f"«{spec}»" if spec else ZH.get(t, t), 150 - 40) for t, spec in rtypes]
+    erows, rrows = _legend_rows(etexts, per_row), _legend_rows(rtexts, per_row)
+    height = y + 22 + sum(erows) + sum(rrows) + MARGIN
 
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {f(width)} {f(height)}" width="{f(width)}" '
            f'height="{f(height)}" role="img" aria-label="{escape(title)}">',
@@ -566,17 +580,19 @@ def render(title, sub, elements, rels, stored=None, meta=None):
     out.append(f'<text class="lg-h" x="{MARGIN}" y="{f(y + 12)}">图例</text>')
     ly = y + 22
     for i, (band, t, spec) in enumerate(etypes):
-        lx, yy = MARGIN + 60 + (i % per_row) * 150, ly + (i // per_row) * 26
+        lx, yy = MARGIN + 60 + (i % per_row) * 150, ly + sum(erows[:i // per_row])
         out += _shape({"type": t, "band": band}, lx, yy, 30, 18)
         out += _icon(SHAPES.get(t, ("rect", None))[1], lx + 7, yy + 3)
-        out.append(f'<text class="lg-t" x="{f(lx + 36)}" y="{f(yy + 13)}">{escape(f"«{spec}»" if spec else ZH.get(t, t))}</text>')
-    ly += -(-len(etypes) // per_row) * 26
+        for k, s in enumerate(etexts[i]):
+            out.append(f'<text class="lg-t" x="{f(lx + 36)}" y="{f(yy + 13 + 14 * k)}">{escape(s)}</text>')
+    ly += sum(erows)
     for i, (t, spec) in enumerate(rtypes):
-        lx, yy = MARGIN + 60 + (i % per_row) * 150, ly + (i // per_row) * 26 + 9
+        lx, yy = MARGIN + 60 + (i % per_row) * 150, ly + sum(rrows[:i // per_row]) + 9
         cls, ms, me = EDGES.get(t, ("e", None, None))
         mk = (f' marker-start="url(#{ms})"' if ms else "") + (f' marker-end="url(#{me})"' if me else "")
         out.append(f'<path d="M{f(lx + 2)},{f(yy)} L{f(lx + 32)},{f(yy)}" class="{cls}"{mk}/>')
-        out.append(f'<text class="lg-t" x="{f(lx + 40)}" y="{f(yy + 4)}">{escape(f"«{spec}»" if spec else ZH.get(t, t))}</text>')
+        for k, s in enumerate(rtexts[i]):
+            out.append(f'<text class="lg-t" x="{f(lx + 40)}" y="{f(yy + 4 + 14 * k)}">{escape(s)}</text>')
     out.append("</svg>")
     if meta is not None:
         meta.update(origin=origin, warnings=notes)
