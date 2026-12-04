@@ -154,6 +154,48 @@ def inside(x, y, b):
     return b[0] <= x <= b[0] + b[2] and b[1] <= y <= b[1] + b[3]
 
 
+def line_labels(root, items):
+    """For each specialized relationship path, the «label» text right after it: (iri, text bbox, anchor, polyline
+    midpoint, overlaps with its end boxes). The bbox is estimated from the label's text width (aisep.diagram.tw) at
+    the .sub font size (11px): baseline y, ascent 11, descent 3; text-anchor middle / start positions it on x."""
+    sys.path.insert(0, ROOT)
+    from aisep.diagram import tw
+    kids, out = list(root), []
+    for i, p in enumerate(kids):
+        if p.get("data-kind") != "relationship" or not p.get("data-specialization"):
+            continue
+        t = kids[i + 1]
+        pts = [tuple(float(v) for v in xy.split(",")) for xy in p.get("d").lstrip("M").split(" L")]
+        segs = [(a, b, ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5) for a, b in zip(pts, pts[1:])]
+        rest = sum(n for _, _, n in segs) / 2
+        for a, b, n in segs:
+            if rest <= n:
+                k = rest / n if n else 0
+                mid = (a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k)
+                break
+            rest -= n
+        x, y, w = float(t.get("x")), float(t.get("y")), tw(t.text, 11)
+        x0 = x - w / 2 if t.get("text-anchor") == "middle" else x
+        bb = (x0, y - 11, x0 + w, y + 3)
+        hits = [e for e in (p.get("data-source"), p.get("data-target"))
+                if bb[0] < box(items[e])[0] + box(items[e])[2] and box(items[e])[0] < bb[2]
+                and bb[1] < box(items[e])[1] + box(items[e])[3] and box(items[e])[1] < bb[3]]
+        out.append((p.get("data-iri"), t.text, bb, (x, y), mid, hits))
+    return out
+
+
+def check_line_labels(what, root, items, n):
+    """The «label» of each specialized relationship: its estimated text box overlaps neither end box, and its anchor
+    is within 10px of the polyline's midpoint (the label sits 5px above / right of the line, at most ~6.4px off)."""
+    ls = line_labels(root, items)
+    claim(f"{what}: each «具体化» label's text box ({n}) overlaps neither end box of its relationship",
+          len(ls) == n and all(t == "«具体化»" and not hits for _, t, _, _, _, hits in ls),
+          [(t, tuple(round(v) for v in bb), hits) for _, t, bb, _, _, hits in ls])
+    claim(f"{what}: each «具体化» label is anchored within 10px of its polyline's midpoint",
+          len(ls) == n and all(((at[0] - m[0]) ** 2 + (at[1] - m[1]) ** 2) ** 0.5 <= 10 for _, _, _, at, m, _ in ls),
+          [(tuple(round(v) for v in at), tuple(round(v) for v in m)) for _, _, _, at, m, _ in ls])
+
+
 def direct(model, vp, fs):
     """Members of model whose asserted type itself is in the viewpoint's arch:includesConcept (the rule before
     specializations were drawn): the elements a viewpoint drew before, which must stay and stay unspecialized."""
@@ -292,6 +334,7 @@ def main():
                 for t in labels]
         claim("viewpoint: one «具体化» label per elaboration (2), each outside the end boxes",
               len(labels) == 2 and all(out_), f"labels={len(labels)} at=({lx}, {ly}) outside={out_}")
+        check_line_labels("viewpoint", root, items, 2)
         legend = [t.text for t in root.iter(SVG + "text") if t.get("class") == "lg-t"]
         claim("viewpoint: legend has «规格», «验收标准», «具体化» besides 需求 and 聚合",
               {"«规格»", "«验收标准»", "«具体化»", "需求", "聚合"} <= set(legend), legend)
@@ -351,6 +394,7 @@ def main():
         claim("declared view: «规格», «验收标准», «具体化» drawn, elaboration with the hollow diamond",
               all(t in svg for t in (">«规格»<", ">«验收标准»<", ">«具体化»<"))
               and items[ELAB].get("marker-start") == "url(#m-dia-h)", "texts and marker checked")
+        check_line_labels("declared view", root, items, 1)
         svg2, _, _, _ = diagram(out + ".2.svg", "--view", VIEW, *fs)
         claim("declared view: generating twice gives identical bytes", svg == svg2, f"len={len(svg)}")
         # mutation control: a member outside the viewpoint (the device) is still reported
@@ -366,6 +410,8 @@ def main():
         # ---- the layout-file path (aisep/layout.py compose): natural sizes include the «规格» line
         sys.path.insert(0, ROOT)
         from aisep import diagram as dg, layout
+        claim("layout: a route collapsed to one point (touching boxes) still places its «label» above that point",
+              dg._line_label([(10.0, 20.0)]) == (10.0, 15.0, "middle"), dg._line_label([(10.0, 20.0)]))
         from aisep.core import Ctx, discover
         ctx = Ctx(discover(), fs)
         nat = layout.scene(ctx, VIEW)["natural"]

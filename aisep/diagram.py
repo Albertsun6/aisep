@@ -285,6 +285,8 @@ def label_lines(e):
 def _line_label(pts):
     """(x, y, text-anchor) of a relationship's «specialization» label: beside the middle of its polyline (half its
     length), above a horizontal stretch, right of a vertical one."""
+    if len(pts) < 2:  # a layout route between touching boxes collapses to one point (aisep/layout.py route)
+        return pts[0][0], pts[0][1] - 5, "middle"
     segs = [(a, b, abs(b[0] - a[0]) + abs(b[1] - a[1])) for a, b in zip(pts, pts[1:])]
     rest = sum(n for _, _, n in segs) / 2
     for a, b, n in segs:
