@@ -3,7 +3,11 @@ specializes an am4 class is drawn with that class's notation and «its Chinese l
 
 Fixture: a copy of models/workbench plus one file with an organizational requirement elaborated by an
 aisep:Specification (aisep:Elaboration ⊑ am4:Aggregation), aggregating an aisep:AcceptanceCriterion, a model's own
-subclass of am4:Device and a subclass of that (one member asserted both, the parent IRI sorting first), and a declared view (MotivationViewpoint) of the first three. Expected element sets come from
+subclass of am4:Device and a subclass of that (one member asserted both, the parent IRI sorting first), a member
+asserted both aisep:Specification and am4:Requirement, a model class with no Chinese label, and a declared view
+(MotivationViewpoint) of the first three. The unmodified procurement and workbench models are drawn in every am4
+viewpoint: elements drawn before (asserted type in the viewpoint) and the relationships among them stay, unspecialized;
+the only additions are specializations. Expected element sets come from
 SPARQL run through `aisep.py query`, never from aisep/diagram.py. Each claim prints CONFIRMED / REFUTED with evidence;
 exit 0 only if every claim is CONFIRMED.
 
@@ -23,6 +27,7 @@ REQ, SPEC, AC, SRV = M + "reqSpecProbe", M + "specSpecProbe", M + "acSpecProbe",
 ELAB, AGG = M + "rel-reqSpecProbe-elaboratedBy-specSpecProbe", M + "rel-reqSpecProbe-aggregates-acSpecProbe"
 SRV_CLASS = M + "SpecProbeServer"
 GPU, GPU_CLASS = M + "specProbeGpuServer", M + "SpecProbeServerGpu"
+DUAL, NOZH, NOZH_CLASS = M + "specSpecProbeDual", M + "specProbeHost", M + "SpecProbeHost"
 PROC = "https://aisep.example/model/procurement/"
 # other notations' namespaces: their classes are aligned to am4 (bpmn:Process ⊑ am4:Process) but are not ArchiMate
 OTHER = ("https://meta.linked.archi/bpmn/onto#", "https://aisep.example/ont/ddd#", "https://meta.linked.archi/uml/onto#",
@@ -53,6 +58,15 @@ FIXTURE = f"""@prefix :      <{M}> .
     arch:target :specSpecProbe ;
     arch:inView <{VIEW}> .
 
+:specSpecProbeDual a aisep:Specification, am4:Requirement ;
+    arch:inModel <{M}> ;
+    skos:prefLabel "出图探针双断言规格"@zh .
+
+:rel-reqSpecProbe-elaboratedBy-specSpecProbeDual a aisep:Elaboration ;
+    arch:inModel <{M}> ;
+    arch:source :reqSpecProbe ;
+    arch:target :specSpecProbeDual .
+
 :acSpecProbe a aisep:AcceptanceCriterion ;
     arch:inModel <{M}> ;
     skos:prefLabel "出图探针十万元一级"@zh ;
@@ -79,6 +93,14 @@ FIXTURE = f"""@prefix :      <{M}> .
 :specProbeGpuServer a :SpecProbeServer, :SpecProbeServerGpu ;
     arch:inModel <{M}> ;
     skos:prefLabel "出图探针训练机"@zh .
+
+:SpecProbeHost a owl:Class ;
+    rdfs:subClassOf am4:Device ;
+    rdfs:label "Probe server without a Chinese label"@en .
+
+:specProbeHost a :SpecProbeHost ;
+    arch:inModel <{M}> ;
+    skos:prefLabel "出图探针无中文类名机"@zh .
 
 <{VIEW}> a arch:Diagram ;
     arch:inModel <{M}> ;
@@ -143,6 +165,55 @@ def prefixed(model, iri):
     return f"{model.rstrip('/').rsplit('/', 1)[1]}:{iri[len(model):]}"
 
 
+def existing_case(slug, tmp):
+    """Every am4 viewpoint of an unmodified model: the elements whose asserted type is in the viewpoint and the
+    relationships among them are drawn as before, without data-specialization or a «» line; every other drawn element
+    is a specialization (a superclass of an asserted type is in the viewpoint) and every other drawn relationship has an
+    end among those."""
+    model = f"https://aisep.example/model/{slug}/"
+    fs = sorted(glob.glob(os.path.join(ROOT, "models", slug, "**", "*.ttl"), recursive=True))
+    flt = " && ".join(f'!STRSTARTS(STR(?u), "{ns}")' for ns in OTHER)
+    direct_, every = {}, {}
+    for vp, x in rows(f"""SELECT DISTINCT ?vp ?x WHERE {{ ?x arch:inModel <{model}> ; a ?t . ?vp arch:includesConcept ?t
+                          FILTER NOT EXISTS {{ ?x arch:source ?s0 }} }}""", fs):
+        direct_.setdefault(vp, set()).add(x)
+    for vp, x in rows(f"""SELECT DISTINCT ?vp ?x WHERE {{ ?x arch:inModel <{model}> ; a ?u . ?u rdfs:subClassOf* ?t .
+                          ?vp arch:includesConcept ?t FILTER({flt})
+                          FILTER NOT EXISTS {{ ?x arch:source ?s0 }} }}""", fs):
+        every.setdefault(vp, set()).add(x)
+    ends = rows(f"""SELECT DISTINCT ?r ?s ?o WHERE {{ ?r arch:inModel <{model}> ; arch:source ?s ; arch:target ?o
+                    FILTER(?s != ?o) }}""", fs)
+    full = lambda i: model + i.split(":", 1)[1]
+    bad, changed, vps = [], [], sorted(v for v in every if v.startswith("am4vp:"))
+    n = len(vps)
+    for vp in vps:
+        name = vp.split(":", 1)[1]
+        old = {full(x) for x in direct_.get(vp, set())}
+        want = {full(x) for x in every[vp]}
+        old_r = {full(r) for r, a, b in ends if full(a) in old and full(b) in old}
+        _, _, items, _ = diagram(os.path.join(tmp, f"{slug}-{name}.svg"), "--viewpoint", name, "--model", slug, *fs)
+        els = {i: e for i, e in items.items() if e.get("data-kind") == "element"}
+        rels = {i: e for i, e in items.items() if e.get("data-kind") == "relationship"}
+        plain = {i for i, e in els.items() if not e.get("data-specialization") and not texts(e)[0].startswith("«")}
+        spec = {i for i, e in els.items() if e.get("data-specialization")}
+        plain_r = {i for i in rels if rels[i].get("data-source") in old and rels[i].get("data-target") in old}
+        ok = (plain == old and spec == want - old and set(els) == want and plain_r == old_r
+              and not any(rels[i].get("data-specialization") for i in plain_r))
+        if not ok:
+            bad.append(f"{name}: plain={len(plain)} old={len(old)} spec={len(spec)} want={len(want)} "
+                       f"rels_old={len(plain_r)}/{len(old_r)}")
+        if want != old:
+            classes = sorted({local_name(els[i].get("data-specialization")) for i in spec})
+            changed.append(f"{name} {len(old)}->{len(want)} (+{','.join(classes)})")
+    claim(f"existing model {slug}: in every am4 viewpoint the elements drawn before and the relationships among them "
+          f"stay, unspecialized; the only additions are specializations",
+          not bad and n > 0, f"viewpoints={n} changed={changed} bad={bad[:3]}")
+
+
+def local_name(iri):
+    return iri.rsplit("#", 1)[-1].rsplit("/", 1)[-1]
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="aisep-diagram-spec-")
     try:
@@ -179,7 +250,7 @@ def main():
         claim("viewpoint: the elements without data-specialization are exactly those whose asserted type is in the "
               "viewpoint (what was drawn before specializations); the others are exactly the specifications and "
               "acceptance criteria (workbench's 34 existing criteria included)",
-              plain == old and short - plain == added and len(added) == 36,
+              plain == old - {"workbench:specSpecProbeDual"} and short - plain == added and len(added) == 37,
               f"plain={len(plain)} old={len(old)} added={len(short - plain)} want_added={len(added)}")
         claim("viewpoint: specialization and criterion have the requirement's data-type, plain requirement none",
               [items[x].get("data-type") for x in (REQ, SPEC, AC)] == ["am4:Requirement"] * 3,
@@ -199,6 +270,10 @@ def main():
         claim("viewpoint: the «规格» line is above the name lines", ys == sorted(ys) and len(ys) == 3, ys)
         claim("viewpoint: the «规格» line counts in the box height (3 lines: 22 + 16 * 3 = 70; a 1-line box is 54)",
               box(items[SPEC])[3] == 70 and box(items[REQ])[3] == 54, f"spec={box(items[SPEC])} req={box(items[REQ])}")
+        claim("viewpoint: a member asserted aisep:Specification and am4:Requirement is a specialization «规格»",
+              items[DUAL].get("data-type") == "am4:Requirement"
+              and items[DUAL].get("data-specialization") == AISEP_NS + "Specification" and texts(items[DUAL])[0] == "«规格»",
+              (items[DUAL].get("data-type"), items[DUAL].get("data-specialization"), texts(items[DUAL])))
         tip = items[SPEC].find(SVG + "title").text
         claim("viewpoint: element tooltip reads 「规格：名字」", tip.startswith("规格：出图探针分级规则"), tip[:30])
         el, ag = items[ELAB], items[AGG]
@@ -213,9 +288,10 @@ def main():
               el.find(SVG + "title").text.startswith("具体化：出图探针组织需求 → "), el.find(SVG + "title").text[:20])
         labels = [t for t in root.iter(SVG + "text") if t.text == "«具体化»" and t.get("class") != "lg-t"]
         lx, ly = (float(labels[0].get("x")), float(labels[0].get("y"))) if labels else (None, None)
-        claim("viewpoint: exactly one «具体化» label on the line, outside both end boxes",
-              len(labels) == 1 and not inside(lx, ly, box(items[REQ])) and not inside(lx, ly, box(items[SPEC])),
-              f"labels={len(labels)} at=({lx}, {ly})")
+        out_ = [not any(inside(float(t.get("x")), float(t.get("y")), box(items[e])) for e in (REQ, SPEC, DUAL))
+                for t in labels]
+        claim("viewpoint: one «具体化» label per elaboration (2), each outside the end boxes",
+              len(labels) == 2 and all(out_), f"labels={len(labels)} at=({lx}, {ly}) outside={out_}")
         legend = [t.text for t in root.iter(SVG + "text") if t.get("class") == "lg-t"]
         claim("viewpoint: legend has «规格», «验收标准», «具体化» besides 需求 and 聚合",
               {"«规格»", "«验收标准»", "«具体化»", "需求", "聚合"} <= set(legend), legend)
@@ -236,6 +312,16 @@ def main():
               g is not None and g.get("data-type") == "am4:Device" and g.get("data-specialization") == GPU_CLASS
               and texts(g)[0] == "«探针GPU服务器»" and g.find(SVG + "title").text.startswith("探针GPU服务器："),
               None if g is None else (g.get("data-specialization"), texts(g)))
+
+        z = items.get(NOZH)
+        claim("model specialization: a class without a Chinese skos:prefLabel shows its local name «SpecProbeHost»",
+              z is not None and z.get("data-type") == "am4:Device" and z.get("data-specialization") == NOZH_CLASS
+              and texts(z)[0] == "«SpecProbeHost»",
+              None if z is None else (z.get("data-specialization"), texts(z)))
+
+        # ---- the unmodified models in every am4 viewpoint: only specializations are added
+        for slug in ("procurement", "workbench"):
+            existing_case(slug, tmp)
 
         # ---- the unmodified procurement model: its aisep:Deployable (ext-code, ⊑ am4:Artifact) is now drawn, as an
         #      artifact «可部署包»; every element drawn before is still drawn, unspecialized
