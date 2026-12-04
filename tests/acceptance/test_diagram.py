@@ -5,7 +5,7 @@ Each claim prints CONFIRMED / REFUTED with evidence; exit 0 only if every claim 
 
 Run:  <venv python> tests/acceptance/test_diagram.py      (also run by `aisep.py test`)
 """
-import glob, json, os, re, shutil, subprocess, sys, tempfile
+import functools, glob, json, os, re, shutil, subprocess, sys, tempfile
 from xml.etree import ElementTree
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -110,17 +110,34 @@ def parse(svg):
     return svg, kinds.get("element", []), kinds.get("relationship", [])
 
 
-# other notations' namespaces: their classes are aligned to am4 (bpmn:Process ⊑ am4:Process) but are not ArchiMate
-OTHER = ("https://meta.linked.archi/bpmn/onto#", "https://aisep.example/ont/ddd#", "https://meta.linked.archi/uml/onto#",
-         "https://meta.linked.archi/c4/")
+@functools.cache
+def language_namespaces():
+    """The namespaces of the language modules (aisep:moduleKind aisep:Language in their manifests, read by
+    aisep.core.discover, not by aisep/diagram.py): am4 and the other notations, whose classes are aligned to am4
+    (bpmn:Process ⊑ am4:Process) but are not ArchiMate."""
+    sys.path.insert(0, ROOT)
+    from aisep.core import discover
+    return sorted(ns for m in discover() if m.kind == "Language" for ns in m.owns)
+
+
+def archimate(v):
+    """SPARQL condition: the class ?v is drawn with ArchiMate notation: an am4 class, or a specialization (outside
+    every language module's namespace, with an am4 superclass and no superclass of another language module: a model's
+    subclass of bpmn:DataObject or ddd:Entity is that notation's, not ArchiMate)."""
+    langs, n = language_namespaces(), v.lstrip("?")
+    return (f'(STRSTARTS(STR({v}), "{AM4}") || ('
+            + " && ".join(f'!STRSTARTS(STR({v}), "{ns}")' for ns in langs)
+            + f' && EXISTS {{ {v} rdfs:subClassOf+ ?{n}_am FILTER(STRSTARTS(STR(?{n}_am), "{AM4}")) }}'
+            + f' && NOT EXISTS {{ {v} rdfs:subClassOf+ ?{n}_ot FILTER('
+            + " || ".join(f'STRSTARTS(STR(?{n}_ot), "{ns}")' for ns in langs if ns != AM4) + ") }))")
 
 
 def elem(m, vp, x="?x", t="?t", u="?u", s0="?s0"):
-    """Elements of model m in viewpoint vp: an asserted type (not of another notation), or a superclass of it, is in
-    the viewpoint's arch:includesConcept (an ArchiMate specialization such as aisep:AcceptanceCriterion counts)."""
-    notation = " && ".join(f'!STRSTARTS(STR({u}), "{ns}")' for ns in OTHER)
+    """Elements of model m in viewpoint vp: an asserted type drawn with ArchiMate notation (archimate()), or a
+    superclass of it, is in the viewpoint's arch:includesConcept (an ArchiMate specialization such as
+    aisep:AcceptanceCriterion counts)."""
     return (f"{{ {x} arch:inModel <{m}> . {x} a {u} . {u} rdfs:subClassOf* {t} . <{vp}> arch:includesConcept {t} "
-            f"FILTER({notation}) FILTER NOT EXISTS {{ {x} arch:source {s0} }} }}")
+            f"FILTER({archimate(u)}) FILTER NOT EXISTS {{ {x} arch:source {s0} }} }}")
 
 
 def viewpoint_case(slug, viewpoint, tmp):
@@ -181,12 +198,12 @@ def geometry_claim(name):
 
 def ends_claim(name, model, fs):
     """Every drawn relationship has the model's source, target and type (SPARQL): its data-type is an asserted type or
-    an am4 superclass of one (not of another notation's class), its data-specialization, if any, an asserted type."""
+    an am4 superclass of one drawn with ArchiMate notation (archimate()), its data-specialization, if any, an asserted
+    type."""
     facts = rows(f"""SELECT ?r ?s ?o ?t (CONCAT("<", STR(?t), ">") AS ?f) WHERE {{ ?r arch:inModel <{model}> ;
                      arch:source ?s ; arch:target ?o ; a ?t }}""", fs)
-    notation = " && ".join(f'!STRSTARTS(STR(?t), "{ns}")' for ns in OTHER)
     anc = rows(f"""SELECT DISTINCT ?r ?a WHERE {{ ?r arch:inModel <{model}> ; arch:source ?s ; a ?t .
-                   ?t rdfs:subClassOf+ ?a FILTER(STRSTARTS(STR(?a), "{AM4}") && {notation}) }}""", fs)
+                   ?t rdfs:subClassOf+ ?a FILTER(STRSTARTS(STR(?a), "{AM4}") && {archimate("?t")}) }}""", fs)
     st, types, asserted = {r: (s, o) for r, s, o, _, _ in facts}, {}, {}
     for r, _, _, t, f in facts:
         types.setdefault(r, set()).add(t)

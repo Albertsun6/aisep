@@ -393,6 +393,22 @@ def direct(model, vp, fs):
                                fs)}
 
 
+def notation_of(model, fs):
+    """SPARQL, independent of aisep/diagram.py: {member (prefixed): {("am4:<local name>", specialization class IRI)}}
+    for each asserted specialization class with no other asserted one below it, paired with each of its am4
+    superclasses with no other am4 superclass of it below that one."""
+    got = {}
+    for x, c, a in rows(f"""SELECT DISTINCT ?x (CONCAT("<", STR(?c), ">") AS ?ci) ?a WHERE {{
+                            ?x arch:inModel <{model}> ; a ?c . FILTER({specialization("?c")})
+                            FILTER NOT EXISTS {{ ?x a ?c2 . ?c2 rdfs:subClassOf+ ?c FILTER(?c2 != ?c
+                                                 && {specialization("?c2")}) }}
+                            ?c rdfs:subClassOf+ ?a FILTER(STRSTARTS(STR(?a), "{AM4}"))
+                            FILTER NOT EXISTS {{ ?c rdfs:subClassOf+ ?b . ?b rdfs:subClassOf+ ?a
+                                                 FILTER(?b != ?a && STRSTARTS(STR(?b), "{AM4}")) }} }}""", fs):
+        got.setdefault(x, set()).add((a, c[1:-1]))
+    return got
+
+
 def prefixed(model, iri):
     return f"{model.rstrip('/').rsplit('/', 1)[1]}:{iri[len(model):]}"
 
@@ -669,11 +685,14 @@ def main():
         lx, ly = (float(labels[0].get("x")), float(labels[0].get("y"))) if labels else (None, None)
         out_ = [not any(inside(float(t.get("x")), float(t.get("y")), box(items[e])) for e in (REQ, SPEC, DUAL))
                 for t in labels]
+        # an elaboration also asserted a subclass of aisep:Elaboration is drawn as that one (the most specific)
         n_elab = sum(1 for _, a, b in rows(f"""SELECT DISTINCT ?r ?s ?o WHERE {{ ?r arch:inModel <{M}> ;
-                         a aisep:Elaboration ; arch:source ?s ; arch:target ?o FILTER(?s != ?o) }}""", fs)
+                         a aisep:Elaboration ; arch:source ?s ; arch:target ?o FILTER(?s != ?o)
+                         FILTER NOT EXISTS {{ ?r a ?sub . ?sub rdfs:subClassOf+ aisep:Elaboration
+                                              FILTER(?sub != aisep:Elaboration) }} }}""", fs)
                      if a in want and b in want)
-        claim(f"viewpoint: one «具体化» label per elaboration with both ends drawn (SPARQL: {n_elab}, the probe's 2 "
-              f"among them), each outside the probe's end boxes",
+        claim(f"viewpoint: one «具体化» label per elaboration with both ends drawn and no subclass of aisep:Elaboration "
+              f"asserted (SPARQL: {n_elab}, the probe's 2 among them), each outside the probe's end boxes",
               len(labels) == n_elab >= 2 and all(out_), f"labels={len(labels)} at=({lx}, {ly}) outside={out_}")
         check_line_labels("viewpoint", root, items, spec_rels(M, fs, {M + x.split(":", 1)[1] for x in want}), near=False)
         legend = [t.text for t in root.iter(SVG + "text") if t.get("class") == "lg-t"]
@@ -735,8 +754,8 @@ def main():
                   f"viewpoints={nv} relationships={nr} specialized={ns} labels={nl} overlapping={len(bad)} "
                   f"{bad[:4]} on_line={len(on)} {on[:3]} outside_canvas={len(oob)} {oob[:3]}")
 
-        # ---- the unmodified procurement model: its aisep:Deployable (ext-code, ⊑ am4:Artifact) is now drawn, as an
-        #      artifact «可部署包»; every element drawn before is still drawn, unspecialized
+        # ---- the unmodified procurement model: its specializations (today an aisep:Deployable of ext-code, ⊑
+        #      am4:Artifact) are now drawn in their am4 notation; every element drawn before is still drawn, unspecialized
         pfs = sorted(glob.glob(os.path.join(ROOT, "models", "procurement", "**", "*.ttl"), recursive=True))
         vp = VP + "TechnologyViewpoint"
         _, _, items, _ = diagram(os.path.join(tmp, "proc-tech.svg"), "--viewpoint", "TechnologyViewpoint",
@@ -749,12 +768,16 @@ def main():
                     ?t0 rdfs:subClassOf* ?t . <{vp}> arch:includesConcept ?t FILTER({archimate("?t0")})
                     FILTER NOT EXISTS {{ ?x arch:source ?s0 }} }}""", pfs)}
         before = direct(PROC, vp, pfs)
+        notations = notation_of(PROC, pfs)
+        wrong = {prefixed(PROC, i): v for i, v in spec.items()
+                 if (v[0], v[1]) not in notations.get(prefixed(PROC, i), set()) or not v[2].startswith("«")}
         claim("existing model: procurement TechnologyViewpoint draws what it drew before, unspecialized, plus exactly "
-              "the specializations SPARQL finds (a superclass of an asserted type in the viewpoint), quotationPackage "
-              "among them as am4:Artifact «可部署包» (aisep:Deployable)",
-              plain == before and {prefixed(PROC, i) for i in spec} == pwant - before
-              and spec.get(PROC + "quotationPackage") == ("am4:Artifact", AISEP_NS + "Deployable", "«可部署包»"),
-              f"plain={sorted(plain)} before={sorted(before)} spec={spec} want_spec={sorted(pwant - before)}")
+              "the specializations SPARQL finds (a superclass of an asserted type in the viewpoint), each with the "
+              "most specific asserted specialization class as data-specialization, its most specific am4 superclass "
+              "as data-type and a «» line",
+              plain == before and {prefixed(PROC, i) for i in spec} == pwant - before and not wrong,
+              f"plain={sorted(plain)} before={sorted(before)} spec={spec} want_spec={sorted(pwant - before)} "
+              f"wrong={wrong}")
 
         # ---- declared view (MotivationViewpoint): no false "type not in viewpoint" warning
         out = os.path.join(tmp, "view.svg")
