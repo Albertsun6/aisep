@@ -14,6 +14,8 @@ from aisep.errors import AisepError
 ARCH, AISEP_NS = core.ARCH, core.AISEP
 RDF_TYPE, SUBCLASS = core.A, core.NS["rdfs"] + "subClassOf"
 IN_VIEW, IN_MODEL, SOURCE, TARGET = ARCH + "inView", ARCH + "inModel", ARCH + "source", ARCH + "target"
+ELABORATION = AISEP_NS + "Elaboration"
+FOLDED = {"^" + IN_VIEW: IN_VIEW, "^" + ELABORATION: ELABORATION}  # internal signature marker -> changedPredicates IRI
 PREF_LABEL = core.SKOS + "prefLabel"
 VIEW_TYPES = {ARCH + "Diagram", ARCH + "Catalog", ARCH + "Matrix"}
 GOV_TYPES = {AISEP_NS + "ApprovalRecord", AISEP_NS + "AgentActivity"}
@@ -38,7 +40,7 @@ def _parse(data):
 class Side:
     """One side of the diff: subject IRI -> signature {(p, canonical o)}, plus the files each subject's triples are in."""
 
-    def __init__(self, parsed):
+    def __init__(self, parsed, elaborations=(ELABORATION,)):
         self.sig, self.files, self.triples = {}, {}, {}
         for path, quads in parsed.items():
             canon = _bnode_canon(path, quads)
@@ -58,6 +60,24 @@ class Side:
             for p, o in ts:
                 if p == SUBCLASS and isinstance(o, ox.NamedNode):
                     self.subclass.setdefault(key, o.value)
+        self.elaborates = {}  # elaboration IRI -> the targets its signature item was folded into
+        if elaborations is not None:
+            self.fold(elaborations)
+
+    def fold(self, classes):
+        """The G4-4 exception (Albert 2026-12-05, ADR-016 补记): an aisep:Elaboration is part of what its target
+        specification means, so each one (classes: aisep:Elaboration and its subclasses; the model-file chain is followed
+        here too) adds ("^aisep:Elaboration", "<elaboration> <source>…") to the signature of every arch:target that has
+        triples of its own. Adding, removing or re-sourcing an elaboration, or moving its target away, changes the
+        specification's signature; its labels and other properties do not. Call once per Side."""
+        for rel in sorted(self.sig):
+            if not any(c in classes for t in self.types(rel) for c in self.chain(t)):
+                continue
+            item = " ".join([f"<{rel}>"] + sorted(o for p, o in self.sig[rel] if p == SOURCE))
+            for o in self.values(rel, TARGET):
+                if isinstance(o, ox.NamedNode) and o.value in self.sig and o.value != rel:
+                    self.sig[o.value].add(("^" + ELABORATION, item))
+                    self.elaborates.setdefault(rel, set()).add(o.value)
 
     def values(self, iri, pred):
         return [o for p, o in self.triples.get(iri, ()) if p == pred]
@@ -297,6 +317,11 @@ def model_diff(cfg, head, base=None, mainRef=None, detail="summary", model=None,
             for v, sig in list(B.sig.items()) + list(H.sig.items()):
                 if any(p == "^" + IN_VIEW and o in indeterminate for p, o in sig):
                     indeterminate.add(v)
+            # a specification whose elaboration is undecidable is undecidable too (its signature may lie in that file)
+            for side in (B, HC, H):
+                for rel, targets in side.elaborates.items():
+                    if rel in indeterminate:
+                        indeterminate |= targets
     out.update(incomplete=bool(failed), failedFiles=failed, indeterminate=sorted(indeterminate))
 
     items, moves = [], []
@@ -313,7 +338,7 @@ def model_diff(cfg, head, base=None, mainRef=None, detail="summary", model=None,
         it = {"iri": iri, "kind": side.kind(iri), "change": change, "types": side.types(iri), "label": side.label(iri),
               "files": {"base": sorted(B.files.get(iri, ())), "head": sorted(H.files.get(iri, ()))}}
         if change == "modified":
-            it["changedPredicates"] = sorted({IN_VIEW if p == "^" + IN_VIEW else p for p, _ in b ^ h})
+            it["changedPredicates"] = sorted({FOLDED.get(p, p) for p, _ in b ^ h})
             if B.types(iri) != H.types(iri):
                 it["typeChanged"] = True
         if it["kind"] == "relationship":
