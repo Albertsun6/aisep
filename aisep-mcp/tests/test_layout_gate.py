@@ -327,14 +327,25 @@ def test_mode_000_layout_file_is_a_violation_not_internal(repo, tmp_path):
     assert svg == plain_cli and "9000" not in dout
 
 
+# other broken layout files around CREL in path order (one before it, four after it): skipping the gone file must not
+# drop the files after it from the list
+AROUND = ["models/procurement/views/a-before.layout.json", UREL, "models/procurement/views/r-after.layout.json",
+          "models/procurement/views/s-after.layout.json", "models/procurement/views/t-after.layout.json"]
+
+
 @pytest.mark.parametrize("step", ["lstat", "read"])
 def test_layout_file_gone_before_it_is_read_is_no_file(repo, monkeypatch, step):
     plain = render(repo)
     gone_at(monkeypatch, repo, step)
     put(repo, CREL, b"not json")  # a Violation (layout-json) if it were still read
+    for rel in AROUND:
+        put(repo, rel, b"not json")
     g = T.model_gate(CFG, repo=str(repo))
     assert os.path.basename(CREL) not in os.listdir(os.path.join(repo, os.path.dirname(CREL)))  # it was there
-    assert g["result"] == "PASS" and layout_findings(g) == []
+    assert sorted(AROUND + [CREL]) == [AROUND[0], CREL] + AROUND[1:]  # CREL is the second one in path order
+    assert g["result"] == "FAIL"
+    assert [(f["severity"], f["rule"], f["file"]) for f in layout_findings(g)] == [
+        ("Violation", "layout-json", rel) for rel in AROUND]
     put(repo, CREL, layout_bytes(CONTAINERS, STORED))
     r = render(repo)
     assert r["layout"] == {"path": CREL, "etag": "absent", "source": "auto"} and r["svg"] == plain["svg"]
