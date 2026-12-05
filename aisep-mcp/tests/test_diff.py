@@ -447,8 +447,9 @@ def test_T35_status_does_not_rewrite_index(repo, wt):
 # ---------------------------------------------------------------- T35: a view whose membership may be in a failed file
 # §5.8 step 4, by file (Albert 2026-12-05, replacing the by-member rule of #261): a view is undecidable when it already
 # is (a failed file's committed subject, or the R2-14 fallback), when a failed file's base or headCommit version has a
-# membership triple pointing to it, or when a membership headCommit has is in no parsed worktree file (it may have been
-# moved into the failed file). A member's other triples may be in another file than its membership triple.
+# membership triple pointing to it, or when a membership the base or headCommit has is in no parsed worktree file and a
+# failed file's worktree text names the view (it may have been moved there; LEX-A, see the section after these).
+# A member's other triples may be in another file than its membership triple.
 IN_VIEW = "https://meta.linked.archi/core#inView"
 VT = M + "vt"
 VIEW_BASE = {
@@ -640,7 +641,7 @@ def test_T35_one_membership_moved_into_a_failed_file_while_another_member_stays(
 
 def test_T35_membership_removed_by_a_commit_beside_a_broken_file_is_reported(repo, vwt):
     """(c), the other side of the supplementary rule: a membership only the base has was removed by a commit; with an
-    unrelated broken file the view is still reported modified (the rule looks at headCommit, not at the base)."""
+    unrelated broken file that does not name :vt, the view is still reported modified."""
     edit(vwt, "vm.ttl", "\n:vmA arch:inView :vt .\n", "\n")
     commit_all(vwt, "vmA leaves vt")
     _break(vwt, "other.ttl")
@@ -683,3 +684,205 @@ def test_T35_views_do_not_cascade(repo, vwt):
     assert r["indeterminate"] == [VT]
     v2 = _view(r, M + "vt2")
     assert (v2["change"], v2["changedPredicates"]) == ("modified", [SKOS_PREF])
+
+
+# ---------------------------------------------------------------- T35: (iii) LEX-A, a failed file that names the view
+# Albert 2026-12-05: a membership the base or headCommit has and no parsed worktree file has makes :vt undecidable only
+# when a failed file's worktree text names :vt as a whole word (`<…vt>`, or `:vt` / `p:vt` not followed by a character
+# that continues a Turtle local name); otherwise the view is reported (member removed), as before.
+A_VT = "\n:vmA arch:inView :vt .\n"
+
+
+def test_T35_lex_committed_removal_written_back_into_a_broken_file(repo, vwt):
+    """P1: a commit removed `:vmA arch:inView :vt`; the worktree writes it back into other.ttl, which is then broken.
+    Relative to the base nothing was removed, so :vt is undecidable, not "member removed"."""
+    edit(vwt, "vm.ttl", A_VT, "\n")
+    commit_all(vwt, "vmA leaves vt")
+    add(vwt, A_VT, "other.ttl")
+    _break(vwt, "other.ttl")
+    r = VW(repo)
+    assert r["indeterminate"] == [M + "vmOther", VT]                 # vmA's file parses: only (iii) can put :vt here
+
+
+def test_T35_lex_committed_removal_written_back_into_a_new_broken_file(repo, vwt):
+    """P1b: as above, written back into a new file (no committed version, so (ii) cannot see it)."""
+    edit(vwt, "vm.ttl", A_VT, "\n")
+    commit_all(vwt, "vmA leaves vt")
+    _put(vwt, "newf.ttl", A_VT)
+    _break(vwt, "newf.ttl")
+    r = VW(repo)
+    assert r["indeterminate"] == [VT]
+
+
+def test_T35_lex_full_iri_names_the_view(repo, vwt):
+    """P1b with the membership written back with full IRIs only (`<…vmA> <…inView> <…vt>`): the angle-bracket form
+    counts too."""
+    edit(vwt, "vm.ttl", A_VT, "\n")
+    commit_all(vwt, "vmA leaves vt")
+    _put(vwt, "newf.ttl", f"\n<{M}vmA> <{IN_VIEW}> <{VT}> .\n")
+    _break(vwt, "newf.ttl")
+    assert ":vt" not in open(vwt / "models/procurement/newf.ttl").read()
+    r = VW(repo)
+    assert r["indeterminate"] == [VT]
+
+
+def test_T35_lex_uncommitted_removal_beside_an_unrelated_broken_file_is_reported(repo, vwt):
+    """V4: `:vmA arch:inView :vt` removed, not committed; the broken other.ttl does not name :vt -> the real removal is
+    reported (only looking at headCommit hid it)."""
+    edit(vwt, "vm.ttl", A_VT, "\n")
+    _break(vwt, "other.ttl")
+    r = VW(repo)
+    assert r["indeterminate"] == [M + "vmOther"]                    # the failure path ran
+    assert (_view(r)["change"], _view(r)["changedPredicates"]) == ("modified", [IN_VIEW])
+
+
+def test_T35_lex_a_mention_in_a_comment_counts(repo, vwt):
+    """The text match does not parse: :vt named only in a comment of the broken file still makes :vt undecidable (the
+    safe direction); the same removal without the comment is reported (previous test)."""
+    edit(vwt, "vm.ttl", A_VT, "\n")
+    add(vwt, "\n# 视图 :vt 的成员待补\n", "other.ttl")
+    _break(vwt, "other.ttl")
+    r = VW(repo)
+    assert r["indeterminate"] == [M + "vmOther", VT]
+
+
+def test_T35_lex_an_unreadable_failed_file_names_every_view(repo, vwt):
+    """A failed file that cannot be read (a symlink) is taken to name every view: the uncommitted removal beside it is
+    undecidable, not reported (its content is unknown)."""
+    edit(vwt, "vm.ttl", A_VT, "\n")
+    os.symlink("other.ttl", vwt / "models/procurement/link.ttl")
+    r = VW(repo)
+    assert {f["file"]: f["error"] for f in r["failedFiles"]} == {"models/procurement/link.ttl": "symlink"}
+    assert r["indeterminate"] == [VT]
+
+
+def _with_vt2(vwt):
+    """Commit :vt2 (with member :vmB, whose own file is vb.ttl) on the branch; tests then diff against feat-v."""
+    _put(vwt, "views/vt2.ttl", f':vt2 a arch:Diagram ;\n    arch:inModel <{M}> ;\n    skos:prefLabel "另一张视图"@zh .\n'
+                               "\n:vmB arch:inView :vt2 .\n")
+    _put(vwt, "vb.ttl", el("vmB"))
+    commit_all(vwt, "vt2 with vmB")
+
+
+@pytest.mark.parametrize("case", ["R1", "R4", "R6"])
+def test_T35_lex_retarget_beside_a_broken_file_reports_both_halves(repo, vwt, case):
+    """Retarget, not committed: `:vmA arch:inView :vt` becomes `:vmA arch:inView :vt2` (R1: in views/vt2.ttl; R4: in a
+    new sound file; R6: in views/vt2.ttl, and the broken file is vt2's other member's). No failed file names :vt, so
+    both "vmA left vt" and "vmA joined vt2" are reported."""
+    _with_vt2(vwt)
+    edit(vwt, "vm.ttl", A_VT, "\n")
+    if case == "R4":
+        _put(vwt, "nv.ttl", "\n:vmA arch:inView :vt2 .\n")
+    else:
+        add(vwt, "\n:vmA arch:inView :vt2 .\n", "views/vt2.ttl")
+    broken = "vb.ttl" if case == "R6" else "other.ttl"
+    _break(vwt, broken)
+    r = d(repo, {"worktree": "feat-v"}, base="feat-v", detail="items")
+    assert r["indeterminate"] == [M + ("vmB" if case == "R6" else "vmOther")]
+    for v in (VT, M + "vt2"):
+        assert (_view(r, v)["change"], _view(r, v)["changedPredicates"]) == ("modified", [IN_VIEW])
+
+
+def test_T35_lex_whole_word_vt_is_not_named_by_vt2(repo, vwt):
+    """R8: retarget as above, and views/vt2.ttl (holding the new membership) is broken. Its text has `:vt2` but no
+    `:vt`: :vt2 is undecidable ((i)/(ii)), :vt reports the removal (a substring match would hide it)."""
+    _with_vt2(vwt)
+    edit(vwt, "vm.ttl", A_VT, "\n")
+    add(vwt, "\n:vmA arch:inView :vt2 .\n", "views/vt2.ttl")
+    _break(vwt, "views/vt2.ttl")
+    r = d(repo, {"worktree": "feat-v"}, base="feat-v", detail="items")
+    assert r["indeterminate"] == [M + "vmB", M + "vt2"]
+    assert (_view(r)["change"], _view(r)["changedPredicates"]) == ("modified", [IN_VIEW])
+
+
+def test_T35_lex_a_dotted_local_name_continues_the_word(repo, vwt):
+    """`:vt.old` is another local name (a '.' followed by a name character continues it): the broken file names :vt.old,
+    not :vt, so the uncommitted removal from :vt is reported."""
+    edit(vwt, "vm.ttl", A_VT, "\n")
+    _put(vwt, "newf.ttl", "\n:vmA arch:inView :vt.old .\n")
+    _break(vwt, "newf.ttl")
+    r = VW(repo)
+    assert [f["file"] for f in r["failedFiles"]] == ["models/procurement/newf.ttl"] and r["indeterminate"] == []
+    assert (_view(r)["change"], _view(r)["changedPredicates"]) == ("modified", [IN_VIEW])
+
+
+def test_T35_lex_the_local_name_counts_only_after_a_colon(repo, vwt):
+    """`<https://other.example/x/vt>` ends with `vt` but has neither `:vt` nor `<…procurement/vt>`: the broken file does
+    not name :vt, so the uncommitted removal from :vt is reported."""
+    edit(vwt, "vm.ttl", A_VT, "\n")
+    _put(vwt, "newf.ttl", "\n:vmA arch:inView <https://other.example/x/vt> .\n")
+    _break(vwt, "newf.ttl")
+    r = VW(repo)
+    assert [f["file"] for f in r["failedFiles"]] == ["models/procurement/newf.ttl"] and r["indeterminate"] == []
+    assert (_view(r)["change"], _view(r)["changedPredicates"]) == ("modified", [IN_VIEW])
+
+
+def test_T35_lex_another_prefix_with_the_same_local_name_counts(repo, vwt):
+    """`proc:vt` under another prefix label for the same namespace is named (only the local name after ':' is looked
+    at)."""
+    edit(vwt, "vm.ttl", A_VT, "\n")
+    _put(vwt, "newf.ttl", f"@prefix proc: <{M}> .\n\n:vmA arch:inView proc:vt .\n")
+    _break(vwt, "newf.ttl")
+    r = VW(repo)
+    assert r["indeterminate"] == [VT]
+
+
+def test_T35_lex_a_prefix_that_splits_the_iri_elsewhere_is_missed(repo, vwt):
+    """Limit: `pv:t` with `@prefix pv: <…/procurement/v>` is the same IRI as :vt, but the text has neither `:vt` nor
+    `<…vt>`; :vt is reported as before (member removed). Intermediate: the failure path ran on the moved membership."""
+    edit(vwt, "vm.ttl", A_VT, "\n")
+    _put(vwt, "newf.ttl", f"@prefix pv: <{M}v> .\n\n:vmA arch:inView pv:t .\n")
+    _break(vwt, "newf.ttl")
+    r = VW(repo)
+    assert [f["file"] for f in r["failedFiles"]] == ["models/procurement/newf.ttl"] and r["indeterminate"] == []
+    assert (_view(r)["change"], _view(r)["changedPredicates"]) == ("modified", [IN_VIEW])
+
+
+def _escaped_view(vwt, local, written):
+    """Commit a view whose local name needs care in Turtle, with :vmOther as its member (in views/ve.ttl)."""
+    _put(vwt, "views/ve.ttl", f':{written} a arch:Diagram ;\n    arch:inModel <{M}> ;\n    skos:prefLabel "转义视图"@zh .\n'
+                              f"\n:vmOther arch:inView :{written} .\n")
+    commit_all(vwt, "escaped view")
+    edit(vwt, "views/ve.ttl", f"\n:vmOther arch:inView :{written} .\n", "\n")
+    _put(vwt, "newf.ttl", f"\n:vmOther arch:inView :{written} .\n")
+    _break(vwt, "newf.ttl")
+    return M + local
+
+
+def test_T35_lex_a_percent_escape_is_matched_as_written(repo, vwt):
+    """`%41` stays in the IRI as written (Turtle does not decode it), so `:ve%41x` is the local name and is named."""
+    v = _escaped_view(vwt, "ve%41x", "ve%41x")
+    r = d(repo, {"worktree": "feat-v"}, base="feat-v", detail="items")
+    assert r["indeterminate"] == [v]
+
+
+def test_T35_lex_a_backslash_escape_is_missed(repo, vwt):
+    """Limit: the IRI …/ve~x is written `:ve\\~x`; the text does not contain the local name `ve~x`, so the moved
+    membership is reported as removed (the old behaviour)."""
+    v = _escaped_view(vwt, "ve~x", "ve\\~x")
+    r = d(repo, {"worktree": "feat-v"}, base="feat-v", detail="items")
+    assert r["indeterminate"] == []
+    assert (_view(r, v)["change"], _view(r, v)["changedPredicates"]) == ("modified", [IN_VIEW])
+
+
+def test_T35_lex_a_membership_only_the_worktree_has_never_counts(repo, vwt):
+    """Not done on purpose: (iii) looks at memberships the base or headCommit has, not at new ones. The broken newf.ttl
+    names :vt (a new membership only there, invisible), and a sound nc.ttl adds :vmC to :vt: :vt reports vmC joining."""
+    _put(vwt, "newf.ttl", "\n:vmOther arch:inView :vt .\n")
+    _break(vwt, "newf.ttl")
+    _put(vwt, "nc.ttl", el("vmC") + "\n:vmC arch:inView :vt .\n")
+    r = VW(repo)
+    assert [f["file"] for f in r["failedFiles"]] == ["models/procurement/newf.ttl"] and r["indeterminate"] == []
+    assert (_view(r)["change"], _view(r)["changedPredicates"]) == ("modified", [IN_VIEW])
+
+
+def test_T35_lex_move_plus_add_keeps_the_view_indeterminate(repo, vwt):
+    """Limit (MOVE+add): `:vmA arch:inView :vt` moved into a new broken file while a sound nc.ttl adds :vmC to :vt. The
+    view is undecidable as a whole, so vmC joining is not reported either (the element :vmC is still added)."""
+    edit(vwt, "vm.ttl", A_VT, "\n")
+    _put(vwt, "newf.ttl", A_VT)
+    _break(vwt, "newf.ttl")
+    _put(vwt, "nc.ttl", el("vmC") + "\n:vmC arch:inView :vt .\n")
+    r = VW(repo)
+    assert r["indeterminate"] == [VT] and VT not in _iris(r)
+    assert (M + "vmC", "added") in {(i["iri"], i["change"]) for i in r["items"]}

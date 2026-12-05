@@ -5,6 +5,7 @@ disk content of the worktree where that branch is checked out, uncommitted and u
 side is always a commit (default: merge-base of the head-side commit and the main branch). Nothing is ever written.
 Only L0 (parsing) is applied; the ontology is not loaded (kinds come from the model triples alone)."""
 import hashlib
+import re
 
 import pyoxigraph as ox
 
@@ -170,6 +171,31 @@ def _subjects(data):
             {q.object.value for q in quads if q.predicate.value == IN_VIEW and isinstance(q.object, ox.NamedNode)})
 
 
+# What may continue a Turtle local name (PN_LOCAL, https://www.w3.org/TR/turtle/#grammar-production-PN_LOCAL): PN_CHARS,
+# ':', PLX (%hh, or a \-escape), or '.' when another of those follows (a local name cannot end with '.').
+_PN_CHARS = ("A-Za-z0-9_\\-\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c\u200d\u203f\u2040"
+             "\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\U00010000-\U000effff")
+_LOCAL_END = r"(?!\.*(?:[" + _PN_CHARS + r"]|:|%[0-9A-Fa-f]{2}|\\[_~.\-!$&'()*+,;=/?#@%]))"
+
+
+def _text(data):
+    """A failed file's worktree text for _names; None when it could not be read as a regular file."""
+    return data.decode("utf-8", "surrogateescape") if isinstance(data, bytes) else None
+
+
+def _names(texts, iri):
+    """§5.8 step 4 (iii), LEX-A (Albert 2026-12-05): does a failed file's worktree text name the view `iri` as a whole
+    word: `<iri>`, or its local name right after a ':' (`:view-x`, `proc:view-x`) with no character after it that would
+    continue a Turtle local name (so `:vt` is not found in `:vt2`). A heuristic on the raw text: a local name written
+    with \\ escapes, a full IRI written with \\u escapes, or a prefix that ends elsewhere in the IRI is missed (the view
+    is then reported as before: member removed; %hh stays in the IRI as written, so it is matched). A mention in a
+    comment or a literal counts (the safe direction). A failed file that could not be read (a symlink, not a regular
+    file) counts as naming every view (the safe direction: its content is unknown)."""
+    local = iri.rstrip("/").rsplit("/", 1)[-1].rsplit("#", 1)[-1]
+    pat = re.compile("<" + re.escape(iri) + ">" + ("|:" + re.escape(local) + _LOCAL_END if local else ""))
+    return any(t is None or pat.search(t) for t in texts)
+
+
 # ---------------------------------------------------------------- reading the worktree (§5.8 step 4)
 
 def _read_worktree(w, head_commit, prefixes):
@@ -320,12 +346,14 @@ def model_diff(cfg, head, base=None, mainRef=None, detail="summary", model=None,
             HC = Side({p: _parse(d) for p, d in committed.items() if isinstance(d, bytes) and _ok(d)})
             # renamed-then-broken, or moved into the broken file: anything committed but not in a parsed head file
             indeterminate |= {k for k in set(B.sig) | set(HC.sig) if k not in H.sig}
-            # a membership headCommit has and no parsed head file has: removed, or moved into a failed file (no
-            # "member removed"). One only the base has (removed by a commit), or one only the worktree has in a parsed
-            # file, does not by itself make v undecidable, unless the base one is in a failed file's base version
-            # (above); but once v is undecidable for any reason, none of its membership changes is reported
-            views |= {v for v, sig in HC.sig.items()
-                      if any(p == "^" + IN_VIEW and (p, o) not in H.sig.get(v, ()) for p, o in sig)}
+            # a membership the base or headCommit has and no parsed head file has: removed, or moved into a failed file.
+            # It makes v undecidable only when a failed file's worktree text names v (LEX-A, Albert 2026-12-05: a
+            # heuristic, see _names); otherwise it is reported as removed. One only the worktree has, in a parsed file,
+            # never does; but once v is undecidable for any reason, none of its membership changes is reported
+            texts = [_text(head_files[f["file"]]) for f in failed]
+            views |= {v for v, sig in list(B.sig.items()) + list(HC.sig.items())
+                      if any(p == "^" + IN_VIEW and (p, o) not in H.sig.get(v, ()) for p, o in sig)
+                      and _names(texts, v)}
             indeterminate |= views  # by file, not by member: a member's other triples may be in another file
             # a specification whose elaboration is undecidable is undecidable too (its signature may lie in that file)
             for side in (B, HC, H):
