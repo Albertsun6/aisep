@@ -865,6 +865,75 @@ def test_T35_lex_a_backslash_escape_is_missed(repo, vwt):
     assert (_view(r, v)["change"], _view(r, v)["changedPredicates"]) == ("modified", [IN_VIEW])
 
 
+# Each row of the PR's "whole word" table: a name that only starts like :vt (or <…vt>) is another name, so the broken
+# file does not name :vt and the uncommitted removal from :vt is reported, not hidden.
+@pytest.mark.parametrize("written", [
+    pytest.param(":vt%41", id="pct"), pytest.param(":vt\\~x", id="esc"), pytest.param(":vt:x", id="colon"),
+    pytest.param(":vté", id="e-acute"), pytest.param(":vt·", id="middot"),
+    pytest.param(":vt́", id="combining"), pytest.param(":vt视图", id="cjk"),
+    pytest.param(f"<{M}vt2>", id="full-iri-vt2"), pytest.param(":VT", id="upper")])
+def test_T35_lex_a_name_that_continues_vt_does_not_name_it(repo, vwt, written):
+    edit(vwt, "vm.ttl", A_VT, "\n")
+    _put(vwt, "newf.ttl", f"\n:vmA arch:inView {written} .\n")
+    _break(vwt, "newf.ttl")
+    r = VW(repo)
+    assert [f["file"] for f in r["failedFiles"]] == ["models/procurement/newf.ttl"] and r["indeterminate"] == []
+    assert (_view(r)["change"], _view(r)["changedPredicates"]) == ("modified", [IN_VIEW])
+
+
+def test_T35_lex_a_final_dot_ends_the_word(repo, vwt):
+    """`:vt.` at the end of a statement (no space before the '.') is :vt: a local name cannot end with '.'."""
+    edit(vwt, "vm.ttl", A_VT, "\n")
+    _put(vwt, "newf.ttl", "\n:vmA arch:inView :vt.\n")
+    _break(vwt, "newf.ttl")
+    r = VW(repo)
+    assert r["indeterminate"] == [VT]
+
+
+def test_T35_lex_the_local_name_is_cut_at_a_hash(repo, vwt):
+    """A view in a `…#` namespace (`h:hv`, `@prefix h: <…/procurement/ns#>`): its local name is what follows the '#'."""
+    hv, h = "\n:vmOther arch:inView h:hv .\n", f"@prefix h: <{M}ns#> .\n"
+    _put(vwt, "views/vh.ttl", h + f'\nh:hv a arch:Diagram ;\n    arch:inModel <{M}> ;\n    skos:prefLabel "井号视图"@zh .\n'
+                              + hv)
+    commit_all(vwt, "hash view")
+    edit(vwt, "views/vh.ttl", hv, "\n")
+    _put(vwt, "newf.ttl", h + hv)
+    _break(vwt, "newf.ttl")
+    r = d(repo, {"worktree": "feat-v"}, base="feat-v", detail="items")
+    assert r["indeterminate"] == [M + "ns#hv"]
+
+
+def test_T35_lex_a_membership_only_headcommit_has_counts(repo, vwt):
+    """(iii) reads headCommit too: the branch commits `:vmOther arch:inView :vt` in other.ttl, the worktree moves it,
+    uncommitted, into a new broken file. The base never had it, (ii) cannot see a new file: only headCommit's copy
+    puts :vt here."""
+    add(vwt, "\n:vmOther arch:inView :vt .\n", "other.ttl")
+    commit_all(vwt, "vmOther joins vt")
+    edit(vwt, "other.ttl", "\n:vmOther arch:inView :vt .\n", "\n")
+    _put(vwt, "newf.ttl", "\n:vmOther arch:inView :vt .\n")
+    _break(vwt, "newf.ttl")
+    r = VW(repo)
+    assert [f["file"] for f in r["failedFiles"]] == ["models/procurement/newf.ttl"]
+    assert r["indeterminate"] == [VT] and r["items"] == []
+
+
+@pytest.mark.parametrize("text,brk", [
+    pytest.param("\n:vmA arch:inV", False, id="cut-before-the-name"),
+    pytest.param("\n:vmA arch:inView :v", False, id="cut-inside-the-name"),
+    pytest.param(f"\n@base <{M}> .\n:vmA arch:inView <vt> .\n", True, id="base-relative-iri")])
+def test_T35_lex_a_failed_file_without_the_whole_word_is_missed(repo, vwt, text, brk):
+    """Limit: the membership moved, uncommitted, into a new file that stops before or inside the view's name (written
+    half-way), or names it as a relative IRI under @base: the text has neither `:vt` nor `<…vt>`, so :vt is reported as
+    before (member removed)."""
+    edit(vwt, "vm.ttl", A_VT, "\n")
+    _put(vwt, "newf.ttl", text)
+    if brk:
+        _break(vwt, "newf.ttl")
+    r = VW(repo)
+    assert [f["file"] for f in r["failedFiles"]] == ["models/procurement/newf.ttl"] and r["indeterminate"] == []
+    assert (_view(r)["change"], _view(r)["changedPredicates"]) == ("modified", [IN_VIEW])
+
+
 def test_T35_lex_a_membership_only_the_worktree_has_never_counts(repo, vwt):
     """Not done on purpose: (iii) looks at memberships the base or headCommit has, not at new ones. The broken newf.ttl
     names :vt (a new membership only there, invisible), and a sound nc.ttl adds :vmC to :vt: :vt reports vmC joining."""

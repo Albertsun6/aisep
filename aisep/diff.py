@@ -186,9 +186,11 @@ def _text(data):
 def _names(texts, iri):
     """§5.8 step 4 (iii), LEX-A (Albert 2026-12-05): does a failed file's worktree text name the view `iri` as a whole
     word: `<iri>`, or its local name right after a ':' (`:view-x`, `proc:view-x`) with no character after it that would
-    continue a Turtle local name (so `:vt` is not found in `:vt2`). A heuristic on the raw text: a local name written
-    with \\ escapes, a full IRI written with \\u escapes, or a prefix that ends elsewhere in the IRI is missed (the view
-    is then reported as before: member removed; %hh stays in the IRI as written, so it is matched). A mention in a
+    continue a Turtle local name (so `:vt` is not found in `:vt2`). A heuristic on the raw text: any other way of
+    writing the view is missed, for example a file cut off before or inside the view's name (written half-way), a
+    relative IRI under @base, a local name written with \\ escapes, a full IRI written with \\u escapes, or a prefix
+    that ends elsewhere in the IRI (the view is then reported as before: member removed; %hh stays in the IRI as
+    written, so it is matched). A mention in a
     comment or a literal counts (the safe direction). A failed file that could not be read (a symlink, not a regular
     file) counts as naming every view (the safe direction: its content is unknown)."""
     local = iri.rstrip("/").rsplit("/", 1)[-1].rsplit("#", 1)[-1]
