@@ -1,5 +1,5 @@
 """全生命周期骨架 A1–A7 与报价小应用 F4 的正反例（docs/lifecycle.md；一条命令：tools/lifecycle.py selftest）。
-反例共 45 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
+反例共 51 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
 模型夹具写在这里，不动 models/；仓库夹具都在 tmp_path 里。"""
 import copy, importlib.util, json, math, os, re, shutil, subprocess, sys, tomllib
 from datetime import datetime, timezone
@@ -821,6 +821,39 @@ def test_a5_phase_removed_bad():
     for phase in lifecycle.PHASES:
         text, n = re.subn(rf"(?m)^\| {phase} \|.*\n", "", skeleton())
         assert n == 1 and lifecycle.skeleton_problems(text)[0].startswith("断档：阶段应为"), phase
+
+
+def phase_row(phase, edit):
+    """把第 1 节表里「phase」那一行交给 edit 改，返回整份文本；断言只命中一行。"""
+    text, n = re.subn(rf"(?m)^\| {phase} \|.*$", lambda m: edit(m.group(0)), skeleton())
+    assert n == 1, phase
+    return text
+
+
+@pytest.mark.parametrize("phase", ["战略与组合", "架构与设计", "演进与退役"])
+def test_a5_extra_cell_bad(phase):
+    """某行多一根「|」：阶段名后多出一个空格子（其后各格全错位）、行尾多写一根，都只报这一行的格数，
+    不再拿错位的格子判空、取步骤号（否则空格子会被当成「位置」是空的）。"""
+    want = [f"断档：「{phase}」这一行有 9 格，表头有 8 格"]
+    middle = phase_row(phase, lambda row: row.replace(" | ", " |  | ", 1))
+    assert lifecycle.skeleton_problems(middle) == want
+    assert lifecycle.skeleton_problems(phase_row(phase, lambda row: row + "|")) == want
+
+
+@pytest.mark.parametrize("phase", ["需求", "编码与测试", "演进与退役"])
+def test_a5_missing_cell_bad(phase):
+    """某行少一格（去掉末格「主线步」、或去掉中间的「证据」）：只报格数，不报「是空的」，也不报主线缺哪几步。"""
+    want = [f"断档：「{phase}」这一行有 7 格，表头有 8 格"]
+    no_last = phase_row(phase, lambda row: row.rstrip().removesuffix("|").rsplit("|", 1)[0] + "|")
+    no_middle = phase_row(phase, lambda row: "|".join(c for i, c in enumerate(row.split("|")) if i != 4))
+    assert lifecycle.skeleton_problems(no_last) == want
+    assert lifecycle.skeleton_problems(no_middle) == want
+
+
+def test_a5_separator_width_not_counted():
+    """表头下的分隔行格数和表头不同（GFM 要求相同，这里不查），不算断档。"""
+    text, n = re.subn(r"(?m)^\| 阶段 \|.*\n\|---\|.*$", lambda m: m.group(0).split("\n")[0] + "\n|---|---|", skeleton())
+    assert n == 1 and lifecycle.skeleton_problems(text) == []
 
 
 # ---------------------------------------------------------------- A6 部署记录的格式
