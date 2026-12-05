@@ -441,6 +441,29 @@ def test_T26_dirty_unreadable_mcp_not_internal(t, monkeypatch, kind, reason):
 
 
 @pytest.mark.parametrize("kind,reason", READ_FAULTS)
+def test_T26_dirty_unreadable_plus_other_change_hint(t, monkeypatch, kind, reason):
+    """A read failure together with an ordinary uncommitted change: both files are in details.files, and the hint
+    names both remedies (restore the file, commit or clean the rest), so one retry after following it can pass."""
+    from aisep import approval
+    from aisep.errors import AisepError
+    h = feature(t)
+    other = "models/procurement/governance.ttl"
+    t.write(other, "\n# uncommitted\n", "a")
+    _read_fault(monkeypatch, t, AM4, kind)
+    n = commits(t)
+    try:
+        with pytest.raises(AisepError) as ei:
+            approval.governance_record_approval(cfg(t), **kw(t, head=h))
+    finally:
+        if kind == "mode000":
+            os.chmod(t.path(AM4), 0o644)
+    assert ei.value.code == "DIRTY_WORKTREE", ei.value
+    assert ei.value.details == {"files": sorted([AM4, other]), "readErrors": [{"file": AM4, **reason}]}
+    assert "details.readErrors" in ei.value.hint and "先提交或清理" in ei.value.hint, ei.value.hint
+    assert commits(t) == n
+
+
+@pytest.mark.parametrize("kind,reason", READ_FAULTS)
 def test_T26_dirty_untracked_ttl_unreadable_still_refused(t, monkeypatch, kind, reason):
     """Design choice: an untracked .ttl that cannot be read is refused too; when it vanished between listing and
     reading it is in neither HEAD nor the disk map, yet the call is still refused (no read failure is taken as

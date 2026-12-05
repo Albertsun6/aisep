@@ -431,7 +431,8 @@ def governance_record_approval(cfg, model, gate, decision, approvedBy, approves,
         if dirty:
             raise AisepError("DIRTY_WORKTREE", "工作区的模型文件与 HEAD 不一致，不把别人的改动卷进批准提交",
                              hint=("上次批准在提交前中断，留下了未提交的记录文件：" + dirty["recover"]) if dirty.get(
-                                 "orphanApproval") else ("有模型文件读不了或读时消失（见 details.readErrors），恢复权限或文件后重试"
+                                 "orphanApproval") else ("有模型文件读不了或读时消失（见 details.readErrors），恢复权限或文件后重试；"
+                                                         "models/ 下另有改动的（见 details.files），也要先提交或清理"
                                                          if dirty.get("readErrors") else "先提交或清理 models/ 下的改动"),
                              details=dirty)
         _stale(root, head, tip2)
