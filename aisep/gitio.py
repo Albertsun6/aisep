@@ -227,10 +227,24 @@ def read_file(root, relpath):
 def _inert_model_links(member, dest):
     """extractall filter: a symlink under models/ is written as a link to itself, whatever its committed target, so
     read_file answers UnsafeFile("symlink") as in the workspace and anything else that opens it gets ELOOP. Every
-    other check is tarfile's data filter, unchanged: links outside models/ that leave the snapshot are still refused."""
+    other check is tarfile's data filter, unchanged: links outside models/ that leave the snapshot are still refused,
+    and so are those whose way leads through a link under models/ (ELOOP there, raised as _ThroughModelLink)."""
     if member.issym() and member.name.split("/")[0] == "models":
         member = member.replace(linkname=os.path.basename(member.name), deep=False)
-    return tarfile.data_filter(member, dest)
+    try:
+        return tarfile.data_filter(member, dest)
+    except OSError as e:
+        if member.issym() and e.errno == errno.ELOOP:
+            raise _ThroughModelLink(member) from None
+        raise
+
+
+class _ThroughModelLink(tarfile.FilterError):
+    """A link outside models/ whose target is reached only through a link under models/ (which lost its target)."""
+
+    def __init__(self, tarinfo):
+        self.tarinfo = tarinfo
+        super().__init__(f"{tarinfo.name!r} leads through a link under models/")
 
 
 @contextlib.contextmanager
@@ -239,6 +253,7 @@ def snapshot(repo, commit, inert_links=False):
     relative to dir). A commit without modules/ or vendor/ cannot be checked with its own metamodel. inert_links:
     symlinks under models/ lose their target instead of making the data filter refuse the whole commit when one
     leaves it (the read tools; mergecheck and the approval gate keep the refusal, tools.Config.strict_links).
+    A refused link is PATH_OUTSIDE_ROOT, details {file, reason: "link-outside-snapshot"} (§3.3).
     Every file is the blob's bytes as committed: no checkout or export attribute applies."""
     rc, out, err = git(repo, "ls-tree", "-z", "--name-only", commit, "--", "models", "modules", "vendor")
     if rc != 0:
@@ -288,7 +303,13 @@ def snapshot(repo, commit, inert_links=False):
     tmp = tempfile.mkdtemp(prefix="aisep-snap-")
     try:
         with tarfile.open(fileobj=packed) as tar:
-            tar.extractall(tmp, filter=_inert_model_links if inert_links else "data")
+            try:
+                tar.extractall(tmp, filter=_inert_model_links if inert_links else "data")
+            except tarfile.FilterError as e:  # refused as before; the answer is a structured error, not INTERNAL
+                what = "要经过 models/ 里的链接才到目标的链接" if isinstance(e, _ThroughModelLink) else "指向快照外的链接"
+                raise AisepError("PATH_OUTSIDE_ROOT", f"提交 {commit[:7]} 的 {e.tarinfo.name} 是{what}，拒绝读取这个提交",
+                                 hint="把这个链接换成普通文件或删掉后再提交",
+                                 details={"file": e.tarinfo.name, "reason": "link-outside-snapshot"}) from None
         yield tmp, files
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
