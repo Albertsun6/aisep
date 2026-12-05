@@ -55,7 +55,8 @@ reason vocabulary (details.reason; the two marked * are the strings §5.9 step 1
     unapproved-change-to-approved   element / model Approved on T modified (retirement included) or pre-approved IRI added, and
                                     no new Approved covering record that is also the effective record on M (check 6, U1,
                                     核对轮 2, R4-2, R4-3, R4-6, G4-2); an illegal record (approves a relationship, view,
-                                    Stakeholder: R4-5) never covers
+                                    Stakeholder: R4-5) never covers; an aisep:Elaboration added, removed or re-sourced
+                                    changes its target specification (G4-4 exception, Albert 2026-12-05)
     approved-element-removed        element Approved on T removed, even with a covering record (check 6, Q6④, 核对轮 1, G4-2)
     approved-content-drifted        an approved object differs between the evidence snapshot and M (check 7, I, 核对轮 3/5)
     release-tag-missing             no compliantly named tag (release/{yyyymmdd}-{ev7} | release/v…) for an Approved GateRelease (tag check, K)
@@ -1056,6 +1057,32 @@ def test_T38_G4_4_relationship_change_does_not_touch_endpoint(t, model_approved)
         assert_rejected(p, "unapproved-change-to-approved", iri=M)
     else:
         assert_clean(p)
+
+
+@pytest.mark.parametrize("covered", [False, True])
+def test_G4_4_exception_rehanging_approved_specification_needs_reapproval(t, covered):
+    """G4-4 exception (Albert 2026-12-05, ADR-016 补记): an Approved :specProbe moved from :reqOrgProbeA to
+    :reqOrgProbeB by re-sourcing its aisep:Elaboration is a change to the specification → rejected without a covering
+    record. Positive twin: the same PR with an Approved record covering :specProbe passes."""
+    from fixtures.topology import PREFIXES
+    rel = "models/procurement/spec-probe.ttl"
+    el = lambda x, typ: f"\n:{x} a {typ} ;\n    arch:inModel <{M}> ;\n    skos:prefLabel \"{x}\"@zh .\n"
+    t.checkout("main")
+    t.write(rel, PREFIXES + el("reqOrgProbeA", "am4:Requirement") + el("reqOrgProbeB", "am4:Requirement")
+            + el("specProbe", "aisep:Specification") + f"\n:elabProbe a aisep:Elaboration ;\n    arch:inModel <{M}> ;\n"
+            "    arch:source :reqOrgProbeA ; arch:target :specProbe .\n")
+    e = t.commit_all("approved specification")
+    t.approve("GateRequirements", ["specProbe"], evidence=e, at="2026-11-19T14:00:00Z",
+              local="approval-20261119140000-requirements-specprobe")
+    t.checkout("main", new="feat/x")
+    t.write(rel, t.read(rel).replace("arch:source :reqOrgProbeA", "arch:source :reqOrgProbeB"))
+    h = t.commit_all("re-hang :specProbe under :reqOrgProbeB")
+    assert "arch:source :reqOrgProbeB ; arch:target :specProbe" in t.git("show", f"{h}:{rel}")
+    if covered:
+        a, _, _ = t.approve("GateRequirements", ["specProbe"], evidence=h)
+        assert_clean(check(t, a, "feat/x"))
+    else:
+        assert_rejected(check(t, h, "feat/x"), "unapproved-change-to-approved", iri=M + "specProbe")
 
 
 @pytest.mark.parametrize("old_at,new_at,superseded", [

@@ -102,9 +102,9 @@ def _uniq(problems):
 
 # ---------------------------------------------------------------- source graphs (model_diff's grouping, §5.8)
 
-def _side(repo, commit, prefixes=("models/",)):
+def _side(repo, commit, prefixes=("models/",), elaborations=(diff.ELABORATION,)):
     """diff.Side of the model source graph of commit. A file that is not a regular file or does not parse is left
-    out here (the gate on the same snapshot reports it)."""
+    out here (the gate on the same snapshot reports it). elaborations: see diff.Side.fold (None = fold later)."""
     parsed = {}
     for path, data in gitio.commit_files(repo, commit, prefixes).items():
         if isinstance(data, bytes):
@@ -112,7 +112,7 @@ def _side(repo, commit, prefixes=("models/",)):
                 parsed[path] = diff._parse(data)
             except SyntaxError:
                 pass
-    return diff.Side(parsed)
+    return diff.Side(parsed, elaborations)
 
 
 def _has_type(side, iri, cls, classes=None):
@@ -359,9 +359,14 @@ def _gate_message(g):
 class _Analysis:
     def __init__(self, repo, h, t, m, now, stack):
         self.repo, self.H, self.T, self.M, self.now = repo, h, t, m, now
-        self.S_T, self.S_H, self.S_M = _side(repo, t), _side(repo, h), _side(repo, m)
+        self.S_T, self.S_H, self.S_M = (_side(repo, c, elaborations=None) for c in (t, h, m))
         self.ctx_T = stack.enter_context(tools.loaded(CFG, repo, ref=t))[0]
         self.ctx_M = stack.enter_context(tools.loaded(CFG, repo, ref=m))[0]
+        # elaborations fold into their specification's signature (G4-4 exception, ADR-016 补记 2026-12-05) by the class
+        # closure of T and M, module subclasses included, as records are found below; every side uses the same closure
+        self.elab_classes = _subclasses(diff.ELABORATION, self.ctx_T, self.ctx_M)
+        for s in (self.S_T, self.S_H, self.S_M):
+            s.fold(self.elab_classes)
         self._sides = {t: self.S_T, h: self.S_H, m: self.S_M}
         # records / activities by the class closure of T and M, as the derivation sees them (#105)
         self.rec_classes = _subclasses(RECORD, self.ctx_T, self.ctx_M)
@@ -379,7 +384,7 @@ class _Analysis:
 
     def side(self, c):
         if c not in self._sides:
-            self._sides[c] = _side(self.repo, c)
+            self._sides[c] = _side(self.repo, c, elaborations=self.elab_classes)
         return self._sides[c]
 
     # blank-node records / activities (2026-11-22 取证疑点一): fail closed, independent of the gate
