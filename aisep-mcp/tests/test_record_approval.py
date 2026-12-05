@@ -440,16 +440,23 @@ def test_T26_dirty_unreadable_mcp_not_internal(t, monkeypatch, kind, reason):
     assert commits(t) == n
 
 
-def test_T26_dirty_untracked_ttl_vanished_still_refused(t, monkeypatch):
-    """Design choice: an untracked .ttl that vanishes between listing and reading is in neither HEAD nor the disk map,
-    yet the call is still refused (no read failure is taken as "clean"); dropping the readErrors check makes it pass."""
+@pytest.mark.parametrize("kind,reason", READ_FAULTS)
+def test_T26_dirty_untracked_ttl_unreadable_still_refused(t, monkeypatch, kind, reason):
+    """Design choice: an untracked .ttl that cannot be read is refused too; when it vanished between listing and
+    reading it is in neither HEAD nor the disk map, yet the call is still refused (no read failure is taken as
+    "clean"); dropping the readErrors check makes the vanished case pass."""
     from aisep import approval
     h = feature(t)
     rel = "models/procurement/extra.ttl"
     t.write(rel, PREFIXES)
-    _read_fault(monkeypatch, t, rel, "vanished")
-    assert approval._dirty(str(t.root), h) == {"files": [rel], "readErrors": [{"file": rel, "reason": "vanished"}]}
-    assert not os.path.lexists(t.path(rel))
+    _read_fault(monkeypatch, t, rel, kind)
+    try:
+        d = approval._dirty(str(t.root), h)
+    finally:
+        if kind == "mode000":
+            os.chmod(t.path(rel), 0o644)
+    assert d == {"files": [rel], "readErrors": [{"file": rel, **reason}]}
+    assert os.path.lexists(t.path(rel)) == (kind != "vanished")
 
 
 def test_T26_dirty_symlinked_ttl_unchanged_shape(t):
