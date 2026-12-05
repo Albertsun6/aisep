@@ -40,10 +40,12 @@ DEPLOY_LINE = re.compile(r"action=(?P<action>deploy|rollback|disable|resume) res
 
 
 def skeleton_problems(text):
-    """docs/lifecycle.md 第 1 节那张表：七个阶段一行不少、按序，每格有内容，留空要写触发条件，主线 11 步都有格子。"""
+    """docs/lifecycle.md 第 1 节那张表：七个阶段一行不少、按序，每行格数等于表头，每格有内容，留空要写触发条件，
+    主线 11 步都有格子。格数不对的行只报格数，不拿错位的格子判空、取步骤号；有这种行时不报缺哪几步。"""
     rows, head = [], None
     for line in text.splitlines():
-        cells = [c.strip() for c in line.strip().strip("|").split("|")] if line.startswith("|") else None
+        # 首尾各去一根「|」：行尾多写一根（「||」）也算多一格
+        cells = [c.strip() for c in line.strip()[1:].removesuffix("|").split("|")] if line.startswith("|") else None
         if cells is None:
             if head:
                 break
@@ -54,15 +56,19 @@ def skeleton_problems(text):
     out, steps = [], set()
     if [r[0] for r in rows] != list(PHASES):
         out.append(f"断档：阶段应为 {'、'.join(PHASES)}，实为 {'、'.join(r[0] for r in rows) or '（找不到表）'}")
+    misaligned = [r for r in rows if len(r) != len(head)]
     for r in rows:
-        for part, cell in zip(PARTS, r[1:] + [""] * len(PARTS)):
+        if r in misaligned:
+            out.append(f"断档：「{r[0]}」这一行有 {len(r)} 格，表头有 {len(head)} 格")
+            continue
+        for part, cell in zip(PARTS, r[1:], strict=True):
             if not cell:
                 out.append(f"断档：「{r[0]}」的「{part}」是空的")
             elif cell.startswith("留") and "触发" not in cell:
                 out.append(f"断档：「{r[0]}」的「{part}」留空但没写触发条件")
-        steps |= {int(n) for n in re.findall(r"\d+", r[len(PARTS)])} if len(r) > len(PARTS) else set()
+        steps |= {int(n) for n in re.findall(r"\d+", r[len(PARTS)])}
     missing = [str(n) for n in STEPS if n not in steps]
-    return out + ([f"断档：主线第 {'、'.join(missing)} 步没有对应的阶段"] if missing else [])
+    return out + ([f"断档：主线第 {'、'.join(missing)} 步没有对应的阶段"] if missing and not misaligned else [])
 
 
 def _git(repo, *args):

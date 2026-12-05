@@ -128,5 +128,33 @@ doc = open(os.path.join(ROOT, "docs", "module-contract.md"), encoding="utf-8").r
 claim("G10-doc", "CONTRACT says CI and pre-commit use only `aisep.py gate`",
       "CI and pre-commit run **only** `aisep.py gate`" in doc, "CONTRACT.md CLI section")
 
+
+def bullet(start):
+    """The one module-contract.md line starting with start ("" unless exactly one)."""
+    hits = [line for line in doc.splitlines() if line.startswith(start)]
+    return hits[0] if len(hits) == 1 else ""
+
+
+# Key facts, not whole sentences; checked against modules/ext-verification (onto.ttl aisep:Priorities and the
+# rdfs:subClassOf of aisep:Specification / aisep:Elaboration; shapes.ttl EV9, EV10, EV15, EV16; impact.ttl
+# aisep:Elaboration aisep:dependency aisep:Both) and aisep/core.py l4() (only aisep:priority aisep:Must is a trace gap)
+prio = bullet("- Optional `aisep:priority`")
+facts = ["aisep:Priorities (aisep:Must|Should|Could|Wont, at most one)",
+         "on an am4:Requirement / aisep:AcceptanceCriterion / aisep:Specification only",
+         "only Must items without a test are L4 trace gaps"]
+claim("G10-doc-priority", "CONTRACT pins aisep:priority: Must|Should|Could|Wont, on Requirement / AcceptanceCriterion / "
+      "Specification only, only Must items without a test are L4 gaps",
+      prio and all(f in prio for f in facts), [f for f in facts if f not in prio] or "all facts present")
+spec = bullet("- Specifications (")
+facts = ["an `aisep:Specification` (⊑ am4:Requirement) must be the target of an `aisep:Elaboration`",
+         "`aisep:Elaboration` (⊑ am4:Aggregation; impact direction Both",
+         "whose source is an organizational requirement, i.e. an am4:Requirement that is neither an "
+         "`aisep:Specification` nor an `aisep:AcceptanceCriterion`",
+         "a plain am4:Aggregation / am4:Composition does not count (EV15)",
+         "every `aisep:Elaboration` runs from such an organizational requirement to an `aisep:Specification` (EV16)"]
+claim("G10-doc-specification", "CONTRACT pins Specifications: EV15, EV16, aisep:Elaboration ⊑ am4:Aggregation, "
+      "impact direction Both, organizational requirement = neither Specification nor AcceptanceCriterion",
+      spec and all(f in spec for f in facts), [f for f in facts if f not in spec] or "all facts present")
+
 print(f"SUMMARY review-g7-g10 confirmed={sum(results)}/{len(results)}")
 sys.exit(0 if all(results) else 1)
