@@ -442,3 +442,139 @@ def test_T35_status_does_not_rewrite_index(repo, wt):
     os.utime(p, (os.stat(p).st_atime + 100, os.stat(p).st_mtime + 100))
     r = W(repo)
     assert r["head"]["dirty"] is False and open(index, "rb").read() == before
+
+
+# ---------------------------------------------------------------- T35: a view whose member is undecidable (§5.8 step 4)
+# Members are put in the view's signature as ("^arch:inView", "<member>"), while `indeterminate` holds bare IRIs; the
+# view is undecidable when any member is, whichever side (base, headCommit, worktree) has that membership.
+IN_VIEW = "https://meta.linked.archi/core#inView"
+VT = M + "vt"
+VIEW_BASE = {
+    "views/vt.ttl": f':vt a arch:Diagram ;\n    arch:inModel <{M}> ;\n    skos:prefLabel "成员测试视图"@zh .\n',
+    "vm.ttl": el("vmA") + "\n:vmA arch:inView :vt .\n",       # the membership lives in the member's own file
+    "other.ttl": el("vmOther"),                                 # not a member of :vt
+    "rel.ttl": f'\n:rel-vmOther-assoc-vmA a am4:Association ;\n    arch:inModel <{M}> ;\n'
+               '    arch:source :vmOther ;\n    arch:target :vmA .\n',
+}
+REL = M + "rel-vmOther-assoc-vmA"
+
+
+def _put(root, f, text):
+    p = os.path.join(str(root), "models/procurement", f)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    open(p, "w").write(HDR + text)
+
+
+def _break(root, f):
+    add(root, "\n:half a am4:BusinessObject ;\n", f)  # an unfinished statement: the whole file fails to parse
+
+
+@pytest.fixture
+def vwt(repo, tmp_path):
+    """VIEW_BASE committed on main (= the base), then feat-v checked out in its own worktree."""
+    for f, text in VIEW_BASE.items():
+        _put(repo, f, text)
+    commit_all(repo, "view base")
+    w = tmp_path / "vwt"
+    git(repo, "worktree", "add", "-q", "-b", "feat-v", str(w))
+    return w
+
+
+def VW(repo):
+    return d(repo, {"worktree": "feat-v"}, detail="items")
+
+
+def _iris(r):
+    return {i["iri"] for i in r["items"]}
+
+
+def test_T35_view_member_file_broken_makes_the_view_indeterminate(repo, vwt):
+    """(a) base and headCommit both have `:vmA arch:inView :vt` in vm.ttl, which is broken on disk."""
+    _break(vwt, "vm.ttl")
+    r = VW(repo)
+    assert [f["file"] for f in r["failedFiles"]] == ["models/procurement/vm.ttl"]
+    assert M + "vmA" in r["indeterminate"]                          # the member itself (the failed file's subject)
+    assert VT in r["indeterminate"] and VT not in _iris(r)          # not "modified: member removed"
+
+
+def test_T35_view_member_committed_after_base_then_broken(repo, vwt):
+    """(b) only headCommit has the membership: :vmNew was committed on the branch, then its file broken on disk."""
+    _put(vwt, "nb.ttl", el("vmNew") + "\n:vmNew arch:inView :vt .\n")
+    commit_all(vwt, "vmNew joins vt")
+    _break(vwt, "nb.ttl")
+    r = VW(repo)
+    assert M + "vmNew" in r["indeterminate"]
+    assert VT in r["indeterminate"] and VT not in _iris(r)          # base and worktree sides alone would say "unchanged"
+
+
+def test_T35_view_member_left_after_base_then_broken(repo, vwt):
+    """Only the base has the membership: the branch took :vmA out of :vt, then vm.ttl was broken on disk."""
+    edit(vwt, "vm.ttl", "\n:vmA arch:inView :vt .\n", "\n")
+    commit_all(vwt, "vmA leaves vt")
+    _break(vwt, "vm.ttl")
+    r = VW(repo)
+    assert M + "vmA" in r["indeterminate"]
+    assert VT in r["indeterminate"] and VT not in _iris(r)
+
+
+def test_T35_view_member_added_in_worktree_of_a_broken_element(repo, vwt):
+    """Only the worktree has the membership (in the view file, which parses); the member's own file is broken."""
+    add(vwt, "\n:vmOther arch:inView :vt .\n", "views/vt.ttl")
+    _break(vwt, "other.ttl")
+    r = VW(repo)
+    assert M + "vmOther" in r["indeterminate"]
+    assert VT in r["indeterminate"] and VT not in _iris(r)
+
+
+def test_T35_view_member_undecidable_through_rename_then_broken(repo, vwt):
+    """Mixed: the membership is in the view file (committed on the branch, so headCommit and worktree have it, the base
+    does not), and the member is undecidable only by the R2-14 fallback (its file renamed, then broken: no committed
+    version at the new path)."""
+    add(vwt, "\n:vmOther arch:inView :vt .\n", "views/vt.ttl")
+    commit_all(vwt, "vmOther joins vt")
+    git(vwt, "mv", "models/procurement/other.ttl", "models/procurement/other2.ttl")
+    _break(vwt, "other2.ttl")
+    r = VW(repo)
+    assert [f["file"] for f in r["failedFiles"]] == ["models/procurement/other2.ttl"]
+    assert M + "vmOther" in r["indeterminate"]
+    assert VT in r["indeterminate"] and VT not in _iris(r)
+
+
+def test_T35_view_membership_change_beside_an_unrelated_broken_file(repo, vwt):
+    """(c) control: a sound new member, an unrelated broken file -> the view is reported modified, as without it."""
+    _put(vwt, "nc.ttl", el("vmC") + "\n:vmC arch:inView :vt .\n")
+    _break(vwt, "other.ttl")
+    r = VW(repo)
+    assert r["incomplete"] is True and M + "vmOther" in r["indeterminate"]   # the failure path did run
+    assert VT not in r["indeterminate"]
+    v = next(i for i in r["items"] if i["iri"] == VT)
+    assert (v["kind"], v["change"], v["changedPredicates"]) == ("view", "modified", [IN_VIEW])
+    assert (M + "vmC", "added") in {(i["iri"], i["change"]) for i in r["items"]}
+
+
+def test_T35_only_membership_propagates_to_the_view(repo, vwt):
+    """(d) control: the broken file has nothing to do with :vt; a relationship whose arch:source is the undecidable
+    :vmOther is still reported (arch:source is not a membership), and :vt is neither reported nor indeterminate."""
+    edit(vwt, "rel.ttl", "arch:target :vmA .", 'arch:target :vmA ;\n    skos:prefLabel "关联"@zh .')
+    _break(vwt, "other.ttl")
+    r = VW(repo)
+    assert r["indeterminate"] == [M + "vmOther"]                    # the failure path ran; nothing else is undecidable
+    assert (REL, "modified") in {(i["iri"], i["change"]) for i in r["items"]}
+    assert VT not in r["indeterminate"] and VT not in _iris(r)
+
+
+def test_T35_view_is_not_made_indeterminate_through_an_elaboration(repo, vwt):
+    """(e) a specification that is undecidable only because its elaboration's file is broken: its own membership
+    triple is in a sound file, so the view's signature is decidable and its real change is still reported."""
+    _put(vwt, "spec.ttl", el("vsS", "规格", "aisep:Specification") + el("vrR", "需求", "am4:Requirement")
+         + "\n:vsS arch:inView :vt .\n")
+    _put(vwt, "elab.ttl", f"\n:elabV a aisep:Elaboration ;\n    arch:inModel <{M}> ;\n"
+                          "    arch:source :vrR ;\n    arch:target :vsS .\n")
+    commit_all(vwt, "spec in vt, elaborated")
+    _put(vwt, "nc.ttl", el("vmC") + "\n:vmC arch:inView :vt .\n")
+    _break(vwt, "elab.ttl")
+    r = VW(repo)
+    assert {M + "elabV", M + "vsS"} <= set(r["indeterminate"])     # the elaboration step did run
+    assert VT not in r["indeterminate"]
+    v = next(i for i in r["items"] if i["iri"] == VT)
+    assert (v["change"], v["changedPredicates"]) == ("modified", [IN_VIEW])
