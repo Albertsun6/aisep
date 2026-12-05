@@ -1,12 +1,12 @@
 """S4a: write layer and the add_element / add_relationship / set_labels tools (docs/mcp-interface.md §5.1-5.3, §5.10,
 §3.4). Acceptance: T6, T7, T8, T9, T11, T12, T13 (lock / conflict / restore / kill / known-limitation / symlink parts),
 T41, T42."""
-import glob, hashlib, inspect, os, re, signal, subprocess, sys, textwrap
+import errno, glob, hashlib, inspect, os, re, signal, subprocess, sys, textwrap
 
 import pytest
 
 from conftest import ROOT, commit_all, git
-from aisep import core, diff, gitio, tools, write_tools as W, writer
+from aisep import core, diff, gitio, server, tools, write_tools as W, writer
 from aisep.errors import AisepError
 
 CFG = tools.Config()
@@ -312,6 +312,87 @@ def test_T13_symlinked_model_dir_is_outside_root(repo, tmp_path, monkeypatch):
     monkeypatch.setattr(os, "open", spy)
     unchanged(repo, "PATH_OUTSIDE_ROOT", W.model_add_element, CFG, "other", "am4:BusinessObject", "x", slug="x")
     assert os.listdir(outside) == [] and created == []
+
+
+# ---------------------------------------------------------------- an unreadable or vanishing model file (§5.1 step 2)
+
+AM4 = P + "am4.ttl"
+WRITES = {  # the call that must be refused; _refusal turns it into (code, retryable, details)
+    "add_element_dryRun": lambda r: W.model_add_element(CFG, "procurement", "am4:BusinessObject", "发票", slug="invoice",
+                                                         dryRun=True, repo=str(r)),
+    "add_element": lambda r: W.model_add_element(CFG, "procurement", "am4:BusinessObject", "发票", slug="invoice", repo=str(r)),
+    "set_labels": lambda r: W.model_set_labels(CFG, "procurement:supplier", prefLabel="供货商", repo=str(r)),
+    "mcp_add_element_dryRun": lambda r: server.call(CFG, "model_add_element", {
+        "model": "procurement", "type": "am4:BusinessObject", "prefLabel": "发票", "slug": "invoice", "dryRun": True,
+        "repo": str(r)}),
+}
+
+
+def _refusal(repo, name):
+    if name.startswith("mcp_"):
+        res = WRITES[name](repo)
+        assert res.is_error, res.structured_content
+        e = res.structured_content["error"]
+        return e["code"], e["retryable"], e["details"]
+    with pytest.raises(AisepError) as e:
+        WRITES[name](repo)
+    return e.value.code, e.value.retryable, e.value.details
+
+
+@pytest.mark.parametrize("name", WRITES)
+def test_workspace_unreadable_file_is_parse_failed(repo, name):
+    if os.geteuid() == 0:
+        pytest.skip("root reads a mode-000 file anyway, so the PermissionError cannot be produced")
+    before = snap(repo)
+    os.chmod(os.path.join(str(repo), AM4), 0)
+    try:
+        code, retryable, details = _refusal(repo, name)
+    finally:
+        os.chmod(os.path.join(str(repo), AM4), 0o644)
+    assert (code, retryable, details) == ("PARSE_FAILED", False, {"file": AM4, "error": os.strerror(errno.EACCES)})
+    assert snap(repo) == before
+
+
+@pytest.mark.parametrize("name", WRITES)
+def test_workspace_file_vanishing_while_read_is_conflict(repo, name, monkeypatch):
+    real = gitio.read_file
+
+    def vanish(root, rel):  # listed by git ls-files, gone when opened
+        if rel == AM4:
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), "am4.ttl")
+        return real(root, rel)
+    monkeypatch.setattr(gitio, "read_file", vanish)
+    before = snap(repo)
+    assert _refusal(repo, name) == ("CONFLICT", True, {"file": AM4})
+    assert snap(repo) == before
+
+
+def test_workspace_file_really_deleted_while_read_is_conflict(repo, monkeypatch):
+    real, full = gitio.read_file, os.path.join(str(repo), AM4)
+
+    def vanish(root, rel):  # the real thing: the file is removed between the listing and the open
+        if rel == AM4 and os.path.lexists(full):
+            os.remove(full)
+        return real(root, rel)
+    monkeypatch.setattr(gitio, "read_file", vanish)
+    before = snap(repo)
+    del before[full]
+    assert _refusal(repo, "add_element") == ("CONFLICT", True, {"file": AM4})
+    assert snap(repo) == before  # nothing written, am4.ttl not recreated
+
+
+@pytest.mark.parametrize("name", WRITES)
+def test_workspace_other_oserror_is_parse_failed(repo, name, monkeypatch):
+    real = gitio.read_file
+
+    def broken(root, rel):
+        if rel == AM4:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real(root, rel)
+    monkeypatch.setattr(gitio, "read_file", broken)
+    before = snap(repo)
+    assert _refusal(repo, name) == ("PARSE_FAILED", False, {"file": AM4, "error": os.strerror(errno.EIO)})
+    assert snap(repo) == before
 
 
 # ---------------------------------------------------------------- T41: set_labels

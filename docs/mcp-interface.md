@@ -275,7 +275,7 @@
 ### 5.1 写入流程（七个 `model_*` 写工具共用：五个通用写工具与两个视图写工具）
 
 1. 定位 `repo`；不是 worktree（裸仓库）→ `NOT_A_WORKTREE`。加锁（拿不到 → `LOCKED`）。
-2. 按 §3.3 的统一文件集合和安全打开读当前工作区内容，记下每个文件的 sha256。
+2. 按 §3.3 的统一文件集合和安全打开读当前工作区内容，记下每个文件的 sha256。某个文件列出之后、打开之前消失（被删除或改名）→ `CONFLICT`（可重试，`details.file`）；已列出的文件读不了（如该文件或路径上某级目录没有读权限）→ `PARSE_FAILED`（`details.file`、`details.error`），与非普通文件同口径。两种都不写。目录权限不全时，有些文件在列出这一步就被漏掉、走不到这里：路径上某级目录没有搜索（x）权限，其下文件全被当成不存在；目录有搜索权限、没有读权限，其下未跟踪的新文件列不出来。这些文件不进判定，结果视情形可能是照常通过、报不对口的码（如 `ELEMENT_NOT_FOUND`、`MODEL_NOT_FOUND`），或正式写时回 `INTERNAL`，是已知缺陷，留后续修。
 3. **基线**：在当前文件上跑 L0–L2，得到问题集合 B。L0 不过 → `PARSE_FAILED`（文件已坏，先修）。
 4. 在内存里生成新文本，跑 L0–L2，得到集合 C。
 5. **判定**：`C \ B` 里有 Violation → 拒绝，`WRITE_REJECTED`，附新增的违规，**磁盘一个字节不改**。比较按**问题实例**，身份键 = `(severity, layer, rule, focus, message)`，且按多重集计数（同一键在 C 里比 B 多出的次数算新增）。**不能**用展示去重键 `(severity, layer, message)`：基线里对象 A 已有一条通用措辞的错误，这次写入让对象 B 出现同样文字的错误，展示键会把它当旧问题放过。`file` 字段不进键；但原型有几条 L1 消息正文带文件路径（`aisep.py` 第 523、586、632 行的 `rel(f)`），这些规则在文件改名后会被视为新违规，方向偏保守，接受（写工具不搬文件，影响很小）（R2-20）。**实例键要求 `focus` 非空**（R2-6）：`focus` 为 null 时，"一次写入消除对象 A 的旧违规、同时给对象 B 引入同文案的新违规"会让多重集计数不变，新违规被当成旧的放过。所以写工具上线前，原型里所有 L0–L2 Violation 调用点都必须经 `Ctx.add` 给出 `focus`（T7 普查断言）；在此之前，`focus` 为 null 的 Violation 键里补上 `file`。基线已有的违规不阻塞（否则一个历史违规就让所有写入卡死），在结果的 `preexistingViolations` 里报数量。
@@ -1326,7 +1326,7 @@ C 的附带决定（同在 Q4，已拍板收紧）：`aisep:approvedBy` **只接
 
 `view_set_layout` 的 `CONFLICT` 与 `COMMIT_FAILED` 出口见 §5.20。
 
-七个 `model_*` 写工具（`aisep/writer.py`，§3.4）：rename 前哈希核对不等 → `CONFLICT`，未覆盖，可重试；进程内回滚时发现文件又被改动、保留现场（其余文件回滚完）→ `CONFLICT`，**不可重试**，`details.kept: true`、`details.keptFiles`（PR #34，§3.4 第 3 步）。
+七个 `model_*` 写工具（`aisep/writer.py`，§3.4）：读工作区时文件消失 → `CONFLICT`，未写，可重试（§5.1 第 2 步）；rename 前哈希核对不等 → `CONFLICT`，未覆盖，可重试；进程内回滚时发现文件又被改动、保留现场（其余文件回滚完）→ `CONFLICT`，**不可重试**，`details.kept: true`、`details.keptFiles`（PR #34，§3.4 第 3 步）。
 
 ### 7.3 发现项 Finding
 
