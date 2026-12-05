@@ -30,7 +30,7 @@
 4. **明确不做什么**？哪些相邻领域、组织、流程不在范围内？
 5. 有哪些不可违背的约束（预算、时限、合规、必须沿用的系统）？
 6. 除 `docs/principles.md` 五条之外，本项目有没有额外原则？
-7. 哪些需求是 Must（缺了就不上线）？
+7. 哪些需求是 Must（缺了就不上线）？打算到需求阶段拆成规格的组织层需求，1.0 先标 Should，缺了就不上线的那部分到需求阶段落到 Must 规格上；不拆规格的照旧标 Must。
 8. 已知的风险、分歧和没想清楚的地方？
 
 问完后，**用业务语言复述**一遍你理解的愿景（问题—目标—成果—范围—不做什么），请用户确认"就是这个意思"后再落模型。
@@ -45,7 +45,7 @@
 ### 完成标准（全部满足才汇报完成）
 1. 愿景文档第 2–7 节填完，表中每个 IRI 都在 `models/<slug>/am4.ttl` 中存在；第 5 节"范围外"至少一条，且每条已落成 `aisep:Wont` 需求。
 2. 每个 `am4:Goal` 至少关联一个 `am4:Outcome` 或 `am4:Requirement`；每个 `am4:Driver` 至少关联一个干系人或评估。
-3. Must 级需求已标 `aisep:priority aisep:Must`。
+3. 缺了就不上线的需求已标优先级：不拆规格的标 `aisep:priority aisep:Must`；打算到需求阶段拆成规格的组织层需求，1.0 先标 `aisep:priority aisep:Should`、不要留空，缺了就不上线的那部分到需求阶段落到 Must 规格上（见 `docs/adm/requirements/prompt.md` 完成标准）。
 4. `$PY tools/aisep.py gate $(find models/<slug> -name '*.ttl')` 输出 `result=PASS`，把 SUMMARY 行贴在汇报里。
 5. 向用户提交**关口摘要**（原则五）：做了什么、依据哪些标准和模型、新增元素清单（IRI + 中文名）、待决问题、需要人拍板的点。
 6. 停在关口：按 `docs/adm/governance/` 发起评审，由人批准后才新增 `aisep:ApprovalRecord`
