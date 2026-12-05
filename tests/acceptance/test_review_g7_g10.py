@@ -148,10 +148,12 @@ claim("G10-doc-priority", "CONTRACT pins aisep:priority: Must|Should|Could|Wont,
 spec = bullet("- Specifications (")
 facts = ["an `aisep:Specification` (⊑ am4:Requirement) must be the target of an `aisep:Elaboration`",
          "`aisep:Elaboration` (⊑ am4:Aggregation; impact direction Both",
+         "whose source is an organizational requirement, i.e. an am4:Requirement that is neither an "
+         "`aisep:Specification` nor an `aisep:AcceptanceCriterion`",
          "a plain am4:Aggregation / am4:Composition does not count (EV15)",
          "every `aisep:Elaboration` runs from such an organizational requirement to an `aisep:Specification` (EV16)"]
 claim("G10-doc-specification", "CONTRACT pins Specifications: EV15, EV16, aisep:Elaboration ⊑ am4:Aggregation, "
-      "impact direction Both",
+      "impact direction Both, organizational requirement = neither Specification nor AcceptanceCriterion",
       spec and all(f in spec for f in facts), [f for f in facts if f not in spec] or "all facts present")
 
 print(f"SUMMARY review-g7-g10 confirmed={sum(results)}/{len(results)}")
