@@ -314,9 +314,13 @@ def model_diff(cfg, head, base=None, mainRef=None, detail="summary", model=None,
             HC = Side({p: _parse(d) for p, d in committed.items() if isinstance(d, bytes) and _ok(d)})
             # renamed-then-broken, or moved into the broken file: anything committed but not in a parsed head file
             indeterminate |= {k for k in set(B.sig) | set(HC.sig) if k not in H.sig}
-            for v, sig in list(B.sig.items()) + list(H.sig.items()):
-                if any(p == "^" + IN_VIEW and o in indeterminate for p, o in sig):
-                    indeterminate.add(v)
+            # a view with an undecidable member, on any side, is undecidable too (the membership may be in that file);
+            # membership items keep the member as str(NamedNode) = "<IRI>", indeterminate holds bare IRIs
+            members = {f"<{k}>" for k in indeterminate}
+            for side in (B, HC, H):
+                for v, sig in side.sig.items():
+                    if any(p == "^" + IN_VIEW and o in members for p, o in sig):
+                        indeterminate.add(v)
             # a specification whose elaboration is undecidable is undecidable too (its signature may lie in that file)
             for side in (B, HC, H):
                 for rel, targets in side.elaborates.items():
