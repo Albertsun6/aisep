@@ -410,10 +410,10 @@ def effective(stored, natural):
 
 def check(ctx, files, model_ok=True):
     """Add the layout findings of `files` (gitio.layout_files) to ctx, layer L1, every message starting with
-    `[<rule>] <path>: `. Violations: the file is not a regular 100644 file, not `aisep-layout/1`, or its `view` is not
-    the IRI its path names. Warnings (never FAIL: merges of layout-only branches must not turn main red): the view is
-    gone, keys that are not leaf members, the file is not in normal form, members without a stored box, and the geometry
-    warnings on the stored boxes. model_ok=False (an L0 failure) runs only the file checks."""
+    `[<rule>] <path>: `. Violations: the file is not a regular 100644 file or cannot be read (mode "unreadable"), not
+    `aisep-layout/1`, or its `view` is not the IRI its path names. Warnings (never FAIL: merges of layout-only branches
+    must not turn main red): the view is gone, keys that are not leaf members, the file is not in normal form, members
+    without a stored box, and the geometry warnings on the stored boxes. model_ok=False (an L0 failure) runs only the file checks."""
     def add(sev, rule, path, msg, focus=None):
         ctx.add(sev, LAYER, f"[{rule}] {path}: {msg}", focus=focus, rule=rule, file=path)
 
@@ -426,7 +426,8 @@ def check(ctx, files, model_ok=True):
                                                   "lowercase [a-z][a-z0-9-]* stem, for the view {model}view-<stem>")
             continue
         if mode != "100644" or data is None:
-            add("Violation", "layout-file-mode", path, f"not a regular 100644 file (mode {mode}); not read")
+            what = "cannot be read" if mode == "unreadable" else "not a regular 100644 file"
+            add("Violation", "layout-file-mode", path, f"{what} (mode {mode}); not read")
             continue
         try:
             obj = parse(data)
@@ -604,7 +605,7 @@ def compose(notation, auto, stored, edges=(), parent=None, containers=(), contai
 def load(entries, view, known=roots.Roots()):
     """What the renderers use for a declared view (§3.2): (info, nodes, warnings). entries: gitio.layout_files of the
     workspace or the commit. info = {path, etag, source}: etag is the sha256 of the file's bytes ("absent": no file;
-    "unsafe": not a regular 100644 file, never read), source "file" | "auto" | "invalid". nodes: the stored boxes, or
+    "unsafe": not a regular 100644 file or one that cannot be read, never used), source "file" | "auto" | "invalid". nodes: the stored boxes, or
     None (no file, or an invalid one, which is ignored with a warning; the gate reports it as a Violation). Raises
     ValueError when the view's IRI has no layout path (a local name not `view-<lowercase stem>`, Q5)."""
     rel = path_for_view(view, known)
@@ -613,7 +614,8 @@ def load(entries, view, known=roots.Roots()):
         return {"path": rel, "etag": "absent", "source": "auto"}, None, []
     if e["data"] is None:
         return ({"path": rel, "etag": "unsafe", "source": "invalid"}, None,
-                [f"布局文件无效，已忽略：[layout-file-mode] {rel} 不是普通文件（mode {e['mode']}），没有读取"])
+                [f"布局文件无效，已忽略：[layout-file-mode] {rel} "
+                 f"{'读不了' if e['mode'] == 'unreadable' else '不是普通文件'}（mode {e['mode']}），没有读取"])
     info = {"path": rel, "etag": hashlib.sha256(e["data"]).hexdigest(), "source": "invalid"}
     try:
         obj = parse(e["data"])
