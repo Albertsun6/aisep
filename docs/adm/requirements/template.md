@@ -75,7 +75,7 @@
 
 - 第 1 节"尚未回答的问题"为空；第 2 节已有用户确认。
 - 每条 Must 需求至少聚合一条验收标准，验收标准可直接写成测试（Given/When/Then）。
-- 用了规格时，每条 Must 规格至少聚合一条验收标准；组织层需求 1.0 先标 Should，不标 Must，也不要留空（`requirements-40` 会报没有优先级）：`requirements-30` 只认需求直接聚合的验收标准，L4 追溯也只往下看一层，都不会经规格找到下面的验收标准和测试，标了 Must 而只经规格挂验收标准、没有直接聚合验收标准的，会一直报缺口。详见 `docs/adm/requirements/prompt.md` 完成标准。
+- 用了规格时，每条 Must 规格至少聚合一条验收标准；组织层需求 1.0 先标 Should，不标 Must，也不要留空（`requirements-40` 会报没有优先级）：`requirements-30` 只认需求直接聚合的验收标准，L4 追溯也只往下看一层，都不会经规格找到下面的验收标准和测试，类型就是 `am4:Requirement`（不是模型自定的子类）、标了 Must 而只经规格挂验收标准、没有直接聚合验收标准的，会一直报缺口。详见 `docs/adm/requirements/prompt.md` 完成标准。
 - `$PY tools/aisep.py gate $(find models/<slug> -name '*.ttl')` 结果为 PASS。此时 Must 级的"追溯缺口"Warning 允许存在（测试用例尚未编写），在本文档第 7 节列出；到"代码合并"关口前必须清零。
 - 通过**需求确认**关口评审（`docs/adm/governance/template.md`），产出一条 `aisep:gate aisep:GateRequirements` 的批准记录。
 
