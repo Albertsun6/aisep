@@ -444,9 +444,11 @@ def test_T35_status_does_not_rewrite_index(repo, wt):
     assert r["head"]["dirty"] is False and open(index, "rb").read() == before
 
 
-# ---------------------------------------------------------------- T35: a view whose member is undecidable (§5.8 step 4)
-# Members are put in the view's signature as ("^arch:inView", "<member>"), while `indeterminate` holds bare IRIs; the
-# view is undecidable when any member is, whichever side (base, headCommit, worktree) has that membership.
+# ---------------------------------------------------------------- T35: a view whose membership may be in a failed file
+# §5.8 step 4, by file (Albert 2026-12-05, replacing the by-member rule of #261): a view is undecidable when it already
+# is (a failed file's committed subject, or the R2-14 fallback), when a failed file's base or headCommit version has a
+# membership triple pointing to it, or when a membership headCommit has is in no parsed worktree file (it may have been
+# moved into the failed file). A member's other triples may be in another file than its membership triple.
 IN_VIEW = "https://meta.linked.archi/core#inView"
 VT = M + "vt"
 VIEW_BASE = {
@@ -489,7 +491,7 @@ def _iris(r):
 
 
 def test_T35_view_member_file_broken_makes_the_view_indeterminate(repo, vwt):
-    """(a) base and headCommit both have `:vmA arch:inView :vt` in vm.ttl, which is broken on disk."""
+    """(a) the failed file vm.ttl has `:vmA arch:inView :vt` in its base and headCommit versions."""
     _break(vwt, "vm.ttl")
     r = VW(repo)
     assert [f["file"] for f in r["failedFiles"]] == ["models/procurement/vm.ttl"]
@@ -498,7 +500,7 @@ def test_T35_view_member_file_broken_makes_the_view_indeterminate(repo, vwt):
 
 
 def test_T35_view_member_committed_after_base_then_broken(repo, vwt):
-    """(b) only headCommit has the membership: :vmNew was committed on the branch, then its file broken on disk."""
+    """(a), headCommit only: :vmNew and its membership were committed on the branch in nb.ttl, then nb.ttl broken."""
     _put(vwt, "nb.ttl", el("vmNew") + "\n:vmNew arch:inView :vt .\n")
     commit_all(vwt, "vmNew joins vt")
     _break(vwt, "nb.ttl")
@@ -507,8 +509,21 @@ def test_T35_view_member_committed_after_base_then_broken(repo, vwt):
     assert VT in r["indeterminate"] and VT not in _iris(r)          # base and worktree sides alone would say "unchanged"
 
 
+def test_T35_failed_file_committed_membership_counts_even_if_a_sound_file_repeats_it(repo, vwt):
+    """(a), headCommit only, by file: nb.ttl's committed version has `:vmNew arch:inView :vt`, and so does the sound
+    views/vt.ttl. headCommit and the worktree both have the membership (the supplementary rule does not fire); the
+    failed file's committed copy alone makes :vt undecidable."""
+    _put(vwt, "nb.ttl", el("vmNew") + "\n:vmNew arch:inView :vt .\n")
+    add(vwt, "\n:vmNew arch:inView :vt .\n", "views/vt.ttl")
+    commit_all(vwt, "vmNew joins vt, written twice")
+    _break(vwt, "nb.ttl")
+    r = VW(repo)
+    assert VT in r["indeterminate"] and VT not in _iris(r)
+
+
 def test_T35_view_member_left_after_base_then_broken(repo, vwt):
-    """Only the base has the membership: the branch took :vmA out of :vt, then vm.ttl was broken on disk."""
+    """(a), base only: the branch took :vmA out of :vt in vm.ttl (a commit), then vm.ttl was broken on disk (the
+    worktree may have written it back)."""
     edit(vwt, "vm.ttl", "\n:vmA arch:inView :vt .\n", "\n")
     commit_all(vwt, "vmA leaves vt")
     _break(vwt, "vm.ttl")
@@ -517,19 +532,24 @@ def test_T35_view_member_left_after_base_then_broken(repo, vwt):
     assert VT in r["indeterminate"] and VT not in _iris(r)
 
 
-def test_T35_view_member_added_in_worktree_of_a_broken_element(repo, vwt):
-    """Only the worktree has the membership (in the view file, which parses); the member's own file is broken."""
+def _view(r, iri=VT):
+    return next(i for i in r["items"] if i["iri"] == iri)
+
+
+def test_T35_member_broken_membership_added_in_a_sound_view_file_is_reported(repo, vwt):
+    """(b) the member's own file is broken, its new membership is in the view file, which parses: the view's signature
+    is decidable, so the real change is reported (#261 put the view in indeterminate here)."""
     add(vwt, "\n:vmOther arch:inView :vt .\n", "views/vt.ttl")
     _break(vwt, "other.ttl")
     r = VW(repo)
-    assert M + "vmOther" in r["indeterminate"]
-    assert VT in r["indeterminate"] and VT not in _iris(r)
+    assert M + "vmOther" in r["indeterminate"]                      # the member is undecidable (intermediate)
+    assert VT not in r["indeterminate"]
+    assert (_view(r)["change"], _view(r)["changedPredicates"]) == ("modified", [IN_VIEW])
 
 
-def test_T35_view_member_undecidable_through_rename_then_broken(repo, vwt):
-    """Mixed: the membership is in the view file (committed on the branch, so headCommit and worktree have it, the base
-    does not), and the member is undecidable only by the R2-14 fallback (its file renamed, then broken: no committed
-    version at the new path)."""
+def test_T35_member_undecidable_through_rename_membership_in_a_sound_file_is_reported(repo, vwt):
+    """(b), mixed: the membership is in the view file (committed on the branch, so the base lacks it), and the member is
+    undecidable only by the R2-14 fallback (its file renamed, then broken: no committed version at the new path)."""
     add(vwt, "\n:vmOther arch:inView :vt .\n", "views/vt.ttl")
     commit_all(vwt, "vmOther joins vt")
     git(vwt, "mv", "models/procurement/other.ttl", "models/procurement/other2.ttl")
@@ -537,7 +557,19 @@ def test_T35_view_member_undecidable_through_rename_then_broken(repo, vwt):
     r = VW(repo)
     assert [f["file"] for f in r["failedFiles"]] == ["models/procurement/other2.ttl"]
     assert M + "vmOther" in r["indeterminate"]
-    assert VT in r["indeterminate"] and VT not in _iris(r)
+    assert VT not in r["indeterminate"]
+    assert (_view(r)["change"], _view(r)["changedPredicates"]) == ("modified", [IN_VIEW])
+
+
+def test_T35_member_broken_unchanged_membership_in_a_sound_file_is_neither(repo, vwt):
+    """(b), nothing changed: the membership is in the view file on both sides, the member's own file is broken -> the
+    view is neither reported nor indeterminate (base = the branch commit that added the membership)."""
+    add(vwt, "\n:vmOther arch:inView :vt .\n", "views/vt.ttl")
+    commit_all(vwt, "vmOther joins vt")
+    _break(vwt, "other.ttl")
+    r = d(repo, {"worktree": "feat-v"}, base="feat-v", detail="items")
+    assert r["indeterminate"] == [M + "vmOther"]                    # the failure path ran; only the member is undecidable
+    assert VT not in _iris(r)
 
 
 def test_T35_view_membership_change_beside_an_unrelated_broken_file(repo, vwt):
@@ -578,3 +610,61 @@ def test_T35_view_is_not_made_indeterminate_through_an_elaboration(repo, vwt):
     assert VT not in r["indeterminate"]
     v = next(i for i in r["items"] if i["iri"] == VT)
     assert (v["change"], v["changedPredicates"]) == ("modified", [IN_VIEW])
+
+
+def test_T35_membership_moved_into_a_failed_file_makes_the_view_indeterminate(repo, vwt):
+    """(c) the supplementary rule: `:vmA arch:inView :vt` leaves the sound vm.ttl and is written into other.ttl, which is
+    then broken. headCommit has it, no parsed worktree file does: not "member removed", but undecidable."""
+    edit(vwt, "vm.ttl", "\n:vmA arch:inView :vt .\n", "\n")
+    add(vwt, "\n:vmA arch:inView :vt .\n", "other.ttl")
+    _break(vwt, "other.ttl")
+    r = VW(repo)
+    assert M + "vmA" not in r["indeterminate"]                      # the member itself is decidable (vm.ttl parses)
+    assert VT in r["indeterminate"] and VT not in _iris(r)
+
+
+def test_T35_membership_removed_by_a_commit_beside_a_broken_file_is_reported(repo, vwt):
+    """(c), the other side of the supplementary rule: a membership only the base has was removed by a commit; with an
+    unrelated broken file the view is still reported modified (the rule looks at headCommit, not at the base)."""
+    edit(vwt, "vm.ttl", "\n:vmA arch:inView :vt .\n", "\n")
+    commit_all(vwt, "vmA leaves vt")
+    _break(vwt, "other.ttl")
+    r = VW(repo)
+    assert r["indeterminate"] == [M + "vmOther"]                    # the failure path ran
+    assert (_view(r)["change"], _view(r)["changedPredicates"]) == ("modified", [IN_VIEW])
+
+
+def test_T35_failed_file_membership_of_another_view_leaves_this_view_alone(repo, vwt):
+    """(d) the failed file x.ttl has `:vmA arch:inView :vt2` (committed): :vt2 is undecidable, and so is :vmA (a subject
+    of x.ttl), but :vt's membership of :vmA is in the sound vm.ttl, so :vt's own real change is reported."""
+    _put(vwt, "views/vt2.ttl", f':vt2 a arch:Diagram ;\n    arch:inModel <{M}> ;\n    skos:prefLabel "另一张视图"@zh .\n')
+    _put(vwt, "x.ttl", "\n:vmA arch:inView :vt2 .\n")
+    commit_all(vwt, "vmA also in vt2")
+    _put(vwt, "nc.ttl", el("vmC") + "\n:vmC arch:inView :vt .\n")
+    _break(vwt, "x.ttl")
+    r = VW(repo)
+    assert {M + "vmA", M + "vt2"} <= set(r["indeterminate"])
+    assert VT not in r["indeterminate"]
+    assert (_view(r)["change"], _view(r)["changedPredicates"]) == ("modified", [IN_VIEW])
+
+
+def test_T35_broken_view_file_keeps_the_view_indeterminate(repo, vwt):
+    """(i) views/vt.ttl has no membership triple (:vt's membership is in vm.ttl); broken, :vt is undecidable as the
+    failed file's committed subject, not "own triples removed"."""
+    _break(vwt, "views/vt.ttl")
+    r = VW(repo)
+    assert r["indeterminate"] == [VT] and VT not in _iris(r)
+
+
+def test_T35_views_do_not_cascade(repo, vwt):
+    """Not done on purpose: :vt is undecidable (its file broken), and :vt is a member of :vt2 through a triple in the
+    sound views/vt2.ttl; :vt2 is not made undecidable, and its own label change is reported."""
+    _put(vwt, "views/vt2.ttl", f':vt2 a arch:Diagram ;\n    arch:inModel <{M}> ;\n    skos:prefLabel "上层视图"@zh .\n'
+                               "\n:vt arch:inView :vt2 .\n")
+    commit_all(vwt, "vt in vt2")
+    edit(vwt, "views/vt2.ttl", '"上层视图"@zh', '"上层视图（改）"@zh')
+    _break(vwt, "views/vt.ttl")
+    r = d(repo, {"worktree": "feat-v"}, base="feat-v", detail="items")  # base = the commit that has :vt2
+    assert r["indeterminate"] == [VT]
+    v2 = _view(r, M + "vt2")
+    assert (v2["change"], v2["changedPredicates"]) == ("modified", [SKOS_PREF])

@@ -161,10 +161,13 @@ def _parse_side(files, side, commit):
 
 
 def _subjects(data):
+    """A committed file's subject IRIs, and the views its membership triples (named member arch:inView view) point to."""
     try:
-        return {q.subject.value for q in ox.parse(data, format=ox.RdfFormat.TURTLE) if isinstance(q.subject, ox.NamedNode)}
+        quads = [q for q in ox.parse(data, format=ox.RdfFormat.TURTLE) if isinstance(q.subject, ox.NamedNode)]
     except SyntaxError:
-        return set()
+        return set(), set()
+    return ({q.subject.value for q in quads},
+            {q.object.value for q in quads if q.predicate.value == IN_VIEW and isinstance(q.object, ox.NamedNode)})
 
 
 # ---------------------------------------------------------------- reading the worktree (§5.8 step 4)
@@ -307,20 +310,21 @@ def model_diff(cfg, head, base=None, mainRef=None, detail="summary", model=None,
         H = Side(parsed)
         if failed:
             committed = gitio.commit_files(root, head_commit, prefixes)
+            views = set()  # views whose membership triples may be in a failed file (Albert 2026-12-05: by file)
             for f in failed:  # the failed file's subjects as committed are undecidable, never "removed"
                 for src in (base_files.get(f["file"]), committed.get(f["file"])):
                     if isinstance(src, bytes):
-                        indeterminate |= _subjects(src)
+                        subjects, targets = _subjects(src)
+                        indeterminate |= subjects
+                        views |= targets  # a membership the failed file had in base or headCommit
             HC = Side({p: _parse(d) for p, d in committed.items() if isinstance(d, bytes) and _ok(d)})
             # renamed-then-broken, or moved into the broken file: anything committed but not in a parsed head file
             indeterminate |= {k for k in set(B.sig) | set(HC.sig) if k not in H.sig}
-            # a view with an undecidable member, on any side, is undecidable too (the membership may be in that file);
-            # membership items keep the member as str(NamedNode) = "<IRI>", indeterminate holds bare IRIs
-            members = {f"<{k}>" for k in indeterminate}
-            for side in (B, HC, H):
-                for v, sig in side.sig.items():
-                    if any(p == "^" + IN_VIEW and o in members for p, o in sig):
-                        indeterminate.add(v)
+            # a membership headCommit has and no parsed head file has: removed, or moved into a failed file (no
+            # "member removed"); one only the base has was removed by a commit and is reported; new ones are reported
+            views |= {v for v, sig in HC.sig.items()
+                      if any(p == "^" + IN_VIEW and (p, o) not in H.sig.get(v, ()) for p, o in sig)}
+            indeterminate |= views  # by file, not by member: a member's other triples may be in another file
             # a specification whose elaboration is undecidable is undecidable too (its signature may lie in that file)
             for side in (B, HC, H):
                 for rel, targets in side.elaborates.items():
