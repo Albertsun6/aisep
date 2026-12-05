@@ -327,10 +327,10 @@ def test_mode_000_layout_file_is_a_violation_not_internal(repo, tmp_path):
     assert svg == plain_cli and "9000" not in dout
 
 
-# other broken layout files around CREL in path order (one before it, four after it): skipping the gone file must not
+# other broken layout files around CREL in path order (two before it, two after it): skipping the gone file must not
 # drop the files after it from the list
-AROUND = ["models/procurement/views/a-before.layout.json", UREL, "models/procurement/views/r-after.layout.json",
-          "models/procurement/views/s-after.layout.json", "models/procurement/views/t-after.layout.json"]
+AROUND = ["models/procurement/views/gone.layout.json", "models/procurement/views/other.layout.json", UREL,
+          "models/procurement/views/v1.layout.json"]
 
 
 @pytest.mark.parametrize("step", ["lstat", "read"])
@@ -342,7 +342,7 @@ def test_layout_file_gone_before_it_is_read_is_no_file(repo, monkeypatch, step):
         put(repo, rel, b"not json")
     g = T.model_gate(CFG, repo=str(repo))
     assert os.path.basename(CREL) not in os.listdir(os.path.join(repo, os.path.dirname(CREL)))  # it was there
-    assert sorted(AROUND + [CREL]) == [AROUND[0], CREL] + AROUND[1:]  # CREL is the second one in path order
+    assert sorted(AROUND + [CREL]) == AROUND[:2] + [CREL] + AROUND[2:]  # CREL is in the middle in path order
     assert g["result"] == "FAIL"
     assert [(f["severity"], f["rule"], f["file"]) for f in layout_findings(g)] == [
         ("Violation", "layout-json", rel) for rel in AROUND]
