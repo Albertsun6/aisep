@@ -62,6 +62,7 @@
 |---|---|---|---|
 
 <!-- Must 级需求到需求管理/测试阶段必须有 aisep:AcceptanceCriterion + aisep:TestCase，否则 L4 报追溯缺口。
+     打算到需求阶段拆成规格的组织层需求，1.0 先标 Should，缺了就不上线的那部分到需求阶段落到 Must 规格上；不拆规格的照旧标 Must。
      参考例子：models/procurement/am4.ttl 的 :reqTwoLevelApproval，models/procurement/verification.ttl。 -->
 
 ## 8. 待决问题与风险
