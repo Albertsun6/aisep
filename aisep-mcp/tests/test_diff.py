@@ -623,6 +623,21 @@ def test_T35_membership_moved_into_a_failed_file_makes_the_view_indeterminate(re
     assert VT in r["indeterminate"] and VT not in _iris(r)
 
 
+def test_T35_one_membership_moved_into_a_failed_file_while_another_member_stays(repo, vwt):
+    """(c), per membership, not per view: :vt keeps a sound member (:vmOther, committed in views/vt.ttl) while
+    `:vmA arch:inView :vt` is moved, uncommitted, into a new file that is then broken. That one membership is in no
+    parsed worktree file, so :vt is undecidable even though the worktree still shows it with a member."""
+    add(vwt, "\n:vmOther arch:inView :vt .\n", "views/vt.ttl")
+    commit_all(vwt, "vmOther joins vt")
+    edit(vwt, "vm.ttl", "\n:vmA arch:inView :vt .\n", "\n")
+    _put(vwt, "newf.ttl", "\n:vmA arch:inView :vt .\n")
+    _break(vwt, "newf.ttl")
+    r = VW(repo)
+    assert [f["file"] for f in r["failedFiles"]] == ["models/procurement/newf.ttl"]
+    assert r["indeterminate"] == [VT]                               # both members are decidable; only :vt is not
+    assert VT not in _iris(r)
+
+
 def test_T35_membership_removed_by_a_commit_beside_a_broken_file_is_reported(repo, vwt):
     """(c), the other side of the supplementary rule: a membership only the base has was removed by a commit; with an
     unrelated broken file the view is still reported modified (the rule looks at headCommit, not at the base)."""

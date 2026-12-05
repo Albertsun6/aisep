@@ -321,7 +321,9 @@ def model_diff(cfg, head, base=None, mainRef=None, detail="summary", model=None,
             # renamed-then-broken, or moved into the broken file: anything committed but not in a parsed head file
             indeterminate |= {k for k in set(B.sig) | set(HC.sig) if k not in H.sig}
             # a membership headCommit has and no parsed head file has: removed, or moved into a failed file (no
-            # "member removed"); one only the base has was removed by a commit and is reported; new ones are reported
+            # "member removed"). One only the base has (removed by a commit), or one only the worktree has in a parsed
+            # file, does not by itself make v undecidable, unless the base one is in a failed file's base version
+            # (above); but once v is undecidable for any reason, none of its membership changes is reported
             views |= {v for v, sig in HC.sig.items()
                       if any(p == "^" + IN_VIEW and (p, o) not in H.sig.get(v, ()) for p, o in sig)}
             indeterminate |= views  # by file, not by member: a member's other triples may be in another file
