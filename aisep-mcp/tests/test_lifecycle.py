@@ -1,5 +1,5 @@
 """全生命周期骨架 A1–A7 与报价小应用 F4 的正反例（docs/lifecycle.md；一条命令：tools/lifecycle.py selftest）。
-反例共 51 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
+反例共 52 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
 模型夹具写在这里，不动 models/；仓库夹具都在 tmp_path 里。"""
 import copy, importlib.util, json, math, os, re, shutil, subprocess, sys, tomllib
 from datetime import datetime, timezone
@@ -379,6 +379,37 @@ def test_a4_architecture_changed_after_approval_bad(tmp_path, monkeypatch):
     assert check() == []
     commit_all(repo, "批后改应用")
     assert check() == arch_gaps("bc")
+
+
+def test_a4_specification_rehung_after_approval_bad(tmp_path, monkeypatch):
+    """应用直接实现的是一条规格（req0 改成 aisep:Specification，由组织层需求 :orgA 经 aisep:Elaboration 具体化），两个关口都批了；
+    之后把具体化换到 :orgB：release-check 与合并检查共用签名，具体化算进规格（ADR-016 2026-12-05 补记），所以报规格；
+    只改具体化的标签不报，同一关口在新提交上重批规格后不报。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    repo, _ = model_repo(tmp_path / "r")
+    m = repo / "models" / "fx" / "m.ttl"
+    text = m.read_text(encoding="utf-8")
+    assert text.count(":req0 a am4:Requirement ;") == 1
+    m.write_text(text.replace(":req0 a am4:Requirement ;", ":req0 a aisep:Specification ;") + "".join(
+        f":{x} a am4:Requirement ; arch:inModel <{BASE}> ; skos:prefLabel \"组织层需求 {x}\"@zh .\n" for x in ("orgA", "orgB"))
+        + f":elab0 a aisep:Elaboration ; arch:inModel <{BASE}> ; arch:source :orgA ; arch:target :req0 .\n", encoding="utf-8")
+    ev = commit_all(repo, "应用实现的是规格")
+    approve_requirements(repo, ev)
+    approve_requirements(repo, ev, ARCH0, gate="GateArchitecture", hour=11)
+    check = lambda: lifecycle.release_problems(str(repo), BASE + "r0")
+    assert check() == []
+    text = m.read_text(encoding="utf-8")
+    assert text.count("arch:source :orgA ; arch:target :req0 .") == 1
+    m.write_text(text.replace("arch:source :orgA ; arch:target :req0 .",
+                              "arch:source :orgA ; arch:target :req0 ; skos:prefLabel \"具体化\"@zh ."), encoding="utf-8")
+    commit_all(repo, "批后只改具体化的标签")
+    assert check() == []
+    m.write_text(m.read_text(encoding="utf-8").replace("arch:source :orgA ; arch:target :req0", "arch:source :orgB ; arch:target :req0"),
+                 encoding="utf-8")
+    rehung = commit_all(repo, "批后把规格换挂到 :orgB")
+    assert check() == ["需求关口没批过现在这份内容：lifecycle-fixture:req0"]
+    approve_requirements(repo, rehung, hour=12)
+    assert check() == []
 
 
 def test_a4_architecture_new_service_after_model_approval_bad(tmp_path, monkeypatch):

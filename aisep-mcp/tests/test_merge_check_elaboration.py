@@ -163,6 +163,30 @@ def test_module_subclass_of_elaboration_counts(t):
     assert not [p for p in check(t, a) if p["reason"] in ("unapproved-change-to-approved", "approved-content-drifted")]
 
 
+def test_module_subclass_declared_only_in_the_pr_counts(t):
+    """The subclass is declared by the PR itself (only M's closure knows it) and used for a second elaboration of the
+    Approved :specX: the merge check folds it by the closure of T and M, not T alone."""
+    _baseline(t)
+    t.write("modules/ext-verification/onto.ttl",
+            "\naisep:LateElaboration rdfs:subClassOf aisep:Elaboration ;\n"
+            "    skos:prefLabel \"后加具体化\"@zh , \"Late elaboration\"@en .\n", "a")
+    t.write(ELAB, _rel("elabLate", "aisep:LateElaboration", "reqOrgB", "specX"), "a")
+    h = t.commit_all("declare aisep:LateElaboration and hang :specX under :reqOrgB with it")
+    p = check(t, h)
+    assert hits(p, "unapproved-change-to-approved"), p
+    assert {x["reason"] for x in p} == {"unapproved-change-to-approved"}, p
+
+
+def test_fold_goes_into_the_target_only(t):
+    """Both source requirements are Approved too: re-sourcing :elabX changes :specX only, so a record covering :specX
+    alone is enough (G4-4 still holds for the requirements at the source end)."""
+    _baseline(t, approve=("reqOrgA", "reqOrgB", "specX"))
+    h = CHANGES["resource-source"](t)
+    assert {x.get("iri") for x in check(t, h)} == {SPEC_X}
+    a, _, _ = t.approve("GateRequirements", ["specX"], evidence=h)
+    assert check(t, a) == []
+
+
 def test_whole_model_approval_still_reports_the_model(t):
     _baseline(t, approve=(f"<{M}>",))
     h = CHANGES["resource-source"](t)
@@ -208,6 +232,24 @@ def test_model_diff_reports_the_specification_modified(t, change):
     assert it and it["change"] == "modified" and it["kind"] == "element", it
     assert it["changedPredicates"] == [ELABORATION], it
     assert it["files"]["head"] == [SPEC], it  # the specification's own file: the gate page groups by it
+
+
+def test_model_diff_re_sourcing_changes_only_the_elaboration_and_its_target(t):
+    _baseline(t, approve=())
+    r = _diff(t, CHANGES["resource-source"](t))
+    assert sorted(i["iri"] for i in r["items"]) == [M + "elabX", SPEC_X], r["items"]
+
+
+def test_model_diff_follows_the_model_file_subclass_chain(t):
+    """Two-level chain declared in the model file (:DeepElab ⊑ :OrgElab ⊑ aisep:Elaboration): model_diff does not load
+    the ontology, so only the model-file chain (diff.Side.chain) makes :DeepElab an elaboration there."""
+    _baseline(t, elab_type=":DeepElab", approve=(),
+              schema="\n:OrgElab <http://www.w3.org/2000/01/rdf-schema#subClassOf> aisep:Elaboration ;\n"
+                     "    skos:prefLabel \"组织具体化\"@zh .\n"
+                     "\n:DeepElab <http://www.w3.org/2000/01/rdf-schema#subClassOf> :OrgElab ;\n"
+                     "    skos:prefLabel \"深一层具体化\"@zh .\n")
+    it = _item(_diff(t, CHANGES["resource-source"](t)))
+    assert it and it["change"] == "modified" and it["changedPredicates"] == [ELABORATION], it
 
 
 def test_model_diff_triples_name_the_elaboration_and_its_source(t):
