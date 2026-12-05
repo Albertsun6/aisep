@@ -202,6 +202,18 @@ def test_module_link_through_a_model_link_fails_closed(repo):
         assert open(os.path.join(snap, "modules/zz.ttl")).read() == SECRET
 
 
+def test_module_links_pointing_at_each_other_are_refused_as_a_loop(repo):
+    """Links that point at each other, all inside the snapshot and none under models/, cannot be resolved either: the
+    same refusal, and the message names the loop rather than sending the reader to models/ alone."""
+    for name, to in (("zloop-a", "zloop-b"), ("zloop-b", "zloop-a"), ("zloop-c", "zloop-a")):
+        os.symlink(to, repo / "vendor" / name)
+    commit_all(repo, "links")
+    with pytest.raises(AisepError) as e:
+        tools.model_gate(CFG, repo=str(repo), ref="HEAD")
+    assert as_raised(e) == refused("vendor/zloop-c")
+    assert "绕成环的链接（几个链接互相指向，或要经过 models/ 里的链接才到目标）" in e.value.message
+
+
 def member(name, type_, linkname="", mode=0o644):
     m = tarfile.TarInfo(name)
     m.type, m.linkname, m.mode = type_, linkname, mode
@@ -273,6 +285,26 @@ def test_merge_gate_of_a_commit_still_refuses(repo, tmp_path):
         mergecheck._gate(str(repo), c)
     assert as_raised(e) == refused("models/procurement/notes.md")
     assert tools.model_gate(CFG, repo=str(repo), ref=c)["result"] == "PASS"  # the read tool does not
+
+
+def test_merge_check_evidence_gate_refusal_is_evidence_gate_failed(template, tmp_path):
+    """Check 3 runs the gate of each Approved record's evidence commit. A link there that leaves the snapshot, gone again
+    from the target and the merge result (so nothing else loads it), is refused as evidence-gate-failed, not check-error."""
+    t = Topo(template, tmp_path)
+    t.checkout("main")
+    os.symlink("/etc/hosts", t.root / "models/procurement/notes.md")
+    t.commit_all("link on main")
+    t.checkout("main", new="feat/x")
+    h = t.add_element("newThing", "新东西")
+    a, _, _ = t.approve("GateArchitecture", ["newThing"], evidence=h)
+    t.checkout("main")
+    t.git("rm", "-q", "models/procurement/notes.md")
+    t.commit_all("drop the link")
+    t.checkout("feat/x")
+    problems = mergecheck.merge_check(str(t.root), a, "refs/heads/main", head_ref="feat/x", now=NOW)
+    assert [p["reason"] for p in problems] == ["evidence-gate-failed"], problems
+    assert problems[0]["message"] == (f"evidence {h[:7]} 跑不了 gate：提交 {h[:7]} 的 models/procurement/notes.md "
+                                      "是指向快照外的链接，拒绝读取这个提交")
 
 
 @pytest.mark.parametrize("rel", ["models/procurement/zlink.ttl", "vendor/zlink.ttl"])

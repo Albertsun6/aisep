@@ -228,23 +228,24 @@ def _inert_model_links(member, dest):
     """extractall filter: a symlink under models/ is written as a link to itself, whatever its committed target, so
     read_file answers UnsafeFile("symlink") as in the workspace and anything else that opens it gets ELOOP. Every
     other check is tarfile's data filter, unchanged: links outside models/ that leave the snapshot are still refused,
-    and so are those whose way leads through a link under models/ (ELOOP there, raised as _ThroughModelLink)."""
+    and so are those it cannot resolve because the way loops (ELOOP, raised as _LinkLoop): links that point at each
+    other, or whose way leads through a link under models/ (each of those now points at itself)."""
     if member.issym() and member.name.split("/")[0] == "models":
         member = member.replace(linkname=os.path.basename(member.name), deep=False)
     try:
         return tarfile.data_filter(member, dest)
     except OSError as e:
         if member.issym() and e.errno == errno.ELOOP:
-            raise _ThroughModelLink(member) from None
+            raise _LinkLoop(member) from None
         raise
 
 
-class _ThroughModelLink(tarfile.FilterError):
-    """A link outside models/ whose target is reached only through a link under models/ (which lost its target)."""
+class _LinkLoop(tarfile.FilterError):
+    """A link outside models/ whose way loops: through links pointing at each other, or a link under models/."""
 
     def __init__(self, tarinfo):
         self.tarinfo = tarinfo
-        super().__init__(f"{tarinfo.name!r} leads through a link under models/")
+        super().__init__(f"{tarinfo.name!r} loops (links pointing at each other, or a link under models/ on the way)")
 
 
 @contextlib.contextmanager
@@ -306,7 +307,8 @@ def snapshot(repo, commit, inert_links=False):
             try:
                 tar.extractall(tmp, filter=_inert_model_links if inert_links else "data")
             except tarfile.FilterError as e:  # refused as before; the answer is a structured error, not INTERNAL
-                what = "要经过 models/ 里的链接才到目标的链接" if isinstance(e, _ThroughModelLink) else "指向快照外的链接"
+                what = ("解析时绕成环的链接（几个链接互相指向，或要经过 models/ 里的链接才到目标）" if isinstance(e, _LinkLoop)
+                        else "指向快照外的链接")
                 raise AisepError("PATH_OUTSIDE_ROOT", f"提交 {commit[:7]} 的 {e.tarinfo.name} 是{what}，拒绝读取这个提交",
                                  hint="把这个链接换成普通文件或删掉后再提交",
                                  details={"file": e.tarinfo.name, "reason": "link-outside-snapshot"}) from None
