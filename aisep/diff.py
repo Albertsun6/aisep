@@ -189,10 +189,10 @@ def _names(texts, iri):
     continue a Turtle local name (so `:vt` is not found in `:vt2`). A heuristic on the raw text: any other way of
     writing the view is missed, for example a file cut off before or inside the view's name (written half-way), a
     relative IRI under @base, a local name written with \\ escapes, a full IRI written with \\u escapes, or a prefix
-    that ends elsewhere in the IRI (the view is then reported as before: member removed; %hh stays in the IRI as
-    written, so it is matched). A mention in a
-    comment or a literal counts (the safe direction). A failed file that could not be read (a symlink, not a regular
-    file) counts as naming every view (the safe direction: its content is unknown)."""
+    that ends elsewhere in the IRI (the membership is then compared with the base as usual: one the base has is
+    reported as a removed member, one only headCommit has is no change of the view; %hh stays in the IRI as written,
+    so it is matched). A mention in a comment or a literal counts (the safe direction). A failed file that could not be
+    read (a symlink, not a regular file) counts as naming every view (the safe direction: its content is unknown)."""
     local = iri.rstrip("/").rsplit("/", 1)[-1].rsplit("#", 1)[-1]
     pat = re.compile("<" + re.escape(iri) + ">" + ("|:" + re.escape(local) + _LOCAL_END if local else ""))
     return any(t is None or pat.search(t) for t in texts)
@@ -350,8 +350,9 @@ def model_diff(cfg, head, base=None, mainRef=None, detail="summary", model=None,
             indeterminate |= {k for k in set(B.sig) | set(HC.sig) if k not in H.sig}
             # a membership the base or headCommit has and no parsed head file has: removed, or moved into a failed file.
             # It makes v undecidable only when a failed file's worktree text names v (LEX-A, Albert 2026-12-05: a
-            # heuristic, see _names); otherwise it is reported as removed. One only the worktree has, in a parsed file,
-            # never does; but once v is undecidable for any reason, none of its membership changes is reported
+            # heuristic, see _names); otherwise it is compared with the base as usual: reported as removed if the base
+            # has it, no change of v if only headCommit has it. One only the worktree has, in a parsed file, never
+            # does; but once v is undecidable for any reason, none of its membership changes is reported
             texts = [_text(head_files[f["file"]]) for f in failed]
             views |= {v for v, sig in list(B.sig.items()) + list(HC.sig.items())
                       if any(p == "^" + IN_VIEW and (p, o) not in H.sig.get(v, ()) for p, o in sig)

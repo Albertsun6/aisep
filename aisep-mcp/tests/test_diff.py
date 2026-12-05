@@ -689,7 +689,8 @@ def test_T35_views_do_not_cascade(repo, vwt):
 # ---------------------------------------------------------------- T35: (iii) LEX-A, a failed file that names the view
 # Albert 2026-12-05: a membership the base or headCommit has and no parsed worktree file has makes :vt undecidable only
 # when a failed file's worktree text names :vt as a whole word (`<…vt>`, or `:vt` / `p:vt` not followed by a character
-# that continues a Turtle local name); otherwise the view is reported (member removed), as before.
+# that continues a Turtle local name); otherwise the membership is compared with the base as usual: one the base has is
+# reported (member removed), one only headCommit has is no change of the view.
 A_VT = "\n:vmA arch:inView :vt .\n"
 
 
@@ -869,6 +870,7 @@ def test_T35_lex_a_backslash_escape_is_missed(repo, vwt):
 # file does not name :vt and the uncommitted removal from :vt is reported, not hidden.
 @pytest.mark.parametrize("written", [
     pytest.param(":vt%41", id="pct"), pytest.param(":vt\\~x", id="esc"), pytest.param(":vt:x", id="colon"),
+    pytest.param(":vt-x", id="dash"), pytest.param(":vt_x", id="underscore"),
     pytest.param(":vté", id="e-acute"), pytest.param(":vt·", id="middot"),
     pytest.param(":vt́", id="combining"), pytest.param(":vt视图", id="cjk"),
     pytest.param(f"<{M}vt2>", id="full-iri-vt2"), pytest.param(":VT", id="upper")])
@@ -915,6 +917,34 @@ def test_T35_lex_a_membership_only_headcommit_has_counts(repo, vwt):
     r = VW(repo)
     assert [f["file"] for f in r["failedFiles"]] == ["models/procurement/newf.ttl"]
     assert r["indeterminate"] == [VT] and r["items"] == []
+
+
+# A membership only headCommit has (the branch commits `:vmOther arch:inView :vt` in other.ttl; the base never had it),
+# then removed from other.ttl in the worktree, uncommitted: relative to the base nothing about :vt changed. Deleted
+# beside an unrelated broken file, or moved into a new broken file the text match misses (cut at `:v`), the view is not
+# reported (no "member removed"); moved into a new broken file that names :vt, :vt is undecidable.
+@pytest.mark.parametrize("how", ["delete", "move-cut", "move-named"])
+def test_T35_lex_a_membership_only_headcommit_has_is_no_change_when_missed(repo, vwt, how):
+    t = "\n:vmOther arch:inView :vt .\n"
+    add(vwt, t, "other.ttl")
+    commit_all(vwt, "vmOther joins vt")
+    assert t.strip() in git(vwt, "show", "HEAD:models/procurement/other.ttl")       # headCommit has it ...
+    assert t.strip() not in git(repo, "show", "main:models/procurement/other.ttl")  # ... the base does not
+    edit(vwt, "other.ttl", t, "\n")
+    if how == "delete":
+        _break(vwt, "rel.ttl")                                    # unrelated: rel.ttl does not mention :vt
+    elif how == "move-cut":
+        _put(vwt, "newf.ttl", "\n:vmOther arch:inView :v")        # cut inside the view's name
+    else:
+        _put(vwt, "newf.ttl", t)
+        _break(vwt, "newf.ttl")
+    r = VW(repo)
+    failed = "rel.ttl" if how == "delete" else "newf.ttl"
+    assert [f["file"] for f in r["failedFiles"]] == ["models/procurement/" + failed]   # the failure path ran
+    named = diff._names([open(vwt / "models/procurement" / failed, encoding="utf-8").read()], VT)
+    assert named is (how == "move-named")
+    assert r["indeterminate"] == {"delete": [REL], "move-cut": [], "move-named": [VT]}[how]
+    assert r["items"] == []
 
 
 @pytest.mark.parametrize("text,brk", [
