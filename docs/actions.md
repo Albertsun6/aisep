@@ -33,7 +33,7 @@
 - 改关系类型或端点：删掉旧关系（`model_remove`），再新建一条（`model_add_relationship`），IRI 跟着变。
 - 新建模型目录和 `arch:Model` 声明：手写。
 - 新建视图、增删视图成员：用 `model_add_view`、`model_update_view_members`（接口文档 §5.18、§5.19，只在编码代理画像 agent）；视图写不经动作（基本动作集合是封闭的）。`arch:inView` 不能经 `model_set_attributes` 或 `model_add_element` 的 `attributes` 写（`INVALID_ARGUMENT`）。改视图的视点仍用 `model_set_attributes`，删视图用 `model_remove`。
-- 布局：没有写工具。
+- 布局（ArchiMate、C4 声明视图的 `models/<slug>/views/<主干>.layout.json`）：用 `view_set_layout`（接口文档 §5.20，编码代理与工作台两个画像都有），它不是基本动作，不碰 `.ttl`、不进语义模型。与上面的 `model_*` 写工具不同的地方：自己提交，一次调用最多一个提交，提交里只有这一个布局文件；`branch` 不能是默认分支，且须有检出的工作区，该工作区要与分支顶端完全一致（`model_*` 写过还没提交的改动也算不一致，报 `DIRTY_WORKTREE`，先提交再存布局）；没有 `dryRun`，`ifMatch` 取 `model_render_view` 的 `layout.etag`，不符报 `CONFLICT`。删布局传 `layout` 为 `null`，回到自动布局；`model_remove` 删视图时不动布局文件。
 
 ## 2. 属性值怎么写
 
