@@ -24,7 +24,7 @@ Not covered here: the concurrent-commit window of step 7 (needs an injection poi
 `.git/worktrees/<n>/gitdir` pointing into another repository, two models on one branch (R2-18: the fixture has one model),
 the replay "after a lost response" beyond a plain second call (the server cannot tell them apart by design).
 """
-import os, subprocess
+import errno, os, subprocess
 from datetime import datetime, timezone
 
 import pytest
@@ -362,6 +362,135 @@ def test_T26_orphan_record_file(t, staged):
     e = ra_err("DIRTY_WORKTREE", t, head=h)
     if not pending(e):
         assert e.details.get("orphanApproval") is True
+
+
+# step 7 when a model file cannot be read (parseneg 第 8 格): still DIRTY_WORKTREE, never an uncaught OSError (→ INTERNAL)
+
+def _read_fault(monkeypatch, t, rel, kind):
+    """Make reading `rel` from the worktree fail the way `kind` says; other files read as usual."""
+    from aisep import gitio
+    if kind == "mode000":
+        if os.geteuid() == 0:
+            pytest.skip("root 不受文件权限限制，权限 000 造不出读失败")
+        os.chmod(t.path(rel), 0)
+        return
+    orig = gitio.read_file
+
+    def read_file(root, relpath):
+        if relpath == rel and os.path.realpath(root) == os.path.realpath(t.root):
+            if kind == "vanished":  # deleted between listing (model_files) and reading
+                os.remove(os.path.join(root, relpath))
+            else:
+                raise OSError(errno.EIO, "Input/output error", relpath)
+        return orig(root, relpath)
+    monkeypatch.setattr(gitio, "read_file", read_file)
+
+
+READ_FAULTS = [("mode000", {"reason": "unreadable", "errno": "EACCES"}), ("vanished", {"reason": "vanished"}),
+               ("eio", {"reason": "unreadable", "errno": "EIO"})]
+
+
+@pytest.mark.parametrize("kind,reason", READ_FAULTS)
+def test_T26_dirty_committed_ttl_unreadable(t, monkeypatch, kind, reason):
+    from aisep import approval
+    from aisep.errors import AisepError
+    h = feature(t)
+    _read_fault(monkeypatch, t, AM4, kind)
+    try:
+        d = approval._dirty(str(t.root), h)
+    finally:
+        if kind == "mode000":
+            os.chmod(t.path(AM4), 0o644)
+    assert d == {"files": [AM4], "readErrors": [{"file": AM4, **reason}]}
+    if kind == "vanished":
+        git(t.root, "checkout", "-q", "--", AM4)
+    _read_fault(monkeypatch, t, AM4, kind)
+    n = commits(t)
+    try:
+        with pytest.raises(AisepError) as ei:
+            approval.governance_record_approval(cfg(t), **kw(t, head=h))
+    finally:
+        if kind == "mode000":
+            os.chmod(t.path(AM4), 0o644)
+    assert ei.value.code == "DIRTY_WORKTREE", ei.value
+    assert ei.value.details == {"files": [AM4], "readErrors": [{"file": AM4, **reason}]}
+    assert "details.readErrors" in ei.value.hint, ei.value.hint
+    assert commits(t) == n
+    assert t.git("status", "--porcelain", "--untracked-files=all", "--", GOV) == ""
+
+
+@pytest.mark.parametrize("kind,reason", READ_FAULTS)
+def test_T26_dirty_unreadable_mcp_not_internal(t, monkeypatch, kind, reason):
+    """The same through the MCP shell (server.call wraps any uncaught exception as INTERNAL): DIRTY_WORKTREE, and the
+    readErrors detail shows the refusal came from the read failure, not from an ordinary difference."""
+    from aisep import server
+    h = feature(t)
+    _read_fault(monkeypatch, t, AM4, kind)
+    args = {k: v for k, v in kw(t, head=h).items() if k != "now"}
+    n = commits(t)
+    try:
+        r = server.call(cfg(t), F, args)
+    finally:
+        if kind == "mode000":
+            os.chmod(t.path(AM4), 0o644)
+    assert r.is_error, r.structured_content
+    err = r.structured_content["error"]
+    assert err["code"] == "DIRTY_WORKTREE", err
+    assert err["details"]["readErrors"] == [{"file": AM4, **reason}], err
+    assert commits(t) == n
+
+
+@pytest.mark.parametrize("kind,reason", READ_FAULTS)
+def test_T26_dirty_unreadable_plus_other_change_hint(t, monkeypatch, kind, reason):
+    """A read failure together with an ordinary uncommitted change: both files are in details.files, and the hint
+    names both remedies (restore the file, commit or clean the rest), so one retry after following it can pass."""
+    from aisep import approval
+    from aisep.errors import AisepError
+    h = feature(t)
+    other = "models/procurement/governance.ttl"
+    t.write(other, "\n# uncommitted\n", "a")
+    _read_fault(monkeypatch, t, AM4, kind)
+    n = commits(t)
+    try:
+        with pytest.raises(AisepError) as ei:
+            approval.governance_record_approval(cfg(t), **kw(t, head=h))
+    finally:
+        if kind == "mode000":
+            os.chmod(t.path(AM4), 0o644)
+    assert ei.value.code == "DIRTY_WORKTREE", ei.value
+    assert ei.value.details == {"files": sorted([AM4, other]), "readErrors": [{"file": AM4, **reason}]}
+    assert "details.readErrors" in ei.value.hint and "先提交或清理" in ei.value.hint, ei.value.hint
+    assert commits(t) == n
+
+
+@pytest.mark.parametrize("kind,reason", READ_FAULTS)
+def test_T26_dirty_untracked_ttl_unreadable_still_refused(t, monkeypatch, kind, reason):
+    """Design choice: an untracked .ttl that cannot be read is refused too; when it vanished between listing and
+    reading it is in neither HEAD nor the disk map, yet the call is still refused (no read failure is taken as
+    "clean"); dropping the readErrors check makes the vanished case pass."""
+    from aisep import approval
+    h = feature(t)
+    rel = "models/procurement/extra.ttl"
+    t.write(rel, PREFIXES)
+    _read_fault(monkeypatch, t, rel, kind)
+    try:
+        d = approval._dirty(str(t.root), h)
+    finally:
+        if kind == "mode000":
+            os.chmod(t.path(rel), 0o644)
+    assert d == {"files": [rel], "readErrors": [{"file": rel, **reason}]}
+    assert os.path.lexists(t.path(rel)) == (kind != "vanished")
+
+
+def test_T26_dirty_symlinked_ttl_unchanged_shape(t):
+    """Kept as before: a model file that is a symlink (gitio.UnsafeFile, itself an OSError) is a plain difference with
+    no readErrors entry; the new OSError branches must not swallow it."""
+    from aisep import approval
+    h = feature(t)
+    t.write("models/procurement/am4-copy.txt", t.read(AM4))
+    os.remove(t.path(AM4))
+    os.symlink("am4-copy.txt", t.path(AM4))
+    assert approval._dirty(str(t.root), h) == {"files": [AM4]}
 
 
 # ================================================================== refusals of the input table (no commit, no file)

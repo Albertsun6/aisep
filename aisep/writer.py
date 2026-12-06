@@ -287,6 +287,12 @@ class Workspace:
                 if str(e) == "symlink":  # a link anywhere in the model tree would let the write land outside the worktree
                     raise AisepError("PATH_OUTSIDE_ROOT", f"{f} 的路径经过符号链接，拒绝写入", details={"file": f}) from None
                 raise AisepError("PARSE_FAILED", f"{f} 读不了（{e}），先修好再写", details={"file": f, "error": str(e)}) from None
+            except FileNotFoundError:  # listed by model_files, gone by the time it was opened
+                raise AisepError("CONFLICT", f"{f} 在读取时消失（被删除或改名），未写入", hint="重新调用",
+                                 details={"file": f}) from None
+            except OSError as e:  # unreadable (permissions, I/O): the file is broken for the writer, as not-regular is
+                raise AisepError("PARSE_FAILED", f"{f} 读不了（{e.strerror or e}），先修好再写",
+                                 details={"file": f, "error": e.strerror or str(e)}) from None
 
     def ctx(self, overrides=None, session=None):
         files = dict(self.data, **(overrides or {}))

@@ -275,7 +275,7 @@
 ### 5.1 写入流程（七个 `model_*` 写工具共用：五个通用写工具与两个视图写工具）
 
 1. 定位 `repo`；不是 worktree（裸仓库）→ `NOT_A_WORKTREE`。加锁（拿不到 → `LOCKED`）。
-2. 按 §3.3 的统一文件集合和安全打开读当前工作区内容，记下每个文件的 sha256。
+2. 按 §3.3 的统一文件集合和安全打开读当前工作区内容，记下每个文件的 sha256。某个文件列出之后、打开之前消失（被删除或改名）→ `CONFLICT`（可重试，`details.file`）；已列出的文件读不了（如该文件或路径上某级目录没有读权限）→ `PARSE_FAILED`（`details.file`、`details.error`），与非普通文件同口径。两种都不写。目录权限不全时，有些文件在列出这一步就被漏掉、走不到这里：路径上某级目录没有搜索（x）权限，其下文件全被当成不存在；目录有搜索权限、没有读权限，其下未跟踪的新文件列不出来。这些文件不进判定，结果视情形可能是照常通过、报不对口的码（如 `ELEMENT_NOT_FOUND`、`MODEL_NOT_FOUND`），或正式写时回 `INTERNAL`，是已知缺陷，留后续修。
 3. **基线**：在当前文件上跑 L0–L2，得到问题集合 B。L0 不过 → `PARSE_FAILED`（文件已坏，先修）。
 4. 在内存里生成新文本，跑 L0–L2，得到集合 C。
 5. **判定**：`C \ B` 里有 Violation → 拒绝，`WRITE_REJECTED`，附新增的违规，**磁盘一个字节不改**。比较按**问题实例**，身份键 = `(severity, layer, rule, focus, message)`，且按多重集计数（同一键在 C 里比 B 多出的次数算新增）。**不能**用展示去重键 `(severity, layer, message)`：基线里对象 A 已有一条通用措辞的错误，这次写入让对象 B 出现同样文字的错误，展示键会把它当旧问题放过。`file` 字段不进键；但原型有几条 L1 消息正文带文件路径（`aisep.py` 第 523、586、632 行的 `rel(f)`），这些规则在文件改名后会被视为新违规，方向偏保守，接受（写工具不搬文件，影响很小）（R2-20）。**实例键要求 `focus` 非空**（R2-6）：`focus` 为 null 时，"一次写入消除对象 A 的旧违规、同时给对象 B 引入同文案的新违规"会让多重集计数不变，新违规被当成旧的放过。所以写工具上线前，原型里所有 L0–L2 Violation 调用点都必须经 `Ctx.add` 给出 `focus`（T7 普查断言）；在此之前，`focus` 为 null 的 Violation 键里补上 `file`。基线已有的违规不阻塞（否则一个历史违规就让所有写入卡死），在结果的 `preexistingViolations` 里报数量。
@@ -1026,7 +1026,7 @@ C4 范围：每个内部软件系统（`c4:SoftwareSystem`，不含外部系统�
 **布局**（ADR-032 第 6 款、第 9 款②，P3）：ArchiMate、C4 **声明视图**按布局文件 `models/<slug>/views/<主干>.layout.json`（格式见规范 §4「布局」）出图；图是（模型，可选布局文件）的纯函数，CLI `diagram --view` 读同一文件，仍逐字节相同。没有布局文件时与原来一样由 ELK 排布。
 
 - `origin: {x, y}`：图坐标（布局文件的坐标）原点在 SVG 里的位置，布局坐标 = 命中框坐标 − `origin`。ArchiMate、C4 的 SVG 结果（含投影）都有。内容会压进保留区（ArchiMate 左侧层带标签列、C4 标题）时整张图平移，平移量加进 `origin`，存的坐标不变。
-- `layout: {path, etag, source}`：`etag` 是布局文件原始字节的 sha256（工作区模式是磁盘字节，`ref` 模式是该提交里的 blob），没有文件为 `"absent"`，不是模式 100644 的普通文件（如符号链接）为 `"unsafe"`，不读内容（指向仓库外的链接也一样，两种模式同口径；`ref` 模式只有 `modules/`、`vendor/` 里指向快照外、或经过 `models/` 里链接的链接仍让整次读取回 `INTERNAL`，§3.3）。`source`：`"file"`（按布局文件画）、`"auto"`（没有文件）、`"invalid"`（文件无效，按没有布局画，`warnings` 加一条「布局文件无效，已忽略」，gate 另报 Violation）。投影没有这个字段；声明视图的本地名不是 `view-<小写主干>` 时也没有（不支持布局，ADR-032 P3）。文件清单与 gate 同一口径：工作区取已跟踪与未跟踪且未被忽略的（`lstat` 判模式、`O_NOFOLLOW` 打开），`ref` 模式只看 git 树。
+- `layout: {path, etag, source}`：`etag` 是布局文件原始字节的 sha256（工作区模式是磁盘字节，`ref` 模式是该提交里的 blob），没有文件为 `"absent"`，不是模式 100644 的普通文件（如符号链接）为 `"unsafe"`，不读内容（指向仓库外的链接也一样，两种模式同口径；`ref` 模式只有 `modules/`、`vendor/` 里指向快照外、或经过 `models/` 里链接的链接仍让整次读取回 `INTERNAL`，§3.3）。工作区模式下读不了的文件（如权限为 000、读时出 I/O 错误）同样为 `"unsafe"`，gate 同样报 `layout-file-mode`；列出文件之后、读到之前被删掉的，按没有文件处理（`"absent"`，gate 不报）。`source`：`"file"`（按布局文件画）、`"auto"`（没有文件）、`"invalid"`（文件无效，按没有布局画，`warnings` 加一条「布局文件无效，已忽略」，gate 另报 Violation）。投影没有这个字段；声明视图的本地名不是 `view-<小写主干>` 时也没有（不支持布局，ADR-032 P3）。文件清单与 gate 同一口径：工作区取已跟踪与未跟踪且未被忽略的（`lstat` 判模式、`O_NOFOLLOW` 打开），`ref` 模式只看 git 树。
 - 有布局时：已存叶子的 `x`、`y` 原样使用，`w`、`h` 不小于自然尺寸；没有已存位置的叶子仍画出，保留 ELK 给出的相对位置，按组（ArchiMate 按层，放在已存内容右侧、对齐本层；C4 按所属边界，放在同组已存兄弟下方）放置，并整体下移到不与任何叶子、也不与非祖先的外框相交；C4 外框由子节点推出；连线由服务端按最终坐标画直角折线，**不避障**，C4 连线标签放在最长一段的中点；同一对端点的多条连线（不分方向）会重合，没有 warning，C4 里它们的标签在那里上下错开；叶子按面积从大到小画（面积相同按 IRI），小框在上。每次都先跑一遍 ELK，所以没装 elkjs 时同样是 `RENDERER_UNAVAILABLE`。
 - 有布局时 `warnings` 另有以 `[<规则>] ` 开头的条目：`layout-incomplete`（每组一条，列出自动放置的成员）、`layout-orphan`、`layout-container-key`，以及几何问题 `layout-overlap`、`layout-occluded`、`layout-relationship-hidden`、`layout-sparse`、`edge-crosses-node`、`layer-band-overlap`、`layout-foreign-in-container`（判据同 gate，规范 §4；出图按全部成员的最终位置算，gate 只算已存的）。
 
@@ -1327,7 +1327,7 @@ C 的附带决定（同在 Q4，已拍板收紧）：`aisep:approvedBy` **只接
 
 `view_set_layout` 的 `CONFLICT` 与 `COMMIT_FAILED` 出口见 §5.20。
 
-七个 `model_*` 写工具（`aisep/writer.py`，§3.4）：rename 前哈希核对不等 → `CONFLICT`，未覆盖，可重试；进程内回滚时发现文件又被改动、保留现场（其余文件回滚完）→ `CONFLICT`，**不可重试**，`details.kept: true`、`details.keptFiles`（PR #34，§3.4 第 3 步）。
+七个 `model_*` 写工具（`aisep/writer.py`，§3.4）：读工作区时文件消失 → `CONFLICT`，未写，可重试（§5.1 第 2 步）；rename 前哈希核对不等 → `CONFLICT`，未覆盖，可重试；进程内回滚时发现文件又被改动、保留现场（其余文件回滚完）→ `CONFLICT`，**不可重试**，`details.kept: true`、`details.keptFiles`（PR #34，§3.4 第 3 步）。
 
 ### 7.3 发现项 Finding
 

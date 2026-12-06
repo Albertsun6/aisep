@@ -3,12 +3,12 @@ mode) and the CLI `gate` — plus T5 (a layout file adds nothing to the model gr
 
 Violations FAIL the gate (not UTF-8 JSON, not the format, `view` not the IRI the path names, not a regular 100644
 file); orphans, unnormalised files, missing members and geometry are Warnings and the gate PASSes."""
-import os, shutil
+import errno, os, shutil
 
 import pytest
 
-from aisep import tools as T
-from conftest import commit_all, git, run_cli
+from aisep import gitio, server as S, tools as T
+from conftest import ROOT, commit_all, git, run_cli
 
 CFG = T.Config()
 P = "https://aisep.example/model/procurement/"
@@ -249,6 +249,119 @@ def test_cli_gate_with_explicit_files_skips_layouts(repo):
     put(repo, CREL, b"not json")
     rc, out, _ = run_cli(repo, "gate", os.path.join(str(repo), "models/procurement/am4.ttl"))
     assert "[layout-" not in out
+
+
+# ---------------------------------------------------------------- a workspace layout file that cannot be read or is gone
+# gitio.layout_files: another OSError while lstat'ing or reading -> mode "unreadable" (gate layout-file-mode, render
+# etag "unsafe", contents never used); FileNotFoundError there -> no file at all. Neither is INTERNAL / a traceback.
+# The stored box at 9000 shows up in the drawing if the file were read anyway.
+
+STORED = {P + "quotationWebApp": (9000, 9000, 0, 0)}
+UNREADABLE = f"[layout-file-mode] {CREL}: cannot be read (mode unreadable); not read"
+
+
+def render(repo):
+    r = S.call(T.Config(allow_roots=(str(repo.parent),), repo=str(repo)), "model_render_view", {"view": CONTAINERS})
+    assert not r.is_error, r.structured_content
+    return r.structured_content
+
+
+def cli_svg(repo, out):
+    elk = os.path.join(repo, "tools", "elk", "node_modules")
+    if not os.path.lexists(elk):  # the fixture repo is copied without it (test_layout_render.py does the same)
+        os.symlink(os.path.join(ROOT, "tools", "elk", "node_modules"), elk)
+    rc, stdout, err = run_cli(repo, "diagram", "--view", CONTAINERS, "-o", str(out))
+    assert rc == 0 and "Traceback" not in err, (stdout, err)
+    return stdout, out.read_bytes()
+
+
+def gone_at(monkeypatch, repo, step, exc=None):
+    """Make CREL disappear (exc None) or raise exc at `step` of layout_files' workspace branch: "lstat" (after lexists
+    said it is there) or "read" (gitio.read_file)."""
+    full = os.path.join(str(repo), CREL)
+    if step == "lstat":
+        lexists, lstat = os.path.lexists, os.lstat
+
+        def fake_lexists(p):
+            if p != full:
+                return lexists(p)
+            if exc is None and lexists(p):
+                os.remove(p)
+            return True
+
+        def fake_lstat(p, *a, **kw):
+            if exc is not None and p == full:
+                raise exc
+            return lstat(p, *a, **kw)
+        monkeypatch.setattr(gitio.os.path, "lexists", fake_lexists)
+        monkeypatch.setattr(gitio.os, "lstat", fake_lstat)
+    else:
+        read = gitio.read_file
+
+        def fake_read(root, rel):
+            if rel == CREL:
+                if exc is not None:
+                    raise exc
+                if os.path.lexists(full):
+                    os.remove(full)
+            return read(root, rel)
+        monkeypatch.setattr(gitio, "read_file", fake_read)
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads a mode-000 file anyway")
+def test_mode_000_layout_file_is_a_violation_not_internal(repo, tmp_path):
+    plain, plain_cli = render(repo), cli_svg(repo, tmp_path / "plain.svg")[1]
+    put(repo, CREL, layout_bytes(CONTAINERS, STORED))
+    os.chmod(os.path.join(repo, CREL), 0)
+    try:
+        g = T.model_gate(CFG, repo=str(repo))
+        r = render(repo)
+        rc, out, err = run_cli(repo, "gate")
+        dout, svg = cli_svg(repo, tmp_path / "c.svg")
+    finally:
+        os.chmod(os.path.join(repo, CREL), 0o644)
+    assert g["result"] == "FAIL" and [f["message"] for f in layout_findings(g)] == [UNREADABLE]
+    assert r["layout"] == {"path": CREL, "etag": "unsafe", "source": "invalid"} and r["svg"] == plain["svg"]
+    assert f"布局文件无效，已忽略：[layout-file-mode] {CREL} 读不了（mode unreadable），没有读取" in r["warnings"]
+    assert rc == 1 and f"[Violation] L1 {UNREADABLE}" in out.splitlines() and "Traceback" not in err
+    assert svg == plain_cli and "9000" not in dout
+
+
+# other broken layout files around CREL in path order (two before it, two after it): skipping the gone file must not
+# drop the files after it from the list
+AROUND = ["models/procurement/views/gone.layout.json", "models/procurement/views/other.layout.json", UREL,
+          "models/procurement/views/v1.layout.json"]
+
+
+@pytest.mark.parametrize("step", ["lstat", "read"])
+def test_layout_file_gone_before_it_is_read_is_no_file(repo, monkeypatch, step):
+    plain = render(repo)
+    gone_at(monkeypatch, repo, step)
+    put(repo, CREL, b"not json")  # a Violation (layout-json) if it were still read
+    for rel in AROUND:
+        put(repo, rel, b"not json")
+    g = T.model_gate(CFG, repo=str(repo))
+    assert os.path.basename(CREL) not in os.listdir(os.path.join(repo, os.path.dirname(CREL)))  # it was there
+    assert sorted(AROUND + [CREL]) == AROUND[:2] + [CREL] + AROUND[2:]  # CREL is in the middle in path order
+    assert g["result"] == "FAIL"
+    assert [(f["severity"], f["rule"], f["file"]) for f in layout_findings(g)] == [
+        ("Violation", "layout-json", rel) for rel in AROUND]
+    put(repo, CREL, layout_bytes(CONTAINERS, STORED))
+    r = render(repo)
+    assert r["layout"] == {"path": CREL, "etag": "absent", "source": "auto"} and r["svg"] == plain["svg"]
+
+
+@pytest.mark.parametrize("step", ["lstat", "read"])
+@pytest.mark.parametrize("exc", [PermissionError(errno.EACCES, "denied"), OSError(errno.EIO, "I/O error")],
+                         ids=["EACCES", "EIO"])
+def test_layout_file_that_raises_another_oserror_is_a_violation(repo, monkeypatch, step, exc):
+    plain = render(repo)
+    put(repo, CREL, layout_bytes(CONTAINERS, STORED))
+    gone_at(monkeypatch, repo, step, exc)
+    g = T.model_gate(CFG, repo=str(repo))
+    assert g["result"] == "FAIL" and [f["message"] for f in layout_findings(g)] == [UNREADABLE]
+    r = render(repo)
+    assert r["layout"] == {"path": CREL, "etag": "unsafe", "source": "invalid"} and r["svg"] == plain["svg"]
 
 
 # ---------------------------------------------------------------- T5: a layout file is not part of the model graph

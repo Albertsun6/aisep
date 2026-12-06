@@ -144,7 +144,9 @@ def _layout_path(p):
 def layout_files(root, commit=None):
     """View layout files `models/*/views/*.layout.json` (ADR-032 point 6), sorted by path: [{path, mode, data}].
     Without commit: the workspace, same rule as model_files (tracked + untracked-not-ignored, present on disk); mode is
-    from lstat ("100644", "100755", "120000" for a symlink, "other"), data is read with read_file only for "100644".
+    from lstat ("100644", "100755", "120000" for a symlink, "other"), data is read with read_file only for "100644";
+    a file that is gone by the time it is lstat'ed or read is left out, one that raises another OSError there (mode
+    000, an I/O error) has mode "unreadable".
     With commit: the commit's tree (ls-tree, never the extracted snapshot), data read from the blob only for
     "100644". data is None whenever the entry is not a regular 100644 file, so a symlink is never followed."""
     out = []
@@ -159,15 +161,20 @@ def layout_files(root, commit=None):
             full = os.path.join(root, p)
             if not os.path.lexists(full):
                 continue
-            st = os.lstat(full)
-            mode = ("120000" if stat.S_ISLNK(st.st_mode) else
-                    ("100755" if st.st_mode & 0o111 else "100644") if stat.S_ISREG(st.st_mode) else "other")
-            data = None
-            if mode == "100644":
-                try:
-                    data = read_file(root, p)
-                except UnsafeFile as e:  # a symlinked parent directory
-                    mode = "120000" if str(e) == "symlink" else "other"
+            try:
+                st = os.lstat(full)
+                mode = ("120000" if stat.S_ISLNK(st.st_mode) else
+                        ("100755" if st.st_mode & 0o111 else "100644") if stat.S_ISREG(st.st_mode) else "other")
+                data = None
+                if mode == "100644":
+                    try:
+                        data = read_file(root, p)
+                    except UnsafeFile as e:  # a symlinked parent directory
+                        mode = "120000" if str(e) == "symlink" else "other"
+            except FileNotFoundError:  # gone since lexists: no file, as when lexists is false
+                continue
+            except OSError:  # cannot be lstat'ed or read (mode 000, I/O error): not read, refused like "other"
+                mode, data = "unreadable", None
             out.append({"path": p, "mode": mode, "data": data})
         return out
     rc, o, err = git(root, "ls-tree", "-r", "-z", "--full-tree", commit, "--", "models/")
