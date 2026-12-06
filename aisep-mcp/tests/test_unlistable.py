@@ -74,6 +74,11 @@ MCP = {
     "model_add_element_dryRun": ("model_add_element", dict(ADD, dryRun=True), False),
     "model_add_element": ("model_add_element", ADD, False),
     "model_set_labels": ("model_set_labels", {"iri": M + "supplier", "prefLabel": "供货商"}, False),
+    # model_apply_action also reads the workspace through writer.transaction; without planDigest a destructive action
+    # is PLAN_REQUIRED when the file set is fine, so the second entry shows the refusal comes first
+    "model_apply_action_dryRun": ("model_apply_action", {"action": "remove-element", "params": {"iri": M + "supplier"},
+                                                         "dryRun": True}, False),
+    "model_apply_action": ("model_apply_action", {"action": "remove-element", "params": {"iri": M + "supplier"}}, False),
     "model_gate": ("model_gate", {}, True),
     "model_render_view": ("model_render_view", {"view": CONTAINERS}, True),
 }
