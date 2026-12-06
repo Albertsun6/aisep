@@ -202,16 +202,18 @@ def test_module_link_through_a_model_link_fails_closed(repo):
         assert open(os.path.join(snap, "modules/zz.ttl")).read() == SECRET
 
 
-def test_module_links_pointing_at_each_other_are_refused_as_a_loop(repo):
-    """Links that point at each other, all inside the snapshot and none under models/, cannot be resolved either: the
-    same refusal, and the message names the loop rather than sending the reader to models/ alone."""
+def test_link_after_links_pointing_at_each_other_is_refused_as_a_loop(repo):
+    """zloop-c points into zloop-a <-> zloop-b, all inside the snapshot and none under models/, and comes after both in
+    tree order, so it cannot be resolved either: the same refusal, file is zloop-c (not a link of the loop), and the
+    message names the loop rather than sending the reader to models/ alone. The loop alone, or a link sorting before
+    it, is not refused (the data filter resolves with missing parts allowed; §3.3)."""
     for name, to in (("zloop-a", "zloop-b"), ("zloop-b", "zloop-a"), ("zloop-c", "zloop-a")):
         os.symlink(to, repo / "vendor" / name)
     commit_all(repo, "links")
     with pytest.raises(AisepError) as e:
         tools.model_gate(CFG, repo=str(repo), ref="HEAD")
     assert as_raised(e) == refused("vendor/zloop-c")
-    assert "绕成环的链接（几个链接互相指向，或要经过 models/ 里的链接才到目标）" in e.value.message
+    assert "要经过成环的链接才到目标的链接（models/ 里的链接在快照里都指向自己；或排在它前面、指向自己或互相指向的链接）" in e.value.message
 
 
 def member(name, type_, linkname="", mode=0o644):
