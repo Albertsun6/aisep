@@ -122,27 +122,55 @@ def resolve_main(repo, name="main"):
     raise AisepError("REF_NOT_FOUND", f"找不到主分支 {name}", details={"ref": name, "tried": candidates})
 
 
-# `git ls-files --others` only warns, with exit code 0, about a directory it cannot open (git dir.c, open_cached_dir:
-# warning_errno(_("could not open directory '%s'"), path) whenever opendir fails, whatever the errno; path relative to
-# the top with a trailing "/"; warning_errno appends ": " + strerror(errno); usage.c turns control characters other
-# than tab and newline into "?" and cuts the whole line at 4096 bytes). Its untracked files are then left out silently.
-# The message is translated, so that call runs in the C locale (LANGUAGE dropped as well; the rest of the environment
-# as at the call). Every line that starts with the warning's prefix refuses the call, whatever follows (fail closed).
-# The path is printed raw: it may hold "': " or a newline, so it ends where "': " + a strerror text known to Python
-# (os.strerror at import) + the end of the line follow (shortest, never across a later line that starts with one of
-# git's message prefixes "warning: ", "error: ", "hint: ", "fatal: "). When no known text ends it that way (git's libc
-# words it differently, this process's locale translated os.strerror, a line cut at 4096 bytes, or the only known text
-# lies past such a line), the path is the line up to its last "': " (the whole rest of the line if none) and the error
-# "unknown".
+# `git ls-files --others --exclude-standard` only warns, with exit code 0, when it cannot read part of what decides the
+# file set, and then lists without it:
+# - a directory it cannot open (git dir.c, open_cached_dir: warning_errno(_("could not open directory '%s'"), path)
+#   whenever opendir fails, whatever the errno; path relative to the top with a trailing "/"): its untracked files are
+#   left out;
+# - an ignore file it cannot read (git wrapper.c, warn_on_inaccessible: warning_errno(_("unable to access '%s'"), path)
+#   for any errno but ENOENT and ENOTDIR): the .gitignore of a directory it walks (dir.c prep_exclude, opened without
+#   following a symlink since git 2.32.0, so a linked .gitignore warns with ELOOP), read only when an entry on disk
+#   there is checked against the rules: an untracked entry (ignored ones included) or a subdirectory (tracked, ignored,
+#   a nested repository or a gitlink alike); with only tracked files and symlinks (one to a directory included) it is
+#   not read, nor warned about. A directory with read but no search permission that holds such an entry warns with
+#   EACCES whether it holds a .gitignore or not (before the warning for a subdirectory it cannot open);
+#   $GIT_DIR/info/exclude, or core.excludesFile (its value, "~" expanded, a relative one as is), by default
+#   $XDG_CONFIG_HOME/git/ignore (dir.c setup_standard_excludes; also EACCES, for a file that may not exist, when a
+#   directory on the way, such as HOME, has no search permission); the path as git has it, relative to the top or
+#   absolute. Its rules are then not applied: files it ignores are listed, files it takes back ("!x") are left out.
+#   Two more cases warn the same way, refused all the same (limits: refused though the listing may be complete): a
+#   cone-mode sparse checkout with index.sparse reads $GIT_DIR/info/sparse-checkout (sparse-index.c
+#   is_sparse_index_allowed, dir.c get_sparse_checkout_patterns), nothing left out; a tracked .gitignore marked
+#   skip-worktree that cannot be opened is read from the index instead (dir.c add_patterns,
+#   read_skip_worktree_file_from_index), nothing changed while the copy on disk equals the index's.
+# warning_errno appends ": " + strerror(errno); usage.c turns control characters other than tab and newline into "?"
+# and cuts the whole line at 4096 bytes. ls-files never uses the untracked cache (builtin/ls-files.c never sets
+# dir.untracked, so dir.c validate_untracked_cache returns NULL): a cached directory is opened, and warned about, all the
+# same. Not seen, so not refused: a .gitignore over 100 MiB (dir.c add_patterns warns "ignoring excessively large
+# pattern file" and drops it) and a .gitignore that opens but cannot be read (no warning).
+# The messages are translated, so that call runs in the C locale (LANGUAGE dropped as well; the rest of the environment
+# as at the call). Every line that starts with either prefix refuses the call, whatever follows (fail closed); with
+# several, the first in stderr names the file (info/sparse-checkout first, then the global ignore file, then
+# info/exclude, then the walk's order: a directory's .gitignore before its subdirectories, entries in the order the
+# directory is read, not sorted). The path is printed raw: it may hold "': " or a newline, so it ends where
+# "': " + a strerror text known to Python (os.strerror at import) + the end of the line follow (shortest, never across
+# a later line that starts with one of git's message prefixes "warning: ", "error: ", "hint: ", "fatal: "). When no
+# known text ends it that way (git's libc words it differently, this process's locale translated os.strerror, a line
+# cut at 4096 bytes, or the only known text lies past such a line), the path is the line up to its last "': " (the
+# whole rest of the line if none) and the error "unknown". Two limits follow, as a path may hold a newline: a later
+# line without those prefixes that ends in "': " + a known text cannot be told from the path's next line, so the path
+# runs on to the first such line and the error is its errno; a path whose next line starts with one of the prefixes is
+# cut before it, and a known text past it gives "unknown".
 _ERRNO_OF = {os.strerror(n): name for n, name in errno.errorcode.items()}
-_UNOPENED = re.compile(r"^warning: could not open directory '", re.M)
+_UNOPENED = re.compile(r"^warning: (?:could not open directory|unable to access) '", re.M)
 _KNOWN_TAIL = re.compile(r"(.*?)': (%s)$" % "|".join(map(re.escape, sorted(_ERRNO_OF, key=len, reverse=True))),
                          re.M | re.S)
 _GIT_MESSAGE = re.compile(r"^(?:warning|error|hint|fatal): ", re.M)
 
 
 def _unopened(err):
-    """(file, error) for the first could-not-open-directory warning in git's stderr, or None when there is none."""
+    """(file, error) for the first line of git's stderr that refuses the listing (a could-not-open-directory or an
+    unable-to-access warning), or None when there is none."""
     h = _UNOPENED.search(err)
     if h is None:
         return None
@@ -168,10 +196,13 @@ def _workspace_files(root, keep):
     accepts, minus tracked files gone from disk (lstat raises FileNotFoundError or NotADirectoryError). Ignored files and
     files of nested repositories are not part of it (git's own walk decides). When the set cannot be known in full the
     whole call is refused with PARSE_FAILED (details {file, reason: "unlistable", error}), nothing is taken as deleted
-    or left out: git could not open a directory under models/, for any errno (file: the directory, with a trailing "/";
-    error: the errno name, "unknown" when no strerror text Python knows ends the path, _unopened), or a listed path
-    cannot be lstat'ed for another reason (EACCES on a parent without search permission, ELOOP, EIO; file: the path,
-    error: the errno name, else the exception class)."""
+    or left out: git could not open a directory under models/, for any errno (file: the directory, with a trailing "/"),
+    or could not read an ignore file (file: as git prints it; the .gitignore of a directory with read but no search
+    permission that holds an untracked entry or a subdirectory, whether there is one or not), the first such warning in
+    git's stderr naming it (error: the errno name, "unknown" when no strerror text Python knows ends the path,
+    _unopened); or a listed path cannot be lstat'ed for another reason (EACCES on a parent with read but no search
+    permission that holds only tracked files and symlinks, or that git does not walk; ELOOP, EIO; file: the path, error:
+    the errno name, else the exception class)."""
     seen = set()
     for extra in ((), ("--others", "--exclude-standard")):
         rc, out, err = git(root, "ls-files", "-z", *extra, "--", "models/", env=_c_locale() if extra else None)
@@ -196,8 +227,9 @@ def _workspace_files(root, keep):
 def model_files(root):
     """Workspace model files, relative to the worktree root, sorted: tracked ∪ untracked-and-not-ignored .ttl under
     models/ (subdirectories included), minus tracked files deleted from disk. Ignored files and files of nested
-    repositories are not part of the model. A directory git cannot open, or a file whose presence cannot be told
-    (lstat fails other than ENOENT / ENOTDIR) -> PARSE_FAILED for the whole call (_workspace_files)."""
+    repositories are not part of the model. A directory git cannot open, an ignore file git cannot read, or a file whose
+    presence cannot be told (lstat fails other than ENOENT / ENOTDIR) -> PARSE_FAILED for the whole call
+    (_workspace_files)."""
     return _workspace_files(root, lambda p: p.endswith(".ttl"))
 
 

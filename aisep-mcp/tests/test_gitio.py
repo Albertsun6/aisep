@@ -1,6 +1,6 @@
 """S1: Git access and workspace reading (docs/mcp-interface.md §3.3). Acceptance: T10, T14 (main-branch resolution),
 T19 (MODULES_NOT_IN_REF), T20 (ref errors), and the §3.3 file-set / safe-open rules (R2-10, R2-12, R2-16)."""
-import errno, glob, os, shutil, signal, subprocess, sys, time
+import errno, glob, os, re, shutil, signal, subprocess, sys, time
 
 import pyoxigraph as ox
 import pytest
@@ -379,23 +379,115 @@ def test_two_unopenable_directories_name_one_of_them_whole(repo):
 
 @NOROOT
 def test_directory_without_search_permission_refuses_at_the_file(repo):
-    """0600: git reads the names (no warning), the listed paths cannot be lstat'ed. The .ttl set and the layout set
-    are refused each only for their own paths: views/ without a layout file leaves layout_files complete."""
+    """0600, tracked files only: git reads the names and looks for no .gitignore there (no warning), the listed paths
+    cannot be lstat'ed. The .ttl set and the layout set are refused each only for their own paths: views/ without a
+    layout file leaves layout_files complete, a tracked layout file alone leaves model_files complete."""
     v = repo / "models/procurement/views"
     os.chmod(v, 0o600)
     try:
+        err = _others_stderr(repo)
         e = raises("PARSE_FAILED", gitio.model_files, str(repo))
         layouts = gitio.layout_files(str(repo))
     finally:
         os.chmod(v, 0o755)
+    assert err == ""  # the intermediate value: no warning
     assert e.details == unlistable("models/procurement/views/procurement-platform-containers.ttl") and layouts == []
-    (v / "a.layout.json").write_text("{}")
-    os.chmod(v, 0o600)
+    o = repo / "models/other/views"
+    o.mkdir(parents=True)
+    (o / "a.layout.json").write_text("{}")
+    git(repo, "add", "--", "models/other/views/a.layout.json")
+    os.chmod(o, 0o600)
     try:
+        err, files = _others_stderr(repo), gitio.model_files(str(repo))
         e = raises("PARSE_FAILED", gitio.layout_files, str(repo))
     finally:
-        os.chmod(v, 0o755)
-    assert e.details == unlistable("models/procurement/views/a.layout.json")
+        os.chmod(o, 0o755)
+    assert err == "" and files == FULL
+    assert e.details == unlistable("models/other/views/a.layout.json")
+
+
+@NOROOT
+def test_directory_without_search_permission_with_an_untracked_entry_refuses_at_its_gitignore(repo):
+    """0600 with an untracked entry: git checks it against the directory's ignore rules but cannot tell whether a
+    .gitignore is there (it warns "unable to access '<dir>/.gitignore'", there being none), so both file sets are
+    refused naming that .gitignore, whichever kind the untracked entry is. Before, the .ttl set went on when the entry
+    was a layout file. An empty 0600 directory is not refused: git looks for no .gitignore there (no warning)."""
+    v = repo / "models/procurement/views"
+    gi = unlistable("models/procurement/views/.gitignore")
+    assert not os.path.lexists(v / ".gitignore")
+    for name in ("a.layout.json", "n.ttl", "sub/n.ttl"):
+        _rules(v / name, "{}")
+        os.chmod(v, 0o600)
+        try:
+            err = _others_stderr(repo)
+            es = [raises("PARSE_FAILED", fn, str(repo)).details for fn in (gitio.model_files, gitio.layout_files)]
+        finally:
+            os.chmod(v, 0o755)
+        assert err.startswith("warning: unable to access 'models/procurement/views/.gitignore': Permission denied\n")
+        assert es == [gi, gi], name
+        top = v / name.split("/")[0]
+        shutil.rmtree(top) if top.is_dir() else top.unlink()
+    e = repo / "models/procurement/empty"
+    e.mkdir()
+    os.chmod(e, 0o600)
+    try:
+        err, files = _others_stderr(repo), gitio.model_files(str(repo))
+    finally:
+        os.chmod(e, 0o755)
+    assert err == "" and files == FULL
+
+
+def _with_tracked(repo, *paths):
+    for p in paths:
+        if not os.path.lexists(repo / p):
+            _rules(repo / p, "")
+    git(repo, "add", "--", *paths)
+    git(repo, "commit", "-q", "-m", "tracked")
+
+
+def _subdir_shape(case, repo):
+    """-> (the 0600 directory, its warning lines in order) for a directory without untracked entries."""
+    if case == "tracked-subdir":  # the real shape: tracked .ttl files and the tracked views/
+        return "models/procurement", ["unable to access 'models/procurement/.gitignore'",
+                                      "could not open directory 'models/procurement/views/'"]
+    if case == "ignored-tracked-subdir":  # checked against the rules, then not walked
+        _with_tracked(repo, "models/other/a.ttl", "models/other/sub/b.ttl")
+        _rules(repo / ".git/info/exclude", "models/other/sub/\n", append=True)
+        return "models/other", ["unable to access 'models/other/.gitignore'"]
+    os.makedirs(repo / "models/other")  # a tracked symlink to a directory is no subdirectory
+    os.symlink("../procurement/views", repo / "models/other/ld")
+    _with_tracked(repo, "models/other/a.ttl", "models/other/ld")
+    return "models/other", []
+
+
+@NOROOT
+@pytest.mark.parametrize("case", ["tracked-subdir", "ignored-tracked-subdir", "tracked-symlink-to-a-directory"])
+def test_directory_without_search_permission_with_a_subdirectory_refuses_at_its_gitignore(repo, case):
+    """0600 without untracked entries but with a subdirectory, tracked or ignored alike: git checks the subdirectory
+    against the directory's ignore rules, warns about <dir>/.gitignore (there being none) before the subdirectory it
+    then cannot open, and both file sets are refused naming that .gitignore. Before, the subdirectory was named, or,
+    an ignored one, the .ttl set was refused at its first file and the layout set went on. A tracked symlink to a
+    directory is no subdirectory: no warning, refused at the first file by lstat, the layout set complete."""
+    d, lines = _subdir_shape(case, repo)
+    os.chmod(repo / d, 0o600)
+    try:
+        err = _others_stderr(repo)
+        got = [_try(fn, repo) for fn in (gitio.model_files, gitio.layout_files)]
+    finally:
+        os.chmod(repo / d, 0o755)
+    assert err == "".join(f"warning: {x}: Permission denied\n" for x in lines)  # the intermediate value
+    if lines:
+        assert got == [unlistable(d + "/.gitignore")] * 2
+    else:
+        assert got == [unlistable(d + "/a.ttl"), []]
+
+
+def _try(fn, repo):
+    try:
+        return fn(str(repo))
+    except AisepError as e:
+        assert e.code == "PARSE_FAILED"
+        return e.details
 
 
 @NOROOT
@@ -546,9 +638,11 @@ exit $rc
         assert raises("PARSE_FAILED", fn, str(repo)).details == unlistable("models/x/")
 
 
-# Any errno, any wording: git prints the warning whenever opendir fails (dir.c open_cached_dir), so every line starting
-# with "warning: could not open directory '" refuses the call. A strerror text Python knows names the errno; any other
-# text (another libc, a translated os.strerror, a line git cut at 4096 bytes) still refuses, with error "unknown".
+# Any errno, any wording: git prints the warning whenever opendir fails (dir.c open_cached_dir), or an ignore file
+# cannot be read for any errno but ENOENT / ENOTDIR (wrapper.c warn_on_inaccessible), so every line starting with
+# "warning: could not open directory '" or "warning: unable to access '" refuses the call, the first one naming the
+# file. A strerror text Python knows names the errno; any other text (another libc, a translated os.strerror, a line
+# git cut at 4096 bytes) still refuses, with error "unknown".
 
 def _git_wrapper(tmp_path, monkeypatch, others):
     """Put a `git` first on PATH that runs `others` (sh, the real git as "$GIT") for the --others listing, the real git
@@ -575,7 +669,8 @@ def _others_stderr(repo):
 
 WARN = "warning: could not open directory '"
 LONG = "models/" + "d" * 200 + "/"
-GITIGNORE = "warning: unable to access 'models/z/.gitignore': Permission denied\n"
+ACCESS = "warning: unable to access '"
+GITIGNORE = ACCESS + "models/z/.gitignore': Permission denied\n"
 STDERR_CASES = [
     ("EMFILE", WARN + "models/x/': Too many open files\n", ("models/x/", "EMFILE")),
     ("ENOTDIR", WARN + "models/x/': Not a directory\n", ("models/x/", "ENOTDIR")),
@@ -589,10 +684,12 @@ STDERR_CASES = [
      ("models/a/", "unknown")),
     ("known-then-unknown", "hint: x\n" + WARN + "models/b/': Permission denied\n" + WARN + "models/a/': Zugriff verweigert\n",
      ("models/b/", "EACCES")),
-    # A known text found only past a later line that starts with one of git's message prefixes is not the path's end:
-    # the same --others walk prints such a warning for a .gitignore it cannot read. Both orders, then each prefix.
+    # A known text found only past a later line that starts with one of git's message prefixes is not the path's end
+    # (here an unable-to-access warning, itself refusing: the first of the two names the file). Both orders, then each
+    # prefix.
     ("unknown-then-other-warning", WARN + "models/m/': No file descriptors available\n" + GITIGNORE, ("models/m/", "unknown")),
-    ("other-warning-then-unknown", GITIGNORE + WARN + "models/m/': No file descriptors available\n", ("models/m/", "unknown")),
+    ("other-warning-then-unknown", GITIGNORE + WARN + "models/m/': No file descriptors available\n",
+     ("models/z/.gitignore", "EACCES")),
     ("unknown-then-error", WARN + "models/m/': Zugriff verweigert\nerror: x 'y': Permission denied\n", ("models/m/", "unknown")),
     ("unknown-then-hint", WARN + "models/m/': Zugriff verweigert\nhint: x 'y': Permission denied\n", ("models/m/", "unknown")),
     ("unknown-then-fatal", WARN + "models/m/': Zugriff verweigert\nfatal: x 'y': Permission denied\n", ("models/m/", "unknown")),
@@ -600,9 +697,23 @@ STDERR_CASES = [
     # a path whose second line starts with a prefix is cut there.
     ("unknown-then-unprefixed", WARN + "models/m/': Zugriff verweigert\nx 'y': Permission denied\n",
      ("models/m/': Zugriff verweigert\nx 'y", "EACCES")),
+    ("unknown-then-two-unprefixed", WARN + "models/m/': Zugriff verweigert\na': No such file or directory\nb': Permission denied\n",
+     ("models/m/': Zugriff verweigert\na", "ENOENT")),                                          # the first such line
     ("newline-path-prefixed", WARN + "models/a\nwarning: b/': Permission denied\n", ("models/a", "unknown")),
     ("newline-path-unprefixed", WARN + "models/a\nwarnings b/': Permission denied\n", ("models/a\nwarnings b/", "EACCES")),
     ("prefix-inside-path", WARN + "models/a error: b/': Permission denied\n", ("models/a error: b/", "EACCES")),
+    # An ignore file git cannot read: the same parse (any errno, any wording, any path git prints), the first line of
+    # either kind naming the file.
+    ("access-EACCES", GITIGNORE, ("models/z/.gitignore", "EACCES")),
+    ("access-ELOOP", ACCESS + "models/z/.gitignore': Too many levels of symbolic links\n", ("models/z/.gitignore", "ELOOP")),
+    ("access-EMFILE", ACCESS + ".gitignore': Too many open files\n", (".gitignore", "EMFILE")),
+    ("access-unknown", ACCESS + ".git/info/exclude': Zugriff verweigert\n", (".git/info/exclude", "unknown")),
+    ("access-absolute", ACCESS + "/h/.config/git/ignore': Permission denied\n", ("/h/.config/git/ignore", "EACCES")),
+    ("access-separator", ACCESS + "models/q': x/.gitignore': Permission denied\n", ("models/q': x/.gitignore", "EACCES")),
+    ("access-then-unopened", "hint: x\n" + GITIGNORE + WARN + "models/b/': Permission denied\n" + GITIGNORE.replace("z", "y"),
+     ("models/z/.gitignore", "EACCES")),
+    ("unopened-then-access", "hint: x\n" + WARN + "models/b/': Permission denied\n" + GITIGNORE + WARN + "models/c/': x\n",
+     ("models/b/", "EACCES")),
 ]
 
 
@@ -618,12 +729,15 @@ def test_unopenable_directory_any_errno_any_wording_refuses(repo, tmp_path, monk
 OTHER_WARNINGS = [
     ("other-warning", "warning: ignoring broken ref refs/heads/x\n"),
     ("prefix-mid-line", "hint: warning: could not open directory 'models/x/': Permission denied\n"),
+    ("access-prefix-mid-line", "hint: warning: unable to access 'models/x/.gitignore': Permission denied\n"),
+    # a limit, pinned: a .gitignore over 100 MiB is dropped with this warning (dir.c add_patterns), not refused
+    ("large-pattern-file", "warning: ignoring excessively large pattern file: models/x/.gitignore\n"),
 ]
 
 
 @pytest.mark.parametrize("err", [c[1] for c in OTHER_WARNINGS], ids=[c[0] for c in OTHER_WARNINGS])
 def test_other_warnings_are_not_refused(repo, tmp_path, monkeypatch, err):
-    """No line starts with the warning's prefix: nothing refused, the full set. The stderr did reach gitio."""
+    """No line starts with either prefix: nothing refused, the full set. The stderr did reach gitio."""
     _cat_after(tmp_path, monkeypatch, err)
     assert _others_stderr(repo) == err and gitio._unopened(err) is None
     assert gitio.model_files(str(repo)) == FULL and gitio.layout_files(str(repo)) == []
@@ -631,15 +745,17 @@ def test_other_warnings_are_not_refused(repo, tmp_path, monkeypatch, err):
 
 def test_too_many_open_files_is_refused(repo, tmp_path, monkeypatch):
     """A real EMFILE: the --others listing runs under a low open-files limit (git keeps each level's directory open
-    while it walks the next, 40 levels deep); an untracked file at the bottom would be left out silently."""
+    while it walks the next, 40 levels deep); an untracked file at the bottom would be left out silently. git 2.54.0
+    first fails to open a level's .gitignore (its rules unread), then the next level: the first warning names the file."""
     deep = repo / "models" / "/".join(["d"] * 40)
     deep.mkdir(parents=True)
     (deep / "n.ttl").write_text("")
     _git_wrapper(tmp_path, monkeypatch, 'ulimit -n 16; exec "$GIT" "$@"')
     err = _others_stderr(repo)
-    assert "': Too many open files\n" in err, err
+    first = re.search(r"^warning: (?:could not open directory|unable to access) '(.*)': (.*)$", err, re.M)
+    assert first and first[2] == "Too many open files", err  # git 2.54.0: a .gitignore, then the next level's directory
     m = gitio._unopened(err)
-    assert m and m[1] == "EMFILE" and m[0].startswith("models/d/") and m[0].endswith("/")
+    assert m == (first[1], "EMFILE") and m[0].startswith("models/d/") and m[0].endswith(("/", "/.gitignore"))
     for fn in (gitio.model_files, gitio.layout_files):
         assert raises("PARSE_FAILED", fn, str(repo)).details == unlistable(m[0], "EMFILE")
 
@@ -673,3 +789,273 @@ def test_line_cut_at_4096_bytes_is_refused(repo):
     assert "': " not in line and len(line.encode()) < 4096  # the intermediate value: git cut the line
     assert m and m[1] == "unknown" and 3000 < len(m[0]) < len(rel) and rel.startswith(m[0])
     assert es == [unlistable(m[0], "unknown")] * 2
+
+
+# ---------------------------------------------------------------- ignore files git cannot read (§3.3)
+# git lists without an ignore file it cannot read (wrapper.c warn_on_inaccessible: one warning, exit code 0): files it
+# ignores are counted in, files it takes back with "!" are left out. Every source refuses the whole call naming the
+# file as git prints it.
+
+def _home(tmp_path, monkeypatch):
+    """A fresh HOME, no XDG_CONFIG_HOME, no GIT_CONFIG_GLOBAL: the user's own git configuration is never read."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for k in ("XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"):
+        monkeypatch.delenv(k, raising=False)
+    return home
+
+
+def _listed(repo):
+    """(untracked paths, stderr) of gitio's own --others call: the intermediate value."""
+    rc, out, err = gitio.git(str(repo), "ls-files", "-z", "--others", "--exclude-standard", "--", "models/",
+                             env=gitio._c_locale())
+    assert rc == 0
+    return {p for p in out.split("\0") if p}, err
+
+
+def _rules(path, text, append=False):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a" if append else "w") as f:
+        f.write(text)
+    return path
+
+
+IGN = "models/procurement/ign.ttl"
+# case -> setup(repo, home, tmp_path, monkeypatch) -> (the rule file, details.file, the path it decides, ignored?)
+IGNORE_FILES = {
+    "models-gitignore": lambda r, h, t, m: (_rules(r / "models/procurement/.gitignore", "ign.ttl\n"),
+                                            "models/procurement/.gitignore", IGN, True),
+    "models-top-gitignore": lambda r, h, t, m: (_rules(r / "models/.gitignore", "ign.ttl\n"), "models/.gitignore", IGN,
+                                                True),
+    "root-gitignore": lambda r, h, t, m: (_rules(r / ".gitignore", "ign.ttl\n", append=True), ".gitignore", IGN, True),
+    "info-exclude": lambda r, h, t, m: (_rules(r / ".git/info/exclude", "ign.ttl\n", append=True), ".git/info/exclude",
+                                        IGN, True),
+    "xdg-default": lambda r, h, t, m: (_rules(h / ".config/git/ignore", "ign.ttl\n"), str(h / ".config/git/ignore"), IGN,
+                                       True),
+    "core-excludesFile": lambda r, h, t, m: (
+        m.setenv("GIT_CONFIG_GLOBAL", str(_rules(t / "gc", f"[core]\n\texcludesFile = {t / 'mine'}\n"))) or
+        _rules(t / "mine", "ign.ttl\n"), str(t / "mine"), IGN, True),
+    "untracked-dir-gitignore": lambda r, h, t, m: (
+        _rules(r / "models/procurement/u/n.ttl", "") and _rules(r / "models/procurement/u/.gitignore", "n.ttl\n"),
+        "models/procurement/u/.gitignore", "models/procurement/u/n.ttl", True),
+    # left out: the rule that takes it back is lost
+    "negation": lambda r, h, t, m: (
+        _rules(r / ".git/info/exclude", "models/procurement/ign*.ttl\n", append=True) and
+        _rules(r / "models/procurement/.gitignore", "!ign.ttl\n"), "models/procurement/.gitignore", IGN, False),
+}
+
+
+@NOROOT
+@pytest.mark.parametrize("case", list(IGNORE_FILES))
+def test_unreadable_ignore_file_refuses_both_file_sets(repo, tmp_path, monkeypatch, case):
+    home = _home(tmp_path, monkeypatch)
+    (repo / IGN).write_text("")
+    rule, file, path, ignored = IGNORE_FILES[case](repo, home, tmp_path, monkeypatch)
+    good, good_err = _listed(repo)
+    assert (path in gitio.model_files(str(repo))) is not ignored and good_err == ""  # the rule is in effect
+    os.chmod(rule, 0)
+    try:
+        bad, err = _listed(repo)
+        es = [raises("PARSE_FAILED", fn, str(repo)).details for fn in (gitio.model_files, gitio.layout_files)]
+    finally:
+        os.chmod(rule, 0o644)
+    assert err == f"warning: unable to access '{file}': Permission denied\n"
+    assert (path in bad) is ignored and bad - {path} == good - {path}  # counted in (left out) only for want of the rule
+    assert es == [unlistable(file)] * 2
+
+
+def test_linked_gitignore_is_refused(repo):
+    """git reads a directory's .gitignore without following a symlink (dir.c prep_exclude, PATTERN_NOFOLLOW): a linked
+    one warns with ELOOP and its rules are not used. Refused like any other unreadable ignore file. Real, so root runs
+    it too."""
+    (repo / "rules").write_text("ign.ttl\n")
+    (repo / IGN).write_text("")
+    os.symlink("../../rules", repo / "models/procurement/.gitignore")
+    listed, err = _listed(repo)
+    assert IGN in listed  # the intermediate value: its rule is not used
+    assert err == "warning: unable to access 'models/procurement/.gitignore': Too many levels of symbolic links\n"
+    for fn in (gitio.model_files, gitio.layout_files):
+        assert raises("PARSE_FAILED", fn, str(repo)).details == unlistable("models/procurement/.gitignore", "ELOOP")
+
+
+@NOROOT
+def test_unreadable_sparse_checkout_file_is_refused_though_nothing_is_left_out(repo):
+    """A limit, pinned: with a cone-mode sparse checkout and index.sparse git reads info/sparse-checkout while it loads
+    the index (sparse-index.c is_sparse_index_allowed) and warns the same way when it cannot; the listing is complete,
+    refused all the same."""
+    for k, v in (("core.sparseCheckout", "true"), ("core.sparseCheckoutCone", "true"), ("index.sparse", "true")):
+        git(repo, "config", k, v)
+    rule = _rules(repo / ".git/info/sparse-checkout", "/*\n!/*/\n/models/\n")
+    (repo / IGN).write_text("")
+    os.chmod(rule, 0)
+    try:
+        listed, err = _listed(repo)
+        es = [raises("PARSE_FAILED", fn, str(repo)).details for fn in (gitio.model_files, gitio.layout_files)]
+    finally:
+        os.chmod(rule, 0o644)
+    assert IGN in listed and err == "warning: unable to access '.git/info/sparse-checkout': Permission denied\n"
+    assert es == [unlistable(".git/info/sparse-checkout")] * 2
+
+
+@NOROOT
+def test_unreadable_info_exclude_of_a_linked_worktree_is_named_absolute(repo, tmp_path):
+    """In a linked worktree info/exclude lies in the common git directory: git prints its absolute path."""
+    w = tmp_path / "wt"
+    git(repo, "worktree", "add", "-q", "--detach", str(w))
+    common = git(w, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    rule = _rules(repo / ".git/info/exclude", "ign.ttl\n", append=True)
+    os.chmod(rule, 0)
+    try:
+        e = raises("PARSE_FAILED", gitio.model_files, str(w))
+    finally:
+        os.chmod(rule, 0o644)
+    assert e.details == unlistable(os.path.join(common, "info/exclude"))
+
+
+def _setup_not_read(case, repo, home, tmp_path, monkeypatch):
+    """-> (what git skips, the intermediate value: a condition showing it is there to skip)."""
+    if case == "home-missing":
+        monkeypatch.setenv("HOME", str(home / "nope"))
+        return lambda: not os.path.exists(os.environ["HOME"])
+    if case in ("excludesFile-ENOENT", "excludesFile-ENOTDIR"):
+        (tmp_path / "f").write_text("")
+        target = tmp_path / ("nope" if case.endswith("ENOENT") else "f/x")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(_rules(tmp_path / "gc", f"[core]\n\texcludesFile = {target}\n")))
+        return lambda: git(repo, "config", "core.excludesFile") == str(target) and not os.path.lexists(target)
+    if case == "gitconfig-000":  # a limit: the core.excludesFile it sets is not used, and nothing tells
+        rule = _rules(tmp_path / "mine", "ign.ttl\n")
+        cfg = _rules(home / ".gitconfig", f"[core]\n\texcludesFile = {rule}\n")
+        os.chmod(cfg, 0)
+        return lambda: IGN in _listed(repo)[0]  # its rule is not in effect
+    paths = {"ignored-dir-gitignore-000": ("models/procurement/i/", "models/procurement/i/.gitignore"),
+             "outside-pathspec-gitignore-000": (None, "other/.gitignore")}
+    ignore, rel = paths[case]
+    if ignore:
+        _rules(repo / ".git/info/exclude", ignore + "\n", append=True)
+    rule = _rules(repo / rel, "x\n")
+    _rules(repo / os.path.dirname(rel) / "x.ttl", "")
+    os.chmod(rule, 0)
+    return lambda: not os.access(rule, os.R_OK)
+
+
+NOT_READ = ["home-missing", "excludesFile-ENOENT", "excludesFile-ENOTDIR",
+            pytest.param("gitconfig-000", marks=NOROOT), pytest.param("ignored-dir-gitignore-000", marks=NOROOT),
+            pytest.param("outside-pathspec-gitignore-000", marks=NOROOT)]
+
+
+@pytest.mark.parametrize("case", NOT_READ)
+def test_ignore_files_git_skips_or_does_not_read_are_not_refused(repo, tmp_path, monkeypatch, case):
+    """No warning, nothing refused, the full set: a missing HOME or ignore file (ENOENT, ENOTDIR are not warned about),
+    a global config git cannot read (skipped without a warning: a limit), the .gitignore of an ignored directory or of
+    one outside models/ (git never walks there)."""
+    home = _home(tmp_path, monkeypatch)
+    (repo / IGN).write_text("")
+    there = _setup_not_read(case, repo, home, tmp_path, monkeypatch)
+    try:
+        assert there()
+        listed, err = _listed(repo)
+        files, layouts = gitio.model_files(str(repo)), gitio.layout_files(str(repo))
+    finally:
+        for p in (home / ".gitconfig", repo / "models/procurement/i/.gitignore", repo / "other/.gitignore"):
+            if os.path.lexists(p):
+                os.chmod(p, 0o644)
+    assert err == "" and files == sorted(FULL + [IGN]) and layouts == []
+
+
+@NOROOT
+@pytest.mark.parametrize("var, sub, mode, refused", [
+    ("HOME", "", 0o000, True), ("HOME", "", 0o600, True), ("HOME", ".config", 0o000, True),
+    ("XDG_CONFIG_HOME", "", 0o000, True), ("XDG_CONFIG_HOME", "git", 0o600, True),
+    ("HOME", "", 0o311, False),  # search permission without read: git learns the file is missing (ENOENT)
+], ids=["HOME-000", "HOME-0600", "dot-config-000", "XDG-000", "XDG-git-0600", "HOME-0311"])
+def test_unsearchable_directory_above_the_default_global_ignore_file_is_refused(repo, tmp_path, monkeypatch, var,
+                                                                                 sub, mode, refused):
+    """Unlike a missing HOME (home-missing above: ENOENT, not warned about), a directory on the way to the default
+    global ignore file without search permission is EACCES: git warns about that file, which need not exist, and the
+    whole call is refused naming it, absolute. Setting core.excludesFile in the repository's config (~/.gitconfig
+    itself cannot be read then) to a path git can reach means the default is not read: no warning, the full set."""
+    home = _home(tmp_path, monkeypatch)
+    top = home
+    if var == "XDG_CONFIG_HOME":
+        top = tmp_path / "xdg"
+        top.mkdir()
+        monkeypatch.setenv(var, str(top))
+    d = top / sub
+    d.mkdir(exist_ok=True)
+    file = str(top / ("git/ignore" if var == "XDG_CONFIG_HOME" else ".config/git/ignore"))
+    os.chmod(d, mode)
+    try:
+        err = _listed(repo)[1]
+        got = [_try(fn, repo) for fn in (gitio.model_files, gitio.layout_files)]
+        git(repo, "config", "core.excludesFile", str(tmp_path / "nope"))
+        fixed = _listed(repo)[1], gitio.model_files(str(repo))
+    finally:
+        os.chmod(d, 0o755)
+    if refused:
+        assert err == f"warning: unable to access '{file}': Permission denied\n"
+        assert got == [unlistable(file)] * 2
+    else:
+        assert err == "" and got == [FULL, []]
+    assert fixed == ("", FULL)
+
+
+@NOROOT
+def test_unreadable_gitignore_and_unopenable_directory_in_one_walk(repo):
+    """Both warnings in one stderr, in the order git walks (directory order, not sorted): the first one names the file
+    (both orders are pinned exactly with the wrapper, STDERR_CASES access-then-unopened / unopened-then-access)."""
+    rule = _rules(repo / "models/procurement/.gitignore", "ign.ttl\n")
+    sub = repo / "models/procurement/sub"
+    _rules(sub / "n.ttl", "")
+    os.chmod(rule, 0)
+    os.chmod(sub, 0o311)
+    try:
+        err = _listed(repo)[1]
+        e = raises("PARSE_FAILED", gitio.model_files, str(repo))
+    finally:
+        os.chmod(rule, 0o644)
+        os.chmod(sub, 0o755)
+    lines = err.splitlines()
+    assert sorted(lines) == ["warning: could not open directory 'models/procurement/sub/': Permission denied",
+                             "warning: unable to access 'models/procurement/.gitignore': Permission denied"]
+    assert e.details == unlistable(re.match(r"warning: [a-z ]+ '(.*)': ", lines[0])[1])
+
+
+@NOROOT
+def test_untracked_cache_does_not_hide_an_unopenable_directory(repo, tmp_path):
+    """ls-files never uses the untracked cache (git v2.54.0: builtin/ls-files.c never sets dir.untracked, and dir.c
+    validate_untracked_cache returns NULL without it), so a directory the cache holds is opened, and warned about, all
+    the same. The control shows the cache filled and in effect: git status, which uses it, skips the same 000 directory
+    without a warning (trace2: no opendir at all)."""
+    git(repo, "config", "core.untrackedCache", "true")
+    git(repo, "config", "core.trustctime", "false")  # chmod changes only the ctime: the cached directory stays valid
+    git(repo, "update-index", "--untracked-cache")
+    u = repo / "models/procurement/u"
+    _rules(u / "n.ttl", "")
+    past = time.time() - 100  # nothing racily clean: every directory older than the index git status writes
+    for d, dirs, _ in os.walk(repo):
+        dirs[:] = [x for x in dirs if x != ".git"]
+        os.utime(d, (past, past))
+    trace = tmp_path / "trace2"
+
+    def status():
+        if trace.exists():
+            trace.unlink()
+        p = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True,
+                           env=dict(os.environ, LC_ALL="C", GIT_TRACE2_PERF=str(trace)))
+        return p.stdout, p.stderr, re.findall(r"\bopendir:(\d+)", trace.read_text())
+
+    for _ in range(5):  # filled once the run opens no directory
+        if status()[2] == ["0"]:
+            break
+    assert b"UNTR" in (repo / ".git/index").read_bytes()
+    os.chmod(u, 0)
+    try:
+        st = status()
+        err = _listed(repo)[1]
+        es = [raises("PARSE_FAILED", fn, str(repo)).details for fn in (gitio.model_files, gitio.layout_files)]
+    finally:
+        os.chmod(u, 0o755)
+    assert st == ("?? models/procurement/u/\n", "", ["0"])  # the control: the cache hides the directory from status
+    assert err == "warning: could not open directory 'models/procurement/u/': Permission denied\n"
+    assert es == [unlistable("models/procurement/u/")] * 2
