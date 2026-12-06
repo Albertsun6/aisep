@@ -644,6 +644,8 @@ STDERR_CASES = [
     # a path whose second line starts with a prefix is cut there.
     ("unknown-then-unprefixed", WARN + "models/m/': Zugriff verweigert\nx 'y': Permission denied\n",
      ("models/m/': Zugriff verweigert\nx 'y", "EACCES")),
+    ("unknown-then-two-unprefixed", WARN + "models/m/': Zugriff verweigert\na': No such file or directory\nb': Permission denied\n",
+     ("models/m/': Zugriff verweigert\na", "ENOENT")),                                          # the first such line
     ("newline-path-prefixed", WARN + "models/a\nwarning: b/': Permission denied\n", ("models/a", "unknown")),
     ("newline-path-unprefixed", WARN + "models/a\nwarnings b/': Permission denied\n", ("models/a\nwarnings b/", "EACCES")),
     ("prefix-inside-path", WARN + "models/a error: b/': Permission denied\n", ("models/a error: b/", "EACCES")),
@@ -682,7 +684,7 @@ OTHER_WARNINGS = [
 
 @pytest.mark.parametrize("err", [c[1] for c in OTHER_WARNINGS], ids=[c[0] for c in OTHER_WARNINGS])
 def test_other_warnings_are_not_refused(repo, tmp_path, monkeypatch, err):
-    """No line starts with the warning's prefix: nothing refused, the full set. The stderr did reach gitio."""
+    """No line starts with either prefix: nothing refused, the full set. The stderr did reach gitio."""
     _cat_after(tmp_path, monkeypatch, err)
     assert _others_stderr(repo) == err and gitio._unopened(err) is None
     assert gitio.model_files(str(repo)) == FULL and gitio.layout_files(str(repo)) == []
@@ -822,6 +824,25 @@ def test_linked_gitignore_is_refused(repo):
     assert err == "warning: unable to access 'models/procurement/.gitignore': Too many levels of symbolic links\n"
     for fn in (gitio.model_files, gitio.layout_files):
         assert raises("PARSE_FAILED", fn, str(repo)).details == unlistable("models/procurement/.gitignore", "ELOOP")
+
+
+@NOROOT
+def test_unreadable_sparse_checkout_file_is_refused_though_nothing_is_left_out(repo):
+    """A limit, pinned: with a cone-mode sparse checkout and index.sparse git reads info/sparse-checkout while it loads
+    the index (sparse-index.c is_sparse_index_allowed) and warns the same way when it cannot; the listing is complete,
+    refused all the same."""
+    for k, v in (("core.sparseCheckout", "true"), ("core.sparseCheckoutCone", "true"), ("index.sparse", "true")):
+        git(repo, "config", k, v)
+    rule = _rules(repo / ".git/info/sparse-checkout", "/*\n!/*/\n/models/\n")
+    (repo / IGN).write_text("")
+    os.chmod(rule, 0)
+    try:
+        listed, err = _listed(repo)
+        es = [raises("PARSE_FAILED", fn, str(repo)).details for fn in (gitio.model_files, gitio.layout_files)]
+    finally:
+        os.chmod(rule, 0o644)
+    assert IGN in listed and err == "warning: unable to access '.git/info/sparse-checkout': Permission denied\n"
+    assert es == [unlistable(".git/info/sparse-checkout")] * 2
 
 
 @NOROOT

@@ -129,11 +129,14 @@ def resolve_main(repo, name="main"):
 #   left out;
 # - an ignore file it cannot read (git wrapper.c, warn_on_inaccessible: warning_errno(_("unable to access '%s'"), path)
 #   for any errno but ENOENT and ENOTDIR): the .gitignore of a directory it walks (dir.c prep_exclude, opened without
-#   following a symlink, so a linked .gitignore warns with ELOOP; a directory with read but no search permission that
-#   holds an untracked entry warns with EACCES whether it holds a .gitignore or not), $GIT_DIR/info/exclude, or
-#   core.excludesFile, by default
+#   following a symlink since git 2.32.0, so a linked .gitignore warns with ELOOP; a directory with read but no search
+#   permission that holds an untracked entry warns with EACCES whether it holds a .gitignore or not),
+#   $GIT_DIR/info/exclude, or core.excludesFile (its value, "~" expanded, a relative one as is), by default
 #   $XDG_CONFIG_HOME/git/ignore (dir.c setup_standard_excludes); the path as git has it, relative to the top or
 #   absolute. Its rules are then not applied: files it ignores are listed, files it takes back ("!x") are left out.
+#   One more reader warns the same way with nothing left out: a cone-mode sparse checkout with index.sparse reads
+#   $GIT_DIR/info/sparse-checkout (sparse-index.c is_sparse_index_allowed, dir.c get_sparse_checkout_patterns); refused
+#   all the same (a limit: refused though the listing is complete).
 # warning_errno appends ": " + strerror(errno); usage.c turns control characters other than tab and newline into "?"
 # and cuts the whole line at 4096 bytes. ls-files never uses the untracked cache (builtin/ls-files.c never sets
 # dir.untracked, so dir.c validate_untracked_cache returns NULL): a cached directory is opened, and warned about, all the
