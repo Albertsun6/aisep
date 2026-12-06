@@ -1184,7 +1184,8 @@ def test_T35_directory_without_permission(repo, wt, mode):
         e = raises("PARSE_FAILED", d, repo, {"worktree": "feat-x"}, base=base, detail="items")
     finally:
         os.chmod(sub, 0o755)
-    assert e.details == {"file": "models/procurement/sub/", "reason": "unlistable", "error": "EACCES"}
+    assert e.details == {"file": "models/procurement/sub/", "reason": "unlistable", "error": "EACCES",
+                         "source": "directory"}
     assert "恢复权限后重试" in e.message
     r = d(repo, {"worktree": "feat-x"}, base=base, detail="items")  # permissions back: the full result
     assert r["incomplete"] is False and changes(r) == {("supplier", "modified"), ("extraE", "added")}

@@ -1,6 +1,6 @@
 """工作区文件集合列不全 → 整次拒绝（docs/mcp-interface.md §3.3「工作区文件集合只有一个口径」）：models/ 下有 git 进不去的
 目录，git 读不了忽略规则文件，或列出的路径判断不了在不在（lstat 报 ENOENT、ENOTDIR 以外的错），读工作区的每个入口都回 PARSE_FAILED
-（details {file, reason: "unlistable", error}），命令行不打回溯、退出码 1、stderr 写明路径、error 与按 error 给的补救（这四种
+（details {file, reason: "unlistable", error, source}），命令行不打回溯、退出码 1、stderr 写明路径、error 与按 error 给的补救（这四种
 都是 EACCES：「恢复权限后重试」；别的 error 的补救见本文件末尾两种 ELOOP 与 test_gitio.py 的 MESSAGES）。
 不把已跟踪文件当作已删除，不静默漏掉未跟踪的新文件，也不给部分结果。
 
@@ -62,6 +62,9 @@ def _gitignore_000(repo):
 
 KINDS = {"000-tracked": _tracked_000, "0311-untracked": _untracked_0311, "0600-layout": _layout_0600,
          "gitignore-000": _gitignore_000}
+# details.source of each kind: git could not open a directory, lstat could not tell a listed path, git could not read a
+# rule file (gitio._unlistable)
+SOURCE = {"000-tracked": "directory", "0311-untracked": "directory", "0600-layout": "path", "gitignore-000": "rule-file"}
 
 
 TAIL = "，工作区的模型文件集合不完整，不往下算；恢复权限后重试"
@@ -77,7 +80,7 @@ MESSAGE = {"000-tracked": "models/procurement/views/ 列不出来或判断不了
 def broken(request, repo):
     """(kind, repo, details expected); the directory gets its permissions back afterwards."""
     d, file = KINDS[request.param](repo)
-    yield request.param, repo, {"file": file, "reason": "unlistable", "error": "EACCES"}
+    yield request.param, repo, {"file": file, "reason": "unlistable", "error": "EACCES", "source": SOURCE[request.param]}
     os.chmod(d, 0o755)
 
 
@@ -250,7 +253,7 @@ def _linked_gitignore(repo):  # git reads a directory's .gitignore without follo
     (repo / "rules").write_text("ign.ttl\n")
     (repo / "models/procurement/ign.ttl").write_text("@prefix : <https://aisep.example/model/procurement/> .\n")
     os.symlink("../../rules", repo / "models/procurement/.gitignore")
-    return ({"file": "models/procurement/.gitignore", "reason": "unlistable", "error": "ELOOP"},
+    return ({"file": "models/procurement/.gitignore", "reason": "unlistable", "error": "ELOOP", "source": "rule-file"},
             "models/procurement/.gitignore 这份规则文件读不了（ELOOP；也可能是它所在的某级目录进不去，它本身不一定存在），"
             "判断不了哪些文件该列" + LOOP)
 
@@ -260,7 +263,8 @@ def _views_loop(repo):  # views/ replaced by a link to itself: its tracked files
     shutil.rmtree(v)
     os.symlink("views", v)
     f = "models/procurement/views/procurement-platform-containers.ttl"
-    return {"file": f, "reason": "unlistable", "error": "ELOOP"}, f + " 列不出来或判断不了在不在（ELOOP）" + LOOP
+    return ({"file": f, "reason": "unlistable", "error": "ELOOP", "source": "path"},
+            f + " 列不出来或判断不了在不在（ELOOP）" + LOOP)
 
 
 @pytest.mark.parametrize("via", ["mcp model_check", "cli aisep.py check"])
@@ -274,3 +278,103 @@ def test_eloop_reaches_mcp_and_cli_with_its_remedy(repo, setup, via):
         assert (e["code"], e["details"], e["message"]) == ("PARSE_FAILED", details, whole)
     else:
         assert run_cli(repo, "check") == (1, "", whole + "\n")
+
+
+# details.source end to end (MCP model_check): which refusal it is, told by git's warning or by lstat, never by the
+# shape of file. The cases a client cannot tell from file alone are here: a rule file under models/ that is no
+# .gitignore (a relative core.excludesFile), and a directory whose path, cut at a newline, ends in "/.gitignore".
+IGN = "models/procurement/ign.ttl"
+DIRTAIL = "，工作区的模型文件集合不完整，不往下算；"
+
+
+def _rule_in_effect(repo, rule, text="ign.ttl\n"):
+    """Write the rule file; the intermediate value: its rule is in effect (ign.ttl left out) before it is made
+    unreadable."""
+    (repo / IGN).write_text("@prefix : <https://aisep.example/model/procurement/> .\n")
+    rule.parent.mkdir(parents=True, exist_ok=True)
+    rule.write_text(text)
+    from aisep import gitio
+    assert IGN not in gitio.model_files(str(repo))
+    return rule
+
+
+def _src_models_gitignore(repo, tmp_path, monkeypatch):
+    rule = _rule_in_effect(repo, repo / "models/procurement/.gitignore")
+    return rule, 0, "models/procurement/.gitignore", "EACCES", "rule-file"
+
+
+def _src_global_ignore(repo, tmp_path, monkeypatch):  # the default global ignore file, outside the repo
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for k in ("XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"):
+        monkeypatch.delenv(k, raising=False)
+    rule = _rule_in_effect(repo, home / ".config/git/ignore")
+    return rule, 0, str(rule), "EACCES", "rule-file"
+
+
+def _src_relative_excludes(repo, tmp_path, monkeypatch):  # core.excludesFile relative, under models/, no .gitignore
+    git(repo, "config", "core.excludesFile", "models/rules.txt")
+    rule = _rule_in_effect(repo, repo / "models/rules.txt")
+    return rule, 0, "models/rules.txt", "EACCES", "rule-file"
+
+
+def _src_directory(repo, tmp_path, monkeypatch):
+    d, file = _untracked_0311(repo)
+    os.chmod(d, 0o755)
+    return d, 0o311, file, "EACCES", "directory"
+
+
+def _src_path(repo, tmp_path, monkeypatch):  # tracked files only: no warning, lstat cannot tell the first one
+    return (repo / "models/procurement/views", 0o600, "models/procurement/views/procurement-platform-containers.ttl",
+            "EACCES", "path")
+
+
+def _src_directory_cut_at_gitignore(repo, tmp_path, monkeypatch):
+    """A directory named ".gitignore\\nb" under x/, without read permission, and git's strerror text unknown to Python
+    (a git wrapper rewords it, as another libc would): file is cut at the newline, ending in "/.gitignore"."""
+    d = repo / "models/procurement/x/.gitignore\nb"
+    d.mkdir(parents=True)
+    (d / "n.ttl").write_text("")
+    (tmp_path / "bin").mkdir()
+    wrapper = tmp_path / "bin" / "git"
+    wrapper.write_text(f'#!/bin/sh\nGIT="{shutil.which("git")}"\ncase " $* " in *" --others "*)\n'
+                       f'"$GIT" "$@" 2>"{tmp_path / "err"}"; rc=$?\n'
+                       f'sed "s/Permission denied/Zugriff verweigert/" "{tmp_path / "err"}" >&2; exit $rc;;\nesac\n'
+                       'exec "$GIT" "$@"\n')
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    return d, 0o311, "models/procurement/x/.gitignore", "unknown", "directory"
+
+
+SOURCES = {"rule-file-models-gitignore": _src_models_gitignore, "rule-file-global-ignore": _src_global_ignore,
+           "rule-file-relative-excludesFile": _src_relative_excludes, "directory-0311": _src_directory,
+           "path-0600": _src_path, "directory-cut-at-gitignore": _src_directory_cut_at_gitignore}
+# the stderr of gitio's own --others listing in each case (None: no warning, lstat refuses): the intermediate value
+WARNED = {"rule-file-models-gitignore": "warning: unable to access 'models/procurement/.gitignore': Permission denied\n",
+          "rule-file-global-ignore": "warning: unable to access '{home}/.config/git/ignore': Permission denied\n",
+          "rule-file-relative-excludesFile": "warning: unable to access 'models/rules.txt': Permission denied\n",
+          "directory-0311": "warning: could not open directory 'models/procurement/sub/': Permission denied\n",
+          "path-0600": None,
+          "directory-cut-at-gitignore": "warning: could not open directory 'models/procurement/x/.gitignore\nb/': "
+                                        "Zugriff verweigert\n"}
+
+
+@pytest.mark.parametrize("case", list(SOURCES))
+def test_mcp_details_source_names_the_refusal(repo, tmp_path, monkeypatch, case):
+    from aisep import gitio
+    target, mode, file, error, source = SOURCES[case](repo, tmp_path, monkeypatch)
+    os.chmod(target, mode)
+    try:
+        err = gitio.git(str(repo), "ls-files", "-z", "--others", "--exclude-standard", "--", "models/",
+                        env=gitio._c_locale())[2]
+        r = S.call(cfg(repo), "model_check", {})
+    finally:
+        os.chmod(target, 0o755 if target.is_dir() else 0o644)
+    assert err == (WARNED[case] or "").replace("{home}", str(tmp_path / "home"))
+    assert r.is_error
+    e = r.structured_content["error"]
+    assert (e["code"], e["details"]) == ("PARSE_FAILED", {"file": file, "reason": "unlistable", "error": error,
+                                                          "source": source})
+    half = ("这份规则文件读不了（" if source == "rule-file" else "列不出来或判断不了在不在（") + error
+    assert e["message"].startswith(f"{file} {half}") and DIRTAIL in e["message"]
