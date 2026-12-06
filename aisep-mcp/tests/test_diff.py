@@ -1167,7 +1167,7 @@ def test_T35_unreadable_reason_names_the_errno(repo, wt, monkeypatch):
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
-@pytest.mark.parametrize("mode", [0o311, 0o000])
+@pytest.mark.parametrize("mode", [0o311, 0o000], ids=["0311", "000"])
 def test_T35_directory_without_permission(repo, wt, mode):
     """A sub directory with search but no read permission (0311): its tracked file is listed but the safe open of the
     directory fails, so it is an unreadable failed file; its untracked new file is not listed at all. Without search

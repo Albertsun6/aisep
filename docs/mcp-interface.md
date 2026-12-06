@@ -534,7 +534,7 @@
    - Git 对象一侧（base；Git 引用模式的 head）：`git ls-tree -r -z <commit> -- models/` 过滤 `.ttl`，`git cat-file --batch` 读 blob。
    - **工作区一侧**（worktree 模式的 head）：文件集合按 §3.3 的统一口径（已跟踪，含已暂存的新文件 ∪ 未跟踪且未被忽略，只留 `.ttl`，嵌套仓库不进入）；逐个读**磁盘当前内容**；磁盘上已不存在的（工作区删除，不论是否暂存）不进集合。即：已跟踪文件的当前内容 + 未跟踪未忽略的新 `.ttl` − 已删除的文件。被 `.gitignore` 忽略的文件不参与（它们本来就不会被提交）。例外：带 skip-worktree 标志、磁盘上不存在的文件（稀疏检出）按 `headCommit` 里的 blob 计入，不当作删除。
    - **符号链接与非普通文件不跟随**：按 §3.3 的安全打开逐级 `O_NOFOLLOW`，**任何一级**路径（文件本身或 `models/<slug>` 这类上级目录）是符号链接，或打开后不是普通文件（或提交里 mode 为 `120000`）→ 不读，当作该文件解析失败处理（`error: "symlink"` / `"not-regular"`），防止借链接读工作区外的文件。
-   - **读不了的文件**：打开或读取时抛出其他 `OSError`（如文件权限为 000）→ 同样当作该文件解析失败处理，`error` 写 `"unreadable: <errno 名>"`（如 `"unreadable: EACCES"`），不回 `INTERNAL`。列出之后、读之前被删除（`FileNotFoundError`）不算这一种，按下面的前后核对整体重读。目录权限不全时：目录有搜索（x）权限、没有读权限，其下已跟踪的文件照常列出，安全打开逐级打开目录时失败，记 `"unreadable: EACCES"`，其下未跟踪的新文件列不出来、不进 `failedFiles`；路径上某级目录没有搜索权限，其下文件不走这一条，按上面的文件集合口径当作已删除、不进集合（base 里有、只写在这些文件里的主语报成 `removed`）。
+   - **读不了的文件**：打开或读取时抛出其他 `OSError`（如文件权限为 000）→ 同样当作该文件解析失败处理，`error` 写 `"unreadable: <errno 名>"`（如 `"unreadable: EACCES"`），不回 `INTERNAL`。列出之后、读之前被删除（`FileNotFoundError`）不算这一种，按下面的前后核对整体重读。目录权限不全时：目录有搜索（x）权限、没有读权限，其下已跟踪的文件照常列出，安全打开逐级打开目录时失败，记 `"unreadable: EACCES"`。另有两种文件在列出这一步就被漏掉、走不到这一条，不进 `failedFiles`，是已知缺陷，留后续修：(a) 目录有搜索权限、没有读权限，其下未跟踪的新文件列不出来（`git ls-files --others` 打不开该目录），里面的新主语不报 `added`；该目录下没有已跟踪文件、别处也没有失败文件时 `incomplete` 为 false，漏报没有任何标记。(b) 路径上某级目录没有搜索权限，其下文件按上面的文件集合口径当作已删除、不进集合（根因在 `gitio.model_files` 用 `os.path.lexists` 判断文件在不在，遇 `EACCES` 为假），违背下面「宁可少报，不可误报删除」：工作区另有改动（`dirty: true`）、没有别的失败文件时，base 里有、只写在这些文件里的主语误报成 `removed`，部分三元组写在这些文件里的主语、成员关系写在这些文件里的视图误报成 `modified`，`headCommit` 里新增、只写在这些文件里的主语不报 `added`；另有失败文件（`incomplete: true`）时，只写在这些文件里的主语经下面的兜底进 `indeterminate`，部分三元组写在这里的主语仍误报成 `modified`。工作区没有别的改动（别处读不了的文件也算改动）时 `dirty` 为 false，结果与 `headCommit` 相同：这两种不影响结果，上面没有读权限的目录下的已跟踪文件也不进 `failedFiles`。
    - **前后核对**（R2-5）：读之前记下 W 的 `HEAD` 和文件集合，读的同时算每个文件的 sha256；全部读完后再取一次 `HEAD`、文件集合并重算哈希。不一致（期间有保存、删除或提交）→ 整体重读，最多 3 次；仍不一致 → `WORKTREE_CHANGED`（可重试）。一次 `status` 不是快照边界。
    **L0 解析**：pyoxigraph 解析每个文件。
    - Git 对象一侧有文件解析失败 → `DIFF_PARSE_FAILED`，`details: {side, commit, file, error}`。不返回部分结果（已提交内容是坏的，结果没法解释）。
@@ -606,7 +606,7 @@
 ```
 
 - `base.mainRef`：base 缺省时是实际用来求 merge-base 的完整 ref 名（§3.3）；显式给出 `base` 时不涉及主分支，为 `null`。`truncated` 与 `items`、`touchedElements`、`moves` 同在，`detail: "summary"` 时不返回（计数永远完整，§3.5）。
-- `head.kind` 标明比的是什么：`ref` 时 `head.commit` 是被比较的 commit；`worktree` 时 `head.headCommit` 是该工作区的 `HEAD`，`dirty` 表示工作区 `models/` 下的 `.ttl` 相对 `headCommit` 是否有改动（含未跟踪新文件、删除、读不了的文件）。`dirty: false` 时结果与 `{head: headCommit}` 相同。
+- `head.kind` 标明比的是什么：`ref` 时 `head.commit` 是被比较的 commit；`worktree` 时 `head.headCommit` 是该工作区的 `HEAD`，`dirty` 表示工作区 `models/` 下的 `.ttl` 相对 `headCommit` 是否有改动（含未跟踪新文件、删除、读不了的文件；目录权限不全时例外，见上面第 4 步「读不了的文件」）。`dirty: false` 时结果与 `{head: headCommit}` 相同。
 - `files.head` 在 worktree 模式下是工作区里的相对路径；`moves` 照常计算。
 - `changedPredicates`：签名有差异的谓词 IRI，排序。两个内部标记映射回原谓词：视图成员的增删报 `arch:inView`，规格的具体化变化报 `aisep:Elaboration`（第 6 步）。`detail: "triples"` 的 `triples` 里保留内部标记原样（`"^https://meta.linked.archi/core#inView"`、`"^https://aisep.example/ont/aisep#Elaboration"`）。
 - 删除项的 `types`、`label` 取 base 侧。关系端点的 `label` 取对应一侧（端点本身没变也给），差异图不用再查。
