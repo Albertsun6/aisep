@@ -7,9 +7,10 @@
 - 000-tracked：views/ 里有已跟踪的 .ttl，目录没有搜索权限（改前：这些文件被当作已删除）；
 - 0311-untracked：新目录里只有未跟踪的新文件，目录有搜索、没有读权限（改前：git 只打 warning，新文件被静默漏掉）；
 - 0600-layout：另一个模型目录的 views/ 里只有布局文件，目录有读、没有搜索权限（git 列得出名字，lstat 判断不了在不在；
-  改前：布局文件被当作不存在，gate 照常 PASS）。.ttl 集合不受影响，只有读布局文件的入口拒绝。
+  改前：布局文件被当作不存在，gate 照常 PASS）。.ttl 集合不受影响，只有读布局文件的入口拒绝；不读布局文件的入口
+  与同一仓库权限全部正常时的同一调用结果逐项相同（耗时字段除外），落盘效果也相同。
 批准（§5.9 第 7 步脏检查）的同类用例在 test_record_approval.py。"""
-import os, subprocess, sys
+import os, re, shutil, subprocess, sys
 
 import pytest
 
@@ -82,6 +83,8 @@ MCP = {
     "model_gate": ("model_gate", {}, True),
     "model_render_view": ("model_render_view", {"view": CONTAINERS}, True),
 }
+# the entries whose call with every permission in place writes: the formal (not dryRun) calls of the two write tools
+WRITES = ("model_add_element", "model_set_labels")
 
 
 def _state(repo):
@@ -90,15 +93,57 @@ def _state(repo):
                            capture_output=True, text=True).stdout)
 
 
+def _effect(repo):
+    """What a call left in the repo: HEAD, status, and the content of every change to a tracked file."""
+    return _state(repo), subprocess.run(["git", "-C", str(repo), "diff", "HEAD"], capture_output=True, text=True).stdout
+
+
+def _with_permissions(repo, run):
+    """(run(), _effect before it, _effect after it) with every permission in place on the 0600-layout directory; then the
+    repo is put back at the same path exactly as it was before run() (a copy taken first) and the directory loses its
+    search permission again, so the call under test starts from the same state as this control call."""
+    d = repo / os.path.dirname(LAYOUT)
+    os.chmod(d, 0o755)
+    snap = repo.parent / "snap"
+    shutil.copytree(repo, snap, symlinks=True)
+    before = _effect(repo)
+    out = run()
+    effect = _effect(repo)
+    shutil.rmtree(repo)
+    os.rename(snap, repo)
+    os.chmod(d, 0o600)
+    return out, before, effect
+
+
+def _stable(sc):
+    """structured_content without the fields that differ between two runs of the same call on the same repo:
+    summary.seconds — wall-clock time of the call (tools._summary; model_check, model_validate, model_findings)."""
+    sc = dict(sc)
+    if "summary" in sc:
+        sc["summary"] = {k: v for k, v in sc["summary"].items() if k != "seconds"}
+    return sc
+
+
 @pytest.mark.parametrize("entry", list(MCP))
 def test_mcp_entry_refuses_an_unlistable_workspace(broken, entry):
     kind, repo, details = broken
     tool, args, layouts = MCP[entry]
+    if kind == "0600-layout" and not layouts:  # the .ttl set is complete: this entry does not read layout files
+        ok, ok_before, ok_effect = _with_permissions(repo, lambda: S.call(cfg(repo), tool, args))
+        if entry in WRITES:
+            assert ok_effect != ok_before  # the control call wrote am4.ttl
+        else:  # reads, dryRun, PLAN_REQUIRED: the control call itself left the repo as it was
+            assert ok_effect == ok_before
+        assert _effect(repo) == ok_before  # both calls start from the same repo state
+        r = S.call(cfg(repo), tool, args)
+        assert r.is_error == ok.is_error, (r.structured_content, ok.structured_content)
+        if r.is_error:
+            assert r.structured_content["error"]["code"] == ok.structured_content["error"]["code"]
+        assert _stable(r.structured_content) == _stable(ok.structured_content)
+        assert _effect(repo) == ok_effect  # written (or not) exactly as with every permission in place
+        return
     before = _state(repo)
     r = S.call(cfg(repo), tool, args)
-    if kind == "0600-layout" and not layouts:  # the .ttl set is complete: this entry does not read layout files
-        assert not r.is_error or r.structured_content["error"]["code"] != "PARSE_FAILED", r.structured_content
-        return
     assert r.is_error, r.structured_content
     e = r.structured_content["error"]
     assert (e["code"], e["details"]) == ("PARSE_FAILED", details), e
@@ -127,15 +172,24 @@ CLI = {  # (run, reads layout files)
 }
 
 
+def _stable_out(out):
+    """stdout without the wall-clock time of the run: the trailing seconds= of the SUMMARY line of check and validate."""
+    return re.sub(r"^(SUMMARY (?:check|validate) .*) seconds=\d+\.\d\d$", r"\1", out, flags=re.M)
+
+
 @pytest.mark.parametrize("entry", list(CLI))
 def test_cli_entry_refuses_without_a_traceback(broken, entry, tmp_path):
     kind, repo, details = broken
     run, layouts = CLI[entry]
+    if kind == "0600-layout" and not layouts:  # same exit code and output as with every permission in place
+        (ok_rc, ok_out, ok_err), _, ok_effect = _with_permissions(repo, lambda: run(repo, tmp_path))
+        rc, out, err = run(repo, tmp_path)
+        assert "Traceback" not in err, err
+        assert (rc, _stable_out(out), err) == (ok_rc, _stable_out(ok_out), ok_err)
+        assert _effect(repo) == ok_effect
+        return
     rc, out, err = run(repo, tmp_path)
     assert "Traceback" not in err, err
-    if kind == "0600-layout" and not layouts:
-        assert "unlistable" not in err and "恢复权限后重试" not in err, err
-        return
     assert rc == 1, (rc, out, err)
     assert details["file"] in err and "恢复权限后重试" in err, err
     assert "列不出来或判断不了在不在（EACCES）" in err, err
