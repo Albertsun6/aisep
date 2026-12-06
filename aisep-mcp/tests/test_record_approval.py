@@ -444,6 +444,10 @@ def _unlistable_dir(t, kind):
     return d, "models/procurement/sub/"
 
 
+# details.source of each kind: which refusal it is (gitio._unlistable)
+SOURCE = {"000-tracked": "directory", "0311-untracked": "directory", "gitignore-000": "rule-file"}
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
 @pytest.mark.parametrize("kind", ["000-tracked", "0311-untracked", "gitignore-000"])
 def test_T26_unlistable_file_set_is_parse_failed(t, kind):
@@ -460,7 +464,8 @@ def test_T26_unlistable_file_set_is_parse_failed(t, kind):
     finally:
         os.chmod(d, 0o755)
     for e in (e7.value, ei.value):
-        assert (e.code, e.details) == ("PARSE_FAILED", {"file": file, "reason": "unlistable", "error": "EACCES"}), e
+        assert (e.code, e.details) == ("PARSE_FAILED", {"file": file, "reason": "unlistable", "error": "EACCES",
+                                                        "source": SOURCE[kind]}), e
         assert "恢复权限后重试" in e.message
     assert commits(t) == n
     assert t.git("status", "--porcelain", "--untracked-files=all", "--", GOV) == ""

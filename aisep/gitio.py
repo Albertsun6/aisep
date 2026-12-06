@@ -190,10 +190,11 @@ def _c_locale():
 # of the two warnings git gives ENOENT / ENOTDIR only in could-not-open-directory (it does not warn about them for an
 # ignore file, lstat takes them as deleted); ELOOP is a symlink loop, or a chain of links past the system's limit, on
 # the path (lstat, or a rule file git reads following links: core.excludesFile, info/exclude; info/sparse-checkout
-# linked to itself too), or a directory's .gitignore that is itself a symlink (git 2.32.0 on reads it without following
-# one); any other errno name, "unknown" and an exception class name take the default. A path holding a newline (git
-# prints it as is) can give any errno name, read from the path's own text or from a later line (_unopened), whatever
-# the real cause: then the remedy may not fit.
+# linked to itself too, which git reads with a cone-mode sparse checkout and index.sparse true), or a directory's
+# .gitignore that is itself a symlink (git 2.32.0 on reads it without following one); any other errno name, "unknown"
+# and an exception class name take the default. A path holding a newline (git prints it as is) can give any errno
+# name, read from the path's own text or from a later line (_unopened), whatever the real cause: then the remedy may
+# not fit.
 _REMEDY = {"EACCES": "恢复权限后重试", "EPERM": "恢复权限后重试",
            "ELOOP": "路径上的符号链接绕成了环，或这个 .gitignore 本身是符号链接（git 不跟随），去掉环或换成普通文件后重试",
            "EMFILE": "打开的文件数到了上限，调高打开文件数上限（如 ulimit -n）后重试",
@@ -203,29 +204,31 @@ _REMEDY = {"EACCES": "恢复权限后重试", "EPERM": "恢复权限后重试",
 _OTHER = "检查这个路径后重试"
 
 
-def _unlistable(path, error, rules=False):
-    """PARSE_FAILED for a file set that cannot be known in full. rules: git warned it cannot access a rule file (an
-    ignore file, or info/sparse-checkout; it may not exist, a directory on the way being unsearchable), else path is a
-    directory git could not open or a path lstat could not tell. The remedy follows error alone (_REMEDY)."""
+def _unlistable(path, error, source):
+    """PARSE_FAILED for a file set that cannot be known in full; source, kept in details, says which refusal it is:
+    "rule-file" git warned it cannot access a rule file (an ignore file, or info/sparse-checkout; it may not exist, a
+    directory on the way being unsearchable), "directory" git warned it could not open a directory, "path" lstat could
+    not tell a listed path. The first half of the message follows source (a rule file or not), the remedy error alone
+    (_REMEDY)."""
     what = (f"{path} 这份规则文件读不了（{error}；也可能是它所在的某级目录进不去，它本身不一定存在），判断不了哪些文件该列"
-            if rules else f"{path} 列不出来或判断不了在不在（{error}）")
+            if source == "rule-file" else f"{path} 列不出来或判断不了在不在（{error}）")
     return AisepError("PARSE_FAILED", f"{what}，工作区的模型文件集合不完整，不往下算；{_REMEDY.get(error, _OTHER)}",
-                      details={"file": path, "reason": "unlistable", "error": error})
+                      details={"file": path, "reason": "unlistable", "error": error, "source": source})
 
 
 def _workspace_files(root, keep):
     """The workspace file set of §3.3, sorted: tracked ∪ untracked-and-not-ignored paths under models/ that keep(path)
     accepts, minus tracked files gone from disk (lstat raises FileNotFoundError or NotADirectoryError). Ignored files and
     files of nested repositories are not part of it (git's own walk decides). When the set cannot be known in full the
-    whole call is refused with PARSE_FAILED (details {file, reason: "unlistable", error}), nothing is taken as deleted
-    or left out: git could not open a directory under models/, for any errno (file: the directory, with a trailing "/"),
-    or could not read an ignore file (file: as git prints it; the .gitignore of a directory with read but no search
-    permission that holds an untracked entry or a subdirectory, whether there is one or not), the first such warning in
-    git's stderr naming it (error: the errno name, "unknown" when no strerror text Python knows ends the path,
-    _unopened); or a listed path cannot be lstat'ed for another reason (EACCES on a parent with read but no search
-    permission that holds only tracked files and symlinks, or that git does not walk; ELOOP, EIO; file: the path, error:
-    the errno name, else the exception class). The message names file and error and gives the remedy for that error
-    (_unlistable)."""
+    whole call is refused with PARSE_FAILED (details {file, reason: "unlistable", error, source}), nothing is taken as
+    deleted or left out: git could not open a directory under models/, for any errno (source "directory"; file: the
+    directory, with a trailing "/"), or could not read an ignore file (source "rule-file"; file: as git prints it; the
+    .gitignore of a directory with read but no search permission that holds an untracked entry or a subdirectory,
+    whether there is one or not), the first such warning in git's stderr naming it and its kind giving source (error:
+    the errno name, "unknown" when no strerror text Python knows ends the path, _unopened); or a listed path cannot be
+    lstat'ed for another reason (source "path"; EACCES on a parent with read but no search permission that holds only
+    tracked files and symlinks, or that git does not walk; ELOOP, EIO; file: the path, error: the errno name, else the
+    exception class). The message names file and error and gives the remedy for that error (_unlistable)."""
     seen = set()
     for extra in ((), ("--others", "--exclude-standard")):
         rc, out, err = git(root, "ls-files", "-z", *extra, "--", "models/", env=_c_locale() if extra else None)
@@ -233,7 +236,8 @@ def _workspace_files(root, keep):
             raise AisepError("NOT_A_GIT_REPO", f"git ls-files 失败：{err.strip()}", details={"repo": root})
         unopened = _unopened(err)
         if unopened:  # which warning came first (a cut or newline-split directory path need not end in "/")
-            raise _unlistable(*unopened, rules=_UNOPENED.search(err).group().startswith("warning: unable to access"))
+            rules = _UNOPENED.search(err).group().startswith("warning: unable to access")
+            raise _unlistable(*unopened, "rule-file" if rules else "directory")
         seen.update(p for p in out.split("\0") if keep(p))
     present = []
     for p in sorted(seen):
@@ -242,7 +246,7 @@ def _workspace_files(root, keep):
         except (FileNotFoundError, NotADirectoryError):  # deleted from disk (or a parent is no longer a directory)
             continue
         except OSError as e:  # present or not cannot be told: never taken as deleted
-            raise _unlistable(p, errno.errorcode.get(e.errno, type(e).__name__)) from None
+            raise _unlistable(p, errno.errorcode.get(e.errno, type(e).__name__), "path") from None
         present.append(p)
     return present
 
