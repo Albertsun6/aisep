@@ -186,9 +186,28 @@ def _c_locale():
     return {k: v for k, v in os.environ.items() if k != "LANGUAGE"} | {"LC_ALL": "C"}
 
 
-def _unlistable(path, error):
-    return AisepError("PARSE_FAILED", f"{path} 列不出来或判断不了在不在（{error}），工作区的模型文件集合不完整，不往下算；"
-                      "恢复权限后重试", details={"file": path, "reason": "unlistable", "error": error})
+# The remedy half of the message follows details.error alone (details unchanged, so a client can give the same remedy):
+# ENOENT / ENOTDIR reach here only from git's could-not-open-directory warning (git does not warn about them for an ignore
+# file, lstat takes them as deleted); ELOOP is a symlink loop on the path, or a directory's .gitignore that is itself a
+# symlink (git 2.32.0 on reads it without following one); any other errno name, "unknown" and an exception class name
+# take the default.
+_REMEDY = {"EACCES": "恢复权限后重试", "EPERM": "恢复权限后重试",
+           "ELOOP": "路径上的符号链接绕成了环，或这个 .gitignore 本身是符号链接（git 不跟随），去掉环或换成普通文件后重试",
+           "EMFILE": "打开的文件数到了上限，调高打开文件数上限（如 ulimit -n）后重试",
+           "ENFILE": "整机打开的文件数到了上限，关掉别的程序或调高系统上限后重试",
+           "ENOENT": "列的过程中它被删掉或换成了别的，等改动停下后重试",
+           "ENOTDIR": "列的过程中它被删掉或换成了别的，等改动停下后重试"}
+_OTHER = "检查这个路径后重试"
+
+
+def _unlistable(path, error, rules=False):
+    """PARSE_FAILED for a file set that cannot be known in full. rules: git warned it cannot access a rule file (an
+    ignore file, or info/sparse-checkout; it may not exist, a directory on the way being unsearchable), else path is a
+    directory git could not open or a path lstat could not tell. The remedy follows error alone (_REMEDY)."""
+    what = (f"{path} 这份规则文件读不了（{error}；也可能是它所在的某级目录进不去，它本身不一定存在），判断不了哪些文件该列"
+            if rules else f"{path} 列不出来或判断不了在不在（{error}）")
+    return AisepError("PARSE_FAILED", f"{what}，工作区的模型文件集合不完整，不往下算；{_REMEDY.get(error, _OTHER)}",
+                      details={"file": path, "reason": "unlistable", "error": error})
 
 
 def _workspace_files(root, keep):
@@ -202,15 +221,16 @@ def _workspace_files(root, keep):
     git's stderr naming it (error: the errno name, "unknown" when no strerror text Python knows ends the path,
     _unopened); or a listed path cannot be lstat'ed for another reason (EACCES on a parent with read but no search
     permission that holds only tracked files and symlinks, or that git does not walk; ELOOP, EIO; file: the path, error:
-    the errno name, else the exception class)."""
+    the errno name, else the exception class). The message names file and error and gives the remedy for that error
+    (_unlistable)."""
     seen = set()
     for extra in ((), ("--others", "--exclude-standard")):
         rc, out, err = git(root, "ls-files", "-z", *extra, "--", "models/", env=_c_locale() if extra else None)
         if rc != 0:
             raise AisepError("NOT_A_GIT_REPO", f"git ls-files 失败：{err.strip()}", details={"repo": root})
         unopened = _unopened(err)
-        if unopened:
-            raise _unlistable(*unopened)
+        if unopened:  # which warning came first (a cut or newline-split directory path need not end in "/")
+            raise _unlistable(*unopened, rules=_UNOPENED.search(err).group().startswith("warning: unable to access"))
         seen.update(p for p in out.split("\0") if keep(p))
     present = []
     for p in sorted(seen):

@@ -1,6 +1,7 @@
 """工作区文件集合列不全 → 整次拒绝（docs/mcp-interface.md §3.3「工作区文件集合只有一个口径」）：models/ 下有 git 进不去的
 目录，git 读不了忽略规则文件，或列出的路径判断不了在不在（lstat 报 ENOENT、ENOTDIR 以外的错），读工作区的每个入口都回 PARSE_FAILED
-（details {file, reason: "unlistable", error}），命令行不打回溯、退出码 1、stderr 写明目录与「恢复权限后重试」。
+（details {file, reason: "unlistable", error}），命令行不打回溯、退出码 1、stderr 写明路径、error 与按 error 给的补救（这四种
+都是 EACCES：「恢复权限后重试」；别的 error 的补救见本文件末尾两种 ELOOP 与 test_gitio.py 的 MESSAGES）。
 不把已跟踪文件当作已删除，不静默漏掉未跟踪的新文件，也不给部分结果。
 
 四种情形：
@@ -61,6 +62,15 @@ def _gitignore_000(repo):
 
 KINDS = {"000-tracked": _tracked_000, "0311-untracked": _untracked_0311, "0600-layout": _layout_0600,
          "gitignore-000": _gitignore_000}
+
+
+TAIL = "，工作区的模型文件集合不完整，不往下算；恢复权限后重试"
+# the whole message each kind is refused with (EACCES throughout; the rule file's first half differs)
+MESSAGE = {"000-tracked": "models/procurement/views/ 列不出来或判断不了在不在（EACCES）" + TAIL,
+           "0311-untracked": "models/procurement/sub/ 列不出来或判断不了在不在（EACCES）" + TAIL,
+           "0600-layout": LAYOUT + " 列不出来或判断不了在不在（EACCES）" + TAIL,
+           "gitignore-000": "models/procurement/.gitignore 这份规则文件读不了（EACCES；也可能是它所在的某级目录进不去，"
+                            "它本身不一定存在），判断不了哪些文件该列" + TAIL}
 
 
 @pytest.fixture(params=list(KINDS))
@@ -183,7 +193,7 @@ def test_mcp_entry_refuses_an_unlistable_workspace(broken, entry):
     assert r.is_error, r.structured_content
     e = r.structured_content["error"]
     assert (e["code"], e["details"]) == ("PARSE_FAILED", details), e
-    assert "恢复权限后重试" in e["message"] and details["file"] in e["message"]
+    assert e["message"] == MESSAGE[kind]
     assert _state(repo) == before  # a write tool wrote nothing
 
 
@@ -229,5 +239,38 @@ def test_cli_entry_refuses_without_a_traceback(broken, entry, tmp_path):
     rc, out, err = run(repo, tmp_path)
     assert "Traceback" not in err, err
     assert rc == 1, (rc, out, err)
-    assert details["file"] in err and "恢复权限后重试" in err, err
-    assert "列不出来或判断不了在不在（EACCES）" in err, err
+    assert err == ("PARSE_FAILED：" if entry == "lifecycle.py check" else "") + MESSAGE[kind] + "\n", err
+
+
+# Two errors other than EACCES, real (so no permissions are needed), end to end: the remedy follows details.error.
+LOOP = "，工作区的模型文件集合不完整，不往下算；路径上的符号链接绕成了环，或这个 .gitignore 本身是符号链接（git 不跟随），去掉环或换成普通文件后重试"
+
+
+def _linked_gitignore(repo):  # git reads a directory's .gitignore without following a symlink: ELOOP
+    (repo / "rules").write_text("ign.ttl\n")
+    (repo / "models/procurement/ign.ttl").write_text("@prefix : <https://aisep.example/model/procurement/> .\n")
+    os.symlink("../../rules", repo / "models/procurement/.gitignore")
+    return ({"file": "models/procurement/.gitignore", "reason": "unlistable", "error": "ELOOP"},
+            "models/procurement/.gitignore 这份规则文件读不了（ELOOP；也可能是它所在的某级目录进不去，它本身不一定存在），"
+            "判断不了哪些文件该列" + LOOP)
+
+
+def _views_loop(repo):  # views/ replaced by a link to itself: its tracked files cannot be lstat'ed (ELOOP)
+    v = repo / "models/procurement/views"
+    shutil.rmtree(v)
+    os.symlink("views", v)
+    f = "models/procurement/views/procurement-platform-containers.ttl"
+    return {"file": f, "reason": "unlistable", "error": "ELOOP"}, f + " 列不出来或判断不了在不在（ELOOP）" + LOOP
+
+
+@pytest.mark.parametrize("via", ["mcp model_check", "cli aisep.py check"])
+@pytest.mark.parametrize("setup", [_linked_gitignore, _views_loop], ids=["linked-gitignore", "views-loop"])
+def test_eloop_reaches_mcp_and_cli_with_its_remedy(repo, setup, via):
+    details, whole = setup(repo)
+    if via.startswith("mcp"):
+        r = S.call(cfg(repo), "model_check", {})
+        assert r.is_error
+        e = r.structured_content["error"]
+        assert (e["code"], e["details"], e["message"]) == ("PARSE_FAILED", details, whole)
+    else:
+        assert run_cli(repo, "check") == (1, "", whole + "\n")
