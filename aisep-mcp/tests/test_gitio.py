@@ -756,6 +756,8 @@ STDERR_CASES = [
     ("EMFILE", WARN + "models/x/': Too many open files\n", ("models/x/", "EMFILE")),
     ("ENOTDIR", WARN + "models/x/': Not a directory\n", ("models/x/", "ENOTDIR")),
     ("ENOENT", WARN + "models/x/': No such file or directory\n", ("models/x/", "ENOENT")),
+    ("EPERM", WARN + "models/x/': Operation not permitted\n", ("models/x/", "EPERM")),
+    ("ENFILE", WARN + "models/x/': Too many open files in system\n", ("models/x/", "ENFILE")),
     ("unknown", WARN + "models/x/': Zugriff verweigert\n", ("models/x/", "unknown")),
     ("unknown-separator", WARN + "models/q': x/': Zugriff verweigert\n", ("models/q': x/", "unknown")),
     ("unknown-chinese", WARN + "models/中文 目录/': 权限不够\n", ("models/中文 目录/", "unknown")),
