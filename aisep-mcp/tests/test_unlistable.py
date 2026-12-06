@@ -83,6 +83,8 @@ MCP = {
     "model_gate": ("model_gate", {}, True),
     "model_render_view": ("model_render_view", {"view": CONTAINERS}, True),
 }
+# the entries whose call with every permission in place writes: the formal (not dryRun) calls of the two write tools
+WRITES = ("model_add_element", "model_set_labels")
 
 
 def _state(repo):
@@ -97,14 +99,14 @@ def _effect(repo):
 
 
 def _with_permissions(repo, run):
-    """(run(), _state before it, _effect after it) with every permission in place on the 0600-layout directory; then the
+    """(run(), _effect before it, _effect after it) with every permission in place on the 0600-layout directory; then the
     repo is put back at the same path exactly as it was before run() (a copy taken first) and the directory loses its
     search permission again, so the call under test starts from the same state as this control call."""
     d = repo / os.path.dirname(LAYOUT)
     os.chmod(d, 0o755)
     snap = repo.parent / "snap"
     shutil.copytree(repo, snap, symlinks=True)
-    before = _state(repo)
+    before = _effect(repo)
     out = run()
     effect = _effect(repo)
     shutil.rmtree(repo)
@@ -128,8 +130,11 @@ def test_mcp_entry_refuses_an_unlistable_workspace(broken, entry):
     tool, args, layouts = MCP[entry]
     if kind == "0600-layout" and not layouts:  # the .ttl set is complete: this entry does not read layout files
         ok, ok_before, ok_effect = _with_permissions(repo, lambda: S.call(cfg(repo), tool, args))
-        before = _state(repo)
-        assert before == ok_before  # both calls start from the same repo state
+        if entry in WRITES:
+            assert ok_effect != ok_before  # the control call wrote am4.ttl
+        else:  # reads, dryRun, PLAN_REQUIRED: the control call itself left the repo as it was
+            assert ok_effect == ok_before
+        assert _effect(repo) == ok_before  # both calls start from the same repo state
         r = S.call(cfg(repo), tool, args)
         assert r.is_error == ok.is_error, (r.structured_content, ok.structured_content)
         if r.is_error:
