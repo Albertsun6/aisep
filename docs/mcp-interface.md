@@ -534,7 +534,7 @@
    - Git 对象一侧（base；Git 引用模式的 head）：`git ls-tree -r -z <commit> -- models/` 过滤 `.ttl`，`git cat-file --batch` 读 blob。
    - **工作区一侧**（worktree 模式的 head）：文件集合按 §3.3 的统一口径（已跟踪，含已暂存的新文件 ∪ 未跟踪且未被忽略，只留 `.ttl`，嵌套仓库不进入）；逐个读**磁盘当前内容**；磁盘上已不存在的（工作区删除，不论是否暂存）不进集合。即：已跟踪文件的当前内容 + 未跟踪未忽略的新 `.ttl` − 已删除的文件。被 `.gitignore` 忽略的文件不参与（它们本来就不会被提交）。例外：带 skip-worktree 标志、磁盘上不存在的文件（稀疏检出）按 `headCommit` 里的 blob 计入，不当作删除。
    - **符号链接与非普通文件不跟随**：按 §3.3 的安全打开逐级 `O_NOFOLLOW`，**任何一级**路径（文件本身或 `models/<slug>` 这类上级目录）是符号链接，或打开后不是普通文件（或提交里 mode 为 `120000`）→ 不读，当作该文件解析失败处理（`error: "symlink"` / `"not-regular"`），防止借链接读工作区外的文件。
-   - **读不了的文件**：打开或读取时抛出其他 `OSError`（如文件权限为 000）→ 同样当作该文件解析失败处理，`error` 写 `"unreadable: <errno 名>"`（如 `"unreadable: EACCES"`），不回 `INTERNAL`。列出之后、读之前被删除（`FileNotFoundError`）不算这一种，按下面的前后核对整体重读。文件所在的目录没有权限时不走这一条：按上面的文件集合口径，磁盘上看不到的文件当作已删除，不进集合（例如 `models/<slug>/sub/` 权限为 000 时，按其中的文件已删除计算：base 里有、只写在这些文件里的主语报成 `removed`）。
+   - **读不了的文件**：打开或读取时抛出其他 `OSError`（如文件权限为 000）→ 同样当作该文件解析失败处理，`error` 写 `"unreadable: <errno 名>"`（如 `"unreadable: EACCES"`），不回 `INTERNAL`。列出之后、读之前被删除（`FileNotFoundError`）不算这一种，按下面的前后核对整体重读。目录权限不全时：目录有搜索（x）权限、没有读权限，其下已跟踪的文件照常列出，安全打开逐级打开目录时失败，记 `"unreadable: EACCES"`，其下未跟踪的新文件列不出来、不进 `failedFiles`；路径上某级目录没有搜索权限，其下文件不走这一条，按上面的文件集合口径当作已删除、不进集合（base 里有、只写在这些文件里的主语报成 `removed`）。
    - **前后核对**（R2-5）：读之前记下 W 的 `HEAD` 和文件集合，读的同时算每个文件的 sha256；全部读完后再取一次 `HEAD`、文件集合并重算哈希。不一致（期间有保存、删除或提交）→ 整体重读，最多 3 次；仍不一致 → `WORKTREE_CHANGED`（可重试）。一次 `status` 不是快照边界。
    **L0 解析**：pyoxigraph 解析每个文件。
    - Git 对象一侧有文件解析失败 → `DIFF_PARSE_FAILED`，`details: {side, commit, file, error}`。不返回部分结果（已提交内容是坏的，结果没法解释）。

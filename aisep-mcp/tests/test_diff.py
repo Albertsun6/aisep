@@ -171,6 +171,18 @@ def test_T15_tree_bnode_value_change(repo):
     assert d(repo, c0, base=c0)["changedElementCount"] == 0
 
 
+def test_T15_tree_bnode_canonical_string(repo):
+    """The canonical string of a tree blank node: its "<p> o" pairs sorted (not in triple order), "; "-joined in [ ];
+    a blank node without triples of its own is [] (inside a tree and as a direct value)."""
+    c0 = git(repo, "rev-parse", "HEAD")
+    add(repo, '\n:supplier skos:related [ skos:note "z" ; skos:altLabel "a" ; skos:related _:leaf ] , _:leaf2 .\n')
+    c1 = commit_all(repo, "tree")
+    skos = diff.core.SKOS
+    tree = f'[<{skos}altLabel> "a"; <{skos}note> "z"; <{skos}related> []]'
+    r = d(repo, c1, base=c0, detail="triples")
+    assert r["items"][0]["triples"] == {"added": [[skos + "related", tree], [skos + "related", "[]"]], "removed": []}
+
+
 # ---------------------------------------------------------------- T16: Git ref mode only sees commits
 
 def test_T16_ref_mode_ignores_worktree_and_is_location_independent(repo, tmp_path):
@@ -1152,3 +1164,28 @@ def test_T35_unreadable_reason_names_the_errno(repo, wt, monkeypatch):
     assert {f["file"]: f["error"] for f in r["failedFiles"]} == {"models/procurement/code.ttl": "unreadable: EIO",
                                                                  "models/procurement/uml.ttl": "unreadable: OSError"}
     assert ("supplier", "modified") in changes(r) and CODE_SUBJECTS <= set(r["indeterminate"])
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+@pytest.mark.parametrize("mode", [0o311, 0o000])
+def test_T35_directory_without_permission(repo, wt, mode):
+    """A sub directory with search but no read permission (0311): its tracked file is listed but the safe open of the
+    directory fails, so it is an unreadable failed file; its untracked new file is not listed at all. Without search
+    permission (000) nothing under it is seen on disk: by the file-set rule its files count as deleted (a limit of
+    the §3.3 file set, not of this step: the committed subject comes out as removed)."""
+    sub = wt / "models/procurement/sub"
+    os.mkdir(sub)
+    open(sub / "s.ttl", "w").write(HDR + el("subS"))
+    base = commit_all(wt, "sub")
+    open(sub / "n.ttl", "w").write(HDR + el("extraE"))
+    edit(wt, "am4.ttl", '"供应商"@zh', '"供货商"@zh')
+    os.chmod(sub, mode)
+    try:
+        r = d(repo, {"worktree": "feat-x"}, base=base, detail="items")
+    finally:
+        os.chmod(sub, 0o755)
+    if mode == 0o311:
+        assert r["failedFiles"] == [{"file": "models/procurement/sub/s.ttl", "error": "unreadable: EACCES"}]
+        assert changes(r) == {("supplier", "modified")} and M + "subS" in r["indeterminate"]
+    else:
+        assert r["incomplete"] is False and changes(r) == {("supplier", "modified"), ("subS", "removed")}
