@@ -1,14 +1,17 @@
 """Committed symlinks and ref-mode reads (docs/mcp-interface.md §3.3, §5.16): a link under models/, wherever it points,
 is never followed and never turns the whole read into INTERNAL; the answer is the workspace one. Links that leave the
-snapshot from modules/ or vendor/ are still refused, and so is every such link for mergecheck and the approval gate."""
-import errno, os, tarfile
+snapshot from modules/ or vendor/ are still refused, and so is every such link for mergecheck and the approval gate:
+refused with PATH_OUTSIDE_ROOT ({file, reason: "link-outside-snapshot"}), never INTERNAL or a traceback."""
+import dataclasses, json, os, subprocess, sys, tarfile
 from datetime import datetime, timezone
 
+import jsonschema
 import pytest
 
 from conftest import commit_all, git
 from fixtures.topology import M, Topo
-from aisep import approval, gitio, mergecheck, tools, views
+from aisep import approval, gitio, mergecheck, server, tools, views
+from aisep.errors import AisepError
 
 CFG = tools.Config()
 NOW = datetime(2026, 11, 20, 12, tzinfo=timezone.utc)
@@ -36,6 +39,15 @@ def link(repo, tmp_path, rel, kind):
         os.remove(repo / rel)
     os.symlink(text, repo / rel)
     return text
+
+
+def refused(file):
+    """The refusal of a link that leaves the snapshot: what to expect of pytest.raises(AisepError)."""
+    return {"code": "PATH_OUTSIDE_ROOT", "details": {"file": file, "reason": "link-outside-snapshot"}}
+
+
+def as_raised(e):
+    return {"code": e.value.code, "details": e.value.details}
 
 
 def found(g):
@@ -119,8 +131,9 @@ def test_snapshot_never_holds_a_usable_model_link(repo, tmp_path, kind):
 def test_refusal_is_the_default(repo, tmp_path):
     link(repo, tmp_path, "models/procurement/notes.md", "absolute")
     c = commit_all(repo, "link")
-    with pytest.raises(tarfile.AbsoluteLinkError):
+    with pytest.raises(AisepError) as e:
         gitio.snapshot(str(repo), c).__enter__()
+    assert as_raised(e) == refused("models/procurement/notes.md")
 
 
 @pytest.mark.parametrize("zone", ["modules", "vendor"])
@@ -129,11 +142,48 @@ def test_module_and_vendor_links_out_are_still_refused(repo, tmp_path, zone, kin
     rel = f"{zone}/zlink.ttl"
     link(repo, tmp_path, rel, kind)
     c = commit_all(repo, "link")
-    want = tarfile.AbsoluteLinkError if kind == "absolute" else tarfile.LinkOutsideDestinationError
-    with pytest.raises(want):
-        gitio.snapshot(str(repo), c, inert_links=True).__enter__()
-    with pytest.raises(want):
-        tools.model_gate(CFG, repo=str(repo), ref="HEAD")
+    for read in (lambda: gitio.snapshot(str(repo), c, inert_links=True).__enter__(),
+                 lambda: gitio.snapshot(str(repo), c).__enter__(),
+                 lambda: tools.model_gate(CFG, repo=str(repo), ref="HEAD")):
+        with pytest.raises(AisepError) as e:
+            read()
+        assert as_raised(e) == refused(rel)
+
+
+ZONE_LINKS = [(zone, kind) for zone in ("modules", "vendor") for kind in ("absolute", "relative-outside")]
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("model_check", {}), ("model_gate", {}), ("model_validate", {}), ("model_query", {"sparql": "ASK {}"}),
+    ("model_render_view", {"view": VIEW}),
+], ids=lambda x: x if isinstance(x, str) else "")
+@pytest.mark.parametrize("zone,kind", ZONE_LINKS)
+def test_read_tools_answer_path_outside_root_not_internal(repo, tmp_path, zone, kind, tool, args):
+    """Through the MCP layer (server.call, what on_call_tool runs): a structured refusal naming the file."""
+    link(repo, tmp_path, f"{zone}/zlink.ttl", kind)
+    commit_all(repo, "link")
+    cfg = tools.Config(allow_roots=(str(repo.parent),), repo=str(repo))
+    r = server.call(cfg, tool, {**args, "ref": "HEAD"})
+    jsonschema.validate(r.structured_content, server.TOOLS[tool][3])  # the code is in the tool's own enum
+    assert r.is_error and r.structured_content["error"]["code"] == "PATH_OUTSIDE_ROOT", r.structured_content
+    assert r.structured_content["error"]["details"] == refused(f"{zone}/zlink.ttl")["details"]
+    assert "urn:outside" not in str(r.structured_content) and "服务器内部错误" not in r.content[0].text
+
+
+@pytest.mark.parametrize("zone,kind", ZONE_LINKS)
+def test_view_set_layout_answers_path_outside_root(repo, tmp_path, zone, kind):
+    """The layout write reads its branch tip as a snapshot too: refused before anything is written."""
+    git(repo, "switch", "-q", "-c", "feat")
+    link(repo, tmp_path, f"{zone}/zlink.ttl", kind)
+    tip = commit_all(repo, "link")
+    cfg = tools.Config(allow_roots=(str(repo.parent),), repo=str(repo))
+    run = {"pid": 0, "profile": "all", "transport": "test", "allowRoots": [], "repo": None}
+    lay = {"view": VIEW, "format": "aisep-layout/1", "nodes": {}}
+    r = server.logged_call(cfg, run, "view_set_layout", {"view": VIEW, "branch": "feat", "layout": lay, "ifMatch": "absent"})
+    jsonschema.validate(r.structured_content, server.TOOLS["view_set_layout"][3])
+    assert r.is_error and r.structured_content["error"]["code"] == "PATH_OUTSIDE_ROOT", r.structured_content
+    assert r.structured_content["error"]["details"] == refused(f"{zone}/zlink.ttl")["details"]
+    assert git(repo, "rev-parse", "feat") == tip and git(repo, "status", "--porcelain") == ""
 
 
 def test_module_link_through_a_model_link_fails_closed(repo):
@@ -145,9 +195,25 @@ def test_module_link_through_a_model_link_fails_closed(repo):
     os.symlink("../models/procurement/d/s.txt", repo / "modules/zz.ttl")
     assert tools.model_gate(CFG, repo=str(repo))["result"] == "PASS"
     commit_all(repo, "links")
-    with pytest.raises(OSError) as e:
+    with pytest.raises(AisepError) as e:
         tools.model_gate(CFG, repo=str(repo), ref="HEAD")
-    assert e.value.errno == errno.ELOOP
+    assert as_raised(e) == refused("modules/zz.ttl") and "models/ 里的链接" in e.value.message
+    with gitio.snapshot(str(repo), git(repo, "rev-parse", "HEAD")) as (snap, _):  # strict: the models/ link keeps its target
+        assert open(os.path.join(snap, "modules/zz.ttl")).read() == SECRET
+
+
+def test_link_after_links_pointing_at_each_other_is_refused_as_a_loop(repo):
+    """zloop-c points into zloop-a <-> zloop-b, all inside the snapshot and none under models/, and comes after both in
+    tree order, so it cannot be resolved either: the same refusal, file is zloop-c (not a link of the loop), and the
+    message names the loop rather than sending the reader to models/ alone. The loop alone, or a link sorting before
+    it, is not refused (the data filter resolves with missing parts allowed; §3.3)."""
+    for name, to in (("zloop-a", "zloop-b"), ("zloop-b", "zloop-a"), ("zloop-c", "zloop-a")):
+        os.symlink(to, repo / "vendor" / name)
+    commit_all(repo, "links")
+    with pytest.raises(AisepError) as e:
+        tools.model_gate(CFG, repo=str(repo), ref="HEAD")
+    assert as_raised(e) == refused("vendor/zloop-c")
+    assert "要经过成环的链接才到目标的链接（models/ 里的链接在快照里都指向自己；或排在它前面、指向自己或互相指向的链接）" in e.value.message
 
 
 def member(name, type_, linkname="", mode=0o644):
@@ -194,17 +260,65 @@ def test_merge_check_still_refuses(template, tmp_path, rel, where):
     else:
         os.remove(t.root / rel)  # M is clean, T is not
     head = t.commit_all("x")
-    with pytest.raises(tarfile.AbsoluteLinkError):
-        mergecheck.merge_check(str(t.root), head, "refs/heads/main", head_ref="feat/x",
-                               now=NOW)
+    problems = mergecheck.merge_check(str(t.root), head, "refs/heads/main", head_ref="feat/x", now=NOW)
+    assert len(problems) == 1 and problems[0]["reason"] == "check-error", problems  # fails closed, a plain finding
+    assert problems[0]["message"].startswith("PATH_OUTSIDE_ROOT：提交 ") and f" 的 {rel} 是指向快照外的链接" in problems[0]["message"]
+
+
+@pytest.mark.parametrize("kind", ["absolute", "relative-outside"])
+def test_merge_check_cli_reports_the_refusal(repo, tmp_path, kind):
+    """The mergecheck CLI (what CI and the three-step merge run): exit 1 with a JSON problem, no traceback."""
+    git(repo, "switch", "-q", "-c", "feat")
+    link(repo, tmp_path, "vendor/zlink.ttl", kind)
+    head = commit_all(repo, "link")
+    p = subprocess.run([sys.executable, "-P", os.path.join(str(repo), "tools", "pyrun.py"), "aisep.mergecheck", "--repo",
+                        str(repo), "--pr-head", head, "--head-ref", "feat", "--target", "refs/heads/main",
+                        "--now", "2026-11-20T12:00:00Z"], cwd=str(repo), capture_output=True, text=True)
+    assert p.returncode == 1 and "Traceback" not in p.stderr, p.stderr
+    problems = json.loads(p.stdout)["problems"]
+    assert [x["reason"] for x in problems] == ["check-error"]
+    assert problems[0]["message"].startswith("PATH_OUTSIDE_ROOT：提交 ") and " 的 vendor/zlink.ttl 是指向快照外的链接" in problems[0]["message"]
 
 
 def test_merge_gate_of_a_commit_still_refuses(repo, tmp_path):
     link(repo, tmp_path, "models/procurement/notes.md", "absolute")
     c = commit_all(repo, "link")
-    with pytest.raises(tarfile.AbsoluteLinkError):
+    with pytest.raises(AisepError) as e:
         mergecheck._gate(str(repo), c)
+    assert as_raised(e) == refused("models/procurement/notes.md")
     assert tools.model_gate(CFG, repo=str(repo), ref=c)["result"] == "PASS"  # the read tool does not
+
+
+def test_merge_check_evidence_gate_refusal_is_evidence_gate_failed(template, tmp_path):
+    """Check 3 runs the gate of each Approved record's evidence commit. A link there that leaves the snapshot, gone again
+    from the target and the merge result (so nothing else loads it), is refused as evidence-gate-failed, not check-error."""
+    t = Topo(template, tmp_path)
+    t.checkout("main")
+    os.symlink("/etc/hosts", t.root / "models/procurement/notes.md")
+    t.commit_all("link on main")
+    t.checkout("main", new="feat/x")
+    h = t.add_element("newThing", "新东西")
+    a, _, _ = t.approve("GateArchitecture", ["newThing"], evidence=h)
+    t.checkout("main")
+    t.git("rm", "-q", "models/procurement/notes.md")
+    t.commit_all("drop the link")
+    t.checkout("feat/x")
+    problems = mergecheck.merge_check(str(t.root), a, "refs/heads/main", head_ref="feat/x", now=NOW)
+    assert [p["reason"] for p in problems] == ["evidence-gate-failed"], problems
+    assert problems[0]["message"] == (f"evidence {h[:7]} 跑不了 gate：提交 {h[:7]} 的 models/procurement/notes.md "
+                                      "是指向快照外的链接，拒绝读取这个提交")
+
+
+@pytest.mark.parametrize("rel", ["models/procurement/zlink.ttl", "vendor/zlink.ttl"])
+@pytest.mark.parametrize("kind", ["absolute", "relative-outside"])
+def test_approval_gate_step_answers_path_outside_root(repo, tmp_path, rel, kind):
+    """record_approval step 3 as it loads the headCommit (strict links): the refusal is PATH_OUTSIDE_ROOT."""
+    link(repo, tmp_path, rel, kind)
+    c = commit_all(repo, "link")
+    with pytest.raises(AisepError) as e:
+        with tools.loaded(dataclasses.replace(CFG, strict_links=True), repo=str(repo), ref=c, check=True):
+            pass
+    assert as_raised(e) == refused(rel)
 
 
 def test_approval_gate_still_refuses(template, tmp_path):
@@ -212,9 +326,10 @@ def test_approval_gate_still_refuses(template, tmp_path):
     t.checkout("main", new="feat/x")
     os.symlink("/etc/hosts", t.root / "models/procurement/notes.md")
     head = t.add_element("newThing", "新东西")
-    with pytest.raises(tarfile.AbsoluteLinkError):
+    with pytest.raises(AisepError) as e:
         approval.governance_record_approval(
             tools.Config(allow_roots=(str(t.tmp),)), model="procurement", gate="GateArchitecture",
             decision="Approved", approvedBy=M + "chiefArchitect", approves=[M + "newThing"], branch="feat/x",
             headCommit=head, repo=str(t.root), now=NOW)
+    assert as_raised(e) == refused("models/procurement/notes.md")
     assert t.rev("refs/heads/feat/x") == head
