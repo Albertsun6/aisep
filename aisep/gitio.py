@@ -187,10 +187,12 @@ def _c_locale():
 
 
 # The remedy half of the message follows details.error alone (details unchanged, so a client can give the same remedy):
-# ENOENT / ENOTDIR reach here only from git's could-not-open-directory warning (git does not warn about them for an ignore
-# file, lstat takes them as deleted); ELOOP is a symlink loop on the path, or a directory's .gitignore that is itself a
-# symlink (git 2.32.0 on reads it without following one); any other errno name, "unknown" and an exception class name
-# take the default.
+# of the two warnings git gives ENOENT / ENOTDIR only in could-not-open-directory (it does not warn about them for an
+# ignore file, lstat takes them as deleted); ELOOP is a symlink loop, or a chain of links past the system's limit, on the path
+# (lstat, or a rule file git reads following links: core.excludesFile, info/exclude), or a directory's .gitignore that
+# is itself a symlink (git 2.32.0 on reads it without following one); any other errno name, "unknown" and an exception
+# class name take the default. A path holding a newline (git prints it as is) can give any errno name, read from the
+# path's own text or from a later line (_unopened), whatever the real cause: then the remedy may not fit.
 _REMEDY = {"EACCES": "恢复权限后重试", "EPERM": "恢复权限后重试",
            "ELOOP": "路径上的符号链接绕成了环，或这个 .gitignore 本身是符号链接（git 不跟随），去掉环或换成普通文件后重试",
            "EMFILE": "打开的文件数到了上限，调高打开文件数上限（如 ulimit -n）后重试",
