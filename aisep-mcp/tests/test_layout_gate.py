@@ -3,7 +3,7 @@ mode) and the CLI `gate` — plus T5 (a layout file adds nothing to the model gr
 
 Violations FAIL the gate (not UTF-8 JSON, not the format, `view` not the IRI the path names, not a regular 100644
 file); orphans, unnormalised files, missing members and geometry are Warnings and the gate PASSes."""
-import errno, os, shutil
+import contextlib, errno, os, shutil
 
 import pytest
 
@@ -276,24 +276,28 @@ def cli_svg(repo, out):
 
 
 def gone_at(monkeypatch, repo, step, exc=None):
-    """Make CREL disappear (exc None) or raise exc at `step` of layout_files' workspace branch: "lstat" (after lexists
-    said it is there) or "read" (gitio.read_file)."""
+    """Make CREL disappear (exc None) or raise exc at `step` of layout_files' workspace branch: "lstat" (its own lstat,
+    after the listing in gitio._workspace_files saw the file: the listing's lstat is left alone, injecting by path and
+    caller, not by replacing lstat for everyone) or "read" (gitio.read_file)."""
     full = os.path.join(str(repo), CREL)
     if step == "lstat":
-        lexists, lstat = os.path.lexists, os.lstat
+        lstat, listing, inside = os.lstat, gitio._workspace_files, []
 
-        def fake_lexists(p):
-            if p != full:
-                return lexists(p)
-            if exc is None and lexists(p):
-                os.remove(p)
-            return True
+        def fake_listing(*a, **kw):
+            inside.append(True)
+            try:
+                return listing(*a, **kw)
+            finally:
+                inside.pop()
 
         def fake_lstat(p, *a, **kw):
-            if exc is not None and p == full:
-                raise exc
+            if p == full and not inside:
+                if exc is not None:
+                    raise exc
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(p)
             return lstat(p, *a, **kw)
-        monkeypatch.setattr(gitio.os.path, "lexists", fake_lexists)
+        monkeypatch.setattr(gitio, "_workspace_files", fake_listing)
         monkeypatch.setattr(gitio.os, "lstat", fake_lstat)
     else:
         read = gitio.read_file

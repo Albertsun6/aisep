@@ -132,7 +132,7 @@
 - **`repo` 指向检出里伪造的仓库目录**（SEC-3）：形似 git 目录的普通目录（有 `HEAD`、`objects/`、`refs/`、`config`）不会被当成仓库（每次 git 调用都带 `-c safe.bareRepository=explicit`）：只读工具 → `NOT_A_GIT_REPO`，写工具 → `NOT_A_WORKTREE`。启动带 `--allow-root` 时，定位出的工作区顶层还必须是它所在仓库**登记过的工作区**：主工作区，或 `git worktree list` 列出的某个 linked worktree（realpath 比较）；主工作区又不能落在 `--allow-root` 之下另一个仓库的工作区里。否则 `NOT_A_GIT_REPO`（`details.reason`：`unregistered-worktree` 或 `nested-repository`）。这样挡住的有：检出里伪造的 `.git` 目录（嵌套仓库）、指回伪仓库的 `gitdir:` 文件（多层嵌套）、伪造的 linked worktree 管理目录（`commondir` 指向真 `.git`）、子模块。被拒之前，服务器在它里面只跑过 `rev-parse` 和 `worktree list`，这两条命令不执行任何配置里的命令。放在主检出里、登记过的 linked worktree（如 `.claude/worktrees/*`）照常可用。`--allow-root` 设成更大的外层仓库时，里面的仓库都会被当成嵌套仓库拒绝，应把它收窄到要用的仓库。不带 `--allow-root` 时不做这项检查（同根目录校验）。另外每次 git 调用都带 `-c core.fsmonitor=false`，作第二道防线。被接受的仓库自己配置的过滤器、钩子照常生效（`model_diff` 的 `git status`、`governance_record_approval` 的提交）。
 - 多 worktree 不需要额外机制：同一仓库的 worktree 共享对象库和 refs，从哪个 worktree 调 `model_diff`（两种模式）、带 `ref` 的读取，结果都一样。
 - **按分支名定位出的 worktree 也要过根目录校验**（第二轮评审 R2-2、R2-19）：Git 允许 linked worktree 放在 `--allow-root` 之外，有仓库写权限的进程还能改 `.git/worktrees/<n>/gitdir` 让登记路径指向任意目录。所以 `model_diff` 的 worktree 模式（§5.8 第 0 步）和 `record_approval`（§5.9 第 7 步）定位出 W 后再做两项校验：`realpath(W)` 必须落在某个 `--allow-root` 之下，否则 `PATH_OUTSIDE_ROOT`；`git -C W rev-parse --git-common-dir` 的真实路径必须等于 `repo` 的 common dir，否则 `WORKTREE_NOT_FOUND`。
-- **工作区文件集合只有一个口径**（R2-16）：凡读工作区模型文件的地方（`model_check`/`validate`/`findings`/`gate` 不带 `ref` 时、写工具的基线、`model_diff` 的 worktree 模式、§5.9 的脏检查、仓库 pre-commit 钩子），文件集合一律 = `git ls-files -z -- models/`（已跟踪）∪ `git ls-files -z --others --exclude-standard -- models/`（未跟踪且未被忽略），只留 `.ttl`，含子目录里的文件（如每条批准记录一个文件的 `models/<slug>/governance/*.ttl`，§5.9 第 5 步，U2）；被忽略的文件和嵌套仓库里的文件不进入。服务器、`tools/aisep.py`（不带文件参数时）和钩子共用同一函数 `aisep/gitio.py` 的 `model_files`，否则 gate 校验的是一份不会被提交的内容；只有不在 Git 检出里（如导出的压缩包）时，CLI 才退回 `glob(models/**/*.ttl, recursive=True)`，它会读进被忽略文件、嵌套仓库，还会跟随目录链接，服务器不用它。index 只用来确定文件集合，内容一律以磁盘为准。
+- **工作区文件集合只有一个口径**（R2-16）：凡读工作区模型文件的地方（`model_check`/`validate`/`findings`/`gate` 不带 `ref` 时、写工具的基线、`model_diff` 的 worktree 模式、§5.9 的脏检查、仓库 pre-commit 钩子），文件集合一律 = `git ls-files -z -- models/`（已跟踪）∪ `git ls-files -z --others --exclude-standard -- models/`（未跟踪且未被忽略），只留 `.ttl`，含子目录里的文件（如每条批准记录一个文件的 `models/<slug>/governance/*.ttl`，§5.9 第 5 步，U2）；被忽略的文件和嵌套仓库里的文件不进入。服务器、`tools/aisep.py`（不带文件参数时）和钩子共用同一函数 `aisep/gitio.py` 的 `model_files`，否则 gate 校验的是一份不会被提交的内容；只有不在 Git 检出里（如导出的压缩包）时，CLI 才退回 `glob(models/**/*.ttl, recursive=True)`，它会读进被忽略文件、嵌套仓库，还会跟随目录链接，服务器不用它。index 只用来确定文件集合，内容一律以磁盘为准。**列不全就整次拒绝**：`models/` 下有 git 打不开的目录（没有搜索（x）权限，或有搜索权限、没有读（r）权限；被 `.gitignore` 忽略的目录、嵌套仓库与子模块里的目录 git 不进，不算），或列出的路径判断不了在不在（`lstat` 报 `ENOENT`、`ENOTDIR` 以外的错，如上级目录有读权限、没有搜索权限时的 `EACCES`，以及 `ELOOP`、`EIO`），读工作区文件集合的入口（上面列的，加上不带 `ref` 的 `model_query`、`model_impact`、`model_list_views`、`model_render_view`，七个写工具与 `model_apply_action`，§5.9 第 7 步，`tools/aisep.py` 不带文件参数的各命令，`tools/lifecycle.py check` 不带 `--at` 时）都回 `PARSE_FAILED`，`details: {file, reason: "unlistable", error}`：`file` 是打不开的目录（带结尾 `/`，如 `models/a/`）或判断不了的路径，`error` 是 errno 名（如 `EACCES`）；命令行在 stderr 写明原因、退出码 1，不打回溯。不把已跟踪的文件当作已删除，不静默漏掉未跟踪的新文件，也不给部分结果；恢复权限后重试。视图布局文件（`models/*/views/*.layout.json`，`gate` 与 `model_render_view` 读）按同一口径列出，同样拒绝；`.ttl` 集合完整、只有布局文件判断不了在不在时，只有读布局文件的入口拒绝。`ENOENT`、`ENOTDIR`（文件或某级上级目录已删除，或上级目录换成了普通文件）照旧当作已删除。git 只对打不开的目录打一行 warning、退出码仍为 0，这一行会随语言环境翻译，所以列未跟踪文件的那次调用固定 `LC_ALL=C`、去掉 `LANGUAGE`。列出之后、读之前才读不了或消失的，按各入口自己的读时规则（§5.1 第 2 步、§5.8 第 4 步、§5.9 第 7 步）。
 - **安全打开**（R2-10、R2-12）：工作区里的每个模型文件都从 `realpath` 后的 worktree 根目录描述符出发，逐级 `openat(…, O_NOFOLLOW)` 打开（Python：`os.open(name, flags | os.O_NOFOLLOW, dir_fd=…)`），**任何一级**是符号链接都不跟随；打开后 `fstat` 必须是普通文件。读侧不满足 → 该文件记入解析失败（`error: "symlink"` 或 `"not-regular"`，FIFO、设备文件不会把读阻塞住）；写侧（写工具、`record_approval` 新建 `governance/` 下的记录文件）不满足 → `PATH_OUTSIDE_ROOT`。只检查最后一级不够：把 `models/<slug>` 目录换成指向外部的链接，`ls-files` 照样从 index 列出其中的路径，普通 `open()` 会顺着上级目录读写到工作区外（评审实测）。
 
 ### 3.4 并发
@@ -275,7 +275,7 @@
 ### 5.1 写入流程（七个 `model_*` 写工具共用：五个通用写工具与两个视图写工具）
 
 1. 定位 `repo`；不是 worktree（裸仓库）→ `NOT_A_WORKTREE`。加锁（拿不到 → `LOCKED`）。
-2. 按 §3.3 的统一文件集合和安全打开读当前工作区内容，记下每个文件的 sha256。某个文件列出之后、打开之前消失（被删除或改名）→ `CONFLICT`（可重试，`details.file`）；已列出的文件读不了（如该文件或路径上某级目录没有读权限）→ `PARSE_FAILED`（`details.file`、`details.error`），与非普通文件同口径。两种都不写。目录权限不全时，有些文件在列出这一步就被漏掉、走不到这里：路径上某级目录没有搜索（x）权限，其下文件全被当成不存在；目录有搜索权限、没有读权限，其下未跟踪的新文件列不出来。这些文件不进判定，结果视情形可能是照常通过、报不对口的码（如 `ELEMENT_NOT_FOUND`、`MODEL_NOT_FOUND`），或正式写时回 `INTERNAL`，是已知缺陷，留后续修。
+2. 按 §3.3 的统一文件集合和安全打开读当前工作区内容，记下每个文件的 sha256。某个文件列出之后、打开之前消失（被删除或改名）→ `CONFLICT`（可重试，`details.file`）；已列出的文件读不了（如该文件或路径上某级目录没有读权限）→ `PARSE_FAILED`（`details.file`、`details.error`），与非普通文件同口径。两种都不写。文件集合本身列不全（目录权限不全：路径上某级目录没有搜索（x）权限，其下文件判断不了在不在；目录有搜索权限、没有读权限，git 列不出其下未跟踪的新文件）时走不到这一步：按 §3.3 整次 `PARSE_FAILED`（`details: {file, reason: "unlistable", error}`），`dryRun` 与正式写都一样，不写。
 3. **基线**：在当前文件上跑 L0–L2，得到问题集合 B。L0 不过 → `PARSE_FAILED`（文件已坏，先修）。
 4. 在内存里生成新文本，跑 L0–L2，得到集合 C。
 5. **判定**：`C \ B` 里有 Violation → 拒绝，`WRITE_REJECTED`，附新增的违规，**磁盘一个字节不改**。比较按**问题实例**，身份键 = `(severity, layer, rule, focus, message)`，且按多重集计数（同一键在 C 里比 B 多出的次数算新增）。**不能**用展示去重键 `(severity, layer, message)`：基线里对象 A 已有一条通用措辞的错误，这次写入让对象 B 出现同样文字的错误，展示键会把它当旧问题放过。`file` 字段不进键；但原型有几条 L1 消息正文带文件路径（`aisep.py` 第 523、586、632 行的 `rel(f)`），这些规则在文件改名后会被视为新违规，方向偏保守，接受（写工具不搬文件，影响很小）（R2-20）。**实例键要求 `focus` 非空**（R2-6）：`focus` 为 null 时，"一次写入消除对象 A 的旧违规、同时给对象 B 引入同文案的新违规"会让多重集计数不变，新违规被当成旧的放过。所以写工具上线前，原型里所有 L0–L2 Violation 调用点都必须经 `Ctx.add` 给出 `focus`（T7 普查断言）；在此之前，`focus` 为 null 的 Violation 键里补上 `file`。基线已有的违规不阻塞（否则一个历史违规就让所有写入卡死），在结果的 `preexistingViolations` 里报数量。
@@ -377,6 +377,7 @@
 - gate FAIL **不是工具错误**（`isError: false`），是正常结果。
 - aisep-core 的 SHACL-SPARQL 约束（L1 与批准核对用，取自被检查内容自己的 `modules/`）在 §5.6 的同一种无网络子进程里执行（issue #66）：约束尝试建立网络连接 → `QUERY_NOT_READONLY`，无网络子进程建立不了 → `INTERNAL`。两者都是工具错误，gate 不会给出 PASS。
 - `modules/` 下被读到的 `.ttl` 不能解析（模块清单 `aisep:loads` 的文件、`aisep:toolingLoads` 的工具区文件（ADR-030），或 L3 才读的形状文件）→ `PARSE_FAILED`，`details.file` 是该文件的仓库相对路径。清单列的文件不存在（manifest references missing file）、`aisep:toolingLoads` 列了本模块目录之外的文件（解析符号链接后判断，ADR-030）也报 `PARSE_FAILED`，`details.file` 同样是该文件的仓库相对路径。这是工具错误，不给部分结果；模型文件的解析失败仍是 L0 发现项。只有用到该文件的工具才报：形状文件坏了，`model_check`（L0–L2）照常返回，`model_validate`、`model_gate` 报错。
+- 不带 `ref` 时工作区文件集合列不全（§3.3）→ `PARSE_FAILED`（`details.reason: "unlistable"`）。这是工具错误，不是 L0 发现项，四个工具都拒绝；`.ttl` 集合完整、只有视图布局文件判断不了在不在时，只有 `model_gate`（读布局文件）拒绝。
 - 判定逻辑就是原型的那几个函数，只把 `report()` 改成返回数据。
 
 **`model_findings` 的 `openViolations`**（Q6 条件二：写前只拒新增违规留下的遗留违规要查得到）
@@ -475,7 +476,7 @@
   - ASK：`{ kind: "ask", value: boolean }`
   - CONSTRUCT/DESCRIBE：`{ kind: "triples", triples: [[s, p, o]], truncated }`
 - **错误**：`QUERY_FAILED`（带解析器原文和行列号）、`QUERY_NOT_READONLY`、`QUERY_TIMEOUT`、`PARSE_FAILED`、`INTERNAL`（无网络子进程建立不了）。
-- L0 不过时**默认拒绝**：`PARSE_FAILED`，`details` 列出解析失败的文件。否则查询跑在少了文件的图上，调用方会把部分结果当完整结果。要诊断时传 `allowPartial: true`：照查，结果带 `partial: true` 和 `skippedFiles`，`findings` 里带 L0 违规。**与原型不同**（原型照查不提示），有意变更；P9 约束的是 gate 判定，不涉及查询。
+- L0 不过时**默认拒绝**：`PARSE_FAILED`，`details` 列出解析失败的文件。不带 `ref` 时工作区文件集合列不全，也回 `PARSE_FAILED`（`details.reason: "unlistable"`，§3.3），`allowPartial` 不放行。否则查询跑在少了文件的图上，调用方会把部分结果当完整结果。要诊断时传 `allowPartial: true`：照查，结果带 `partial: true` 和 `skippedFiles`，`findings` 里带 L0 违规。**与原型不同**（原型照查不提示），有意变更；P9 约束的是 gate 判定，不涉及查询。
 
 ### 5.7 `model_impact`
 
@@ -529,12 +530,12 @@
    - base 有、head 没有 → 正常算，全部 `removed`（整个 `models/` 被删是要看见的灾难，不能报成"无模型"）；
    - base 没有、head 有 → 全部 `added`。
    worktree 模式下 head 侧"有没有模型"看工作区第 4 步读到的文件集合是否为空。
-3. **快速路径**：两边都有时比 `git rev-parse <commit>:models` 的 tree 哈希，相等 → 直接返回全 0，不解析。大多数编码会话不改模型，这一栏几乎不花时间。只对 tree 哈希不同的模型目录继续。worktree 模式没有 tree 哈希可比：先跑 `git -C W ls-files -v -z -- models/`，只要有文件带 assume-unchanged（标志字母小写）或 skip-worktree（`S`）标志，或 W 开了 sparse-checkout，**不走快速路径**，直接进第 4 步逐文件读（R2-4、R2-17：这两种标志下 `git status` 会对已改的磁盘内容保持沉默，评审实测输出为空）。没有这些标志时，用 `git --no-optional-locks -C W status --porcelain --untracked-files=all -- models/` 判断工作区相对 `headCommit` 是否有改动，没有就退化成 Git 引用模式（`head = headCommit`）走快速路径。必须带 `--no-optional-locks`：普通 `git status` 会顺手刷新并回写 `.git/index`，会与代理自己的 git 操作抢 `index.lock`，也违背"只读"。输出里的 `dirty` 以第 4 步读到的内容与 `headCommit` 的逐文件比较为准（探针做法），不依赖 status 的 stat 缓存。
+3. **快速路径**：两边都有时比 `git rev-parse <commit>:models` 的 tree 哈希，相等 → 直接返回全 0，不解析。大多数编码会话不改模型，这一栏几乎不花时间。只对 tree 哈希不同的模型目录继续。worktree 模式没有 tree 哈希可比：先跑 `git -C W ls-files -v -z -- models/`，只要有文件带 assume-unchanged（标志字母小写）或 skip-worktree（`S`）标志，或 W 开了 sparse-checkout，**不走快速路径**，直接进第 4 步逐文件读（R2-4、R2-17：这两种标志下 `git status` 会对已改的磁盘内容保持沉默，评审实测输出为空）。没有这些标志时，用 `git --no-optional-locks -C W status --porcelain --untracked-files=all -- models/` 判断工作区相对 `headCommit` 是否有改动，没有就退化成 Git 引用模式（`head = headCommit`）走快速路径。在这之前先按 §3.3 列一次工作区文件集合：列不全 → `PARSE_FAILED`（`git status` 对打不开的目录只在 stderr 打 warning、对判断不了在不在的已跟踪文件只在 stderr 报错，退出码仍为 0，这些文件都不出现在输出里，没有别的改动时输出为空，不能当作没有改动）。必须带 `--no-optional-locks`：普通 `git status` 会顺手刷新并回写 `.git/index`，会与代理自己的 git 操作抢 `index.lock`，也违背"只读"。输出里的 `dirty` 以第 4 步读到的内容与 `headCommit` 的逐文件比较为准（探针做法），不依赖 status 的 stat 缓存。
 4. **读取**：
    - Git 对象一侧（base；Git 引用模式的 head）：`git ls-tree -r -z <commit> -- models/` 过滤 `.ttl`，`git cat-file --batch` 读 blob。
    - **工作区一侧**（worktree 模式的 head）：文件集合按 §3.3 的统一口径（已跟踪，含已暂存的新文件 ∪ 未跟踪且未被忽略，只留 `.ttl`，嵌套仓库不进入）；逐个读**磁盘当前内容**；磁盘上已不存在的（工作区删除，不论是否暂存）不进集合。即：已跟踪文件的当前内容 + 未跟踪未忽略的新 `.ttl` − 已删除的文件。被 `.gitignore` 忽略的文件不参与（它们本来就不会被提交）。例外：带 skip-worktree 标志、磁盘上不存在的文件（稀疏检出）按 `headCommit` 里的 blob 计入，不当作删除。
    - **符号链接与非普通文件不跟随**：按 §3.3 的安全打开逐级 `O_NOFOLLOW`，**任何一级**路径（文件本身或 `models/<slug>` 这类上级目录）是符号链接，或打开后不是普通文件（或提交里 mode 为 `120000`）→ 不读，当作该文件解析失败处理（`error: "symlink"` / `"not-regular"`），防止借链接读工作区外的文件。
-   - **读不了的文件**：打开或读取时抛出其他 `OSError`（如文件权限为 000）→ 同样当作该文件解析失败处理，`error` 写 `"unreadable: <errno 名>"`（如 `"unreadable: EACCES"`），不回 `INTERNAL`。列出之后、读之前被删除（`FileNotFoundError`）不算这一种，按下面的前后核对整体重读。目录权限不全时：目录有搜索（x）权限、没有读权限，其下已跟踪的文件照常列出，安全打开逐级打开目录时失败，记 `"unreadable: EACCES"`。另有两种文件在列出这一步就被漏掉、走不到这一条，不进 `failedFiles`，是已知缺陷，留后续修：(a) 目录有搜索权限、没有读权限，其下未跟踪的新文件列不出来（`git ls-files --others` 打不开该目录），里面的新主语不报 `added`；该目录下没有已跟踪文件、别处也没有失败文件时 `incomplete` 为 false，漏报没有任何标记。(b) 路径上某级目录没有搜索权限，其下文件按上面的文件集合口径当作已删除、不进集合（根因在 `gitio.model_files` 用 `os.path.lexists` 判断文件在不在，遇 `EACCES` 为假），违背下面「宁可少报，不可误报删除」：工作区另有改动（`dirty: true`）、没有别的失败文件时，base 里有、只写在这些文件里的主语误报成 `removed`，部分三元组写在这些文件里的主语、成员关系写在这些文件里的视图误报成 `modified`，`headCommit` 里新增、只写在这些文件里的主语不报 `added`；另有失败文件（`incomplete: true`）时，只写在这些文件里的主语经下面的兜底进 `indeterminate`，部分三元组写在这里的主语仍误报成 `modified`。工作区没有别的改动（别处读不了的文件也算改动）时 `dirty` 为 false，结果与 `headCommit` 相同：这两种不影响结果，上面没有读权限的目录下的已跟踪文件也不进 `failedFiles`。
+   - **读不了的文件**：打开或读取时抛出其他 `OSError`（如文件权限为 000）→ 同样当作该文件解析失败处理，`error` 写 `"unreadable: <errno 名>"`（如 `"unreadable: EACCES"`），不回 `INTERNAL`。列出之后、读之前被删除（`FileNotFoundError`）不算这一种，按下面的前后核对整体重读。目录权限不全、文件集合列不全时（路径上某级目录没有搜索（x）权限，或目录有搜索权限、没有读权限），走不到这一条：按 §3.3 整次 `PARSE_FAILED`，`details: {file, reason: "unlistable", error}`，不给 `incomplete` 的部分结果，也不把其下的已跟踪文件报成 `removed`、不漏报其下的未跟踪新文件；工作区没有别的改动时也一样（第 3 步）。被 `.gitignore` 忽略的目录 git 不进，里面若有已跟踪的文件：目录没有搜索权限时它们判断不了在不在，同样整次 `PARSE_FAILED`；有搜索权限、没有读权限时照常列出，安全打开逐级打开该目录失败，记 `"unreadable: EACCES"`。
    - **前后核对**（R2-5）：读之前记下 W 的 `HEAD` 和文件集合，读的同时算每个文件的 sha256；全部读完后再取一次 `HEAD`、文件集合并重算哈希。不一致（期间有保存、删除或提交）→ 整体重读，最多 3 次；仍不一致 → `WORKTREE_CHANGED`（可重试）。一次 `status` 不是快照边界。
    **L0 解析**：pyoxigraph 解析每个文件。
    - Git 对象一侧有文件解析失败 → `DIFF_PARSE_FAILED`，`details: {side, commit, file, error}`。不返回部分结果（已提交内容是坏的，结果没法解释）。
@@ -606,7 +607,7 @@
 ```
 
 - `base.mainRef`：base 缺省时是实际用来求 merge-base 的完整 ref 名（§3.3）；显式给出 `base` 时不涉及主分支，为 `null`。`truncated` 与 `items`、`touchedElements`、`moves` 同在，`detail: "summary"` 时不返回（计数永远完整，§3.5）。
-- `head.kind` 标明比的是什么：`ref` 时 `head.commit` 是被比较的 commit；`worktree` 时 `head.headCommit` 是该工作区的 `HEAD`，`dirty` 表示工作区 `models/` 下的 `.ttl` 相对 `headCommit` 是否有改动（含未跟踪新文件、删除、读不了的文件；目录权限不全时例外，见上面第 4 步「读不了的文件」）。`dirty: false` 时结果与 `{head: headCommit}` 相同。
+- `head.kind` 标明比的是什么：`ref` 时 `head.commit` 是被比较的 commit；`worktree` 时 `head.headCommit` 是该工作区的 `HEAD`，`dirty` 表示工作区 `models/` 下的 `.ttl` 相对 `headCommit` 是否有改动（含未跟踪新文件、删除、读不了的文件；文件集合列不全时整次 `PARSE_FAILED`，不给 `dirty`，见 §3.3）。`dirty: false` 时结果与 `{head: headCommit}` 相同。
 - `files.head` 在 worktree 模式下是工作区里的相对路径；`moves` 照常计算。
 - `changedPredicates`：签名有差异的谓词 IRI，排序。两个内部标记映射回原谓词：视图成员的增删报 `arch:inView`，规格的具体化变化报 `aisep:Elaboration`（第 6 步）。`detail: "triples"` 的 `triples` 里保留内部标记原样（`"^https://meta.linked.archi/core#inView"`、`"^https://aisep.example/ont/aisep#Elaboration"`）。
 - 删除项的 `types`、`label` 取 base 侧。关系端点的 `label` 取对应一侧（端点本身没变也给），差异图不用再查。
@@ -638,6 +639,7 @@
 | `WORKTREE_CHANGED` | worktree 模式：读取期间工作区一直在变（重读 3 次仍不一致），可重试 | 保留上次的数字，下一轮刷新再调 |
 | `DIFF_PARSE_FAILED` | Git 对象一侧（base，或 Git 引用模式的 head）L0 失败。工作区一侧的解析失败**不是错误**，见上文 `incomplete` | "模型解析失败" |
 | `DIFF_BNODE_UNSUPPORTED` | 空白节点成环、共享或无人引用 | "模型解析失败" |
+| `PARSE_FAILED` | worktree 模式：工作区文件集合列不全（目录权限不全等，`details.reason: "unlistable"`，§3.3） | — |
 | `INVALID_ARGUMENT` | ref 以 `-` 开头；`head.worktree` 不是合法分支短名（路径、`refs/…`、`@{-1}` 等）；`head` 对象带 `worktree` 以外的键；`base` 传了对象 | — |
 
 ### 5.9 `governance_record_approval`（重点：活动参数）
@@ -703,7 +705,7 @@
    - 用 `git worktree list --porcelain` 找 `branch` 检出在哪个 worktree（下称 W）。没有检出 → `BRANCH_NOT_CHECKED_OUT`（v1 不做无检出的底层提交：底层提交不跑钩子，"不跳过 pre-commit"就做不到）。
    - **校验 W**（§3.3）：`realpath(W)` 不在 `--allow-root` 之下 → `PATH_OUTSIDE_ROOT`；common dir 与 `repo` 不同 → `WORKTREE_NOT_FOUND`。否则服务器会对仓库外的目录、甚至另一个仓库执行 `git commit`。
    - **锁 W 的写锁**（§3.4 第 1 步），与 W 里代理的 `model_*` 写入互斥。
-   - **加锁后的分支核对**：W 不能是 detached HEAD（→ `DETACHED_HEAD`）；W 的 `HEAD` 必须仍指向 `refs/heads/<branch>`，定位 W 到加锁之间 W 被切到别的分支 → `CONFLICT`（`details.reason: "worktree-switched"`，未写，可重试）。W 的模型文件集合（§3.3 统一口径）及其内容必须与 W 的 `HEAD` 完全一致（`git status --porcelain -- models/` 为空只是其必要条件），否则 `DIRTY_WORKTREE`（避免把别人的改动卷进来，也保证 pre-commit 的 gate 看到的模型就是"已提交 + 本次新建的记录文件"）。若与 `HEAD` 的差别恰好是 `governance/` 下一个未提交的新文件（未跟踪、只暂存，或 intent-to-add 登记：`git status --porcelain` 显示 ` A`；判定按磁盘文件与 `HEAD` 比较，三种都覆盖）、内容是一条批准记录（可含活动），`details.orphanApproval: true`，hint 给出恢复命令（`git rm --cached -q --ignore-unmatch -- <文件> && rm -- <文件>`；多半是上次调用在提交前被杀）。
+   - **加锁后的分支核对**：W 不能是 detached HEAD（→ `DETACHED_HEAD`）；W 的 `HEAD` 必须仍指向 `refs/heads/<branch>`，定位 W 到加锁之间 W 被切到别的分支 → `CONFLICT`（`details.reason: "worktree-switched"`，未写，可重试）。W 的模型文件集合（§3.3 统一口径）及其内容必须与 W 的 `HEAD` 完全一致（`git status --porcelain -- models/` 为空只是其必要条件），否则 `DIRTY_WORKTREE`（避免把别人的改动卷进来，也保证 pre-commit 的 gate 看到的模型就是"已提交 + 本次新建的记录文件"）。W 的文件集合列不全（目录权限不全等）→ 按 §3.3 回 `PARSE_FAILED`（`details.reason: "unlistable"`），不写记录、不提交；不当作干净，也不以 `DIRTY_WORKTREE` 报出部分文件。若与 `HEAD` 的差别恰好是 `governance/` 下一个未提交的新文件（未跟踪、只暂存，或 intent-to-add 登记：`git status --porcelain` 显示 ` A`；判定按磁盘文件与 `HEAD` 比较，三种都覆盖）、内容是一条批准记录（可含活动），`details.orphanApproval: true`，hint 给出恢复命令（`git rm --cached -q --ignore-unmatch -- <文件> && rm -- <文件>`；多半是上次调用在提交前被杀）。
    - **锁内复验**：取 `git -C W rev-parse HEAD` 为 tip'，对它**重跑第 1 步的全部校验**（祖先、合并提交、逐提交 (a)(b)(c)、去重），记下 tip'。不过 → `STALE_HEAD`，不写。
    - 新建记录文件（经 §3.3 安全打开，`O_CREAT | O_EXCL`，目标已存在 → `CONFLICT`），记下所写内容的 sha256 → `git add --intent-to-add -- <记录文件>`（只登记路径、不暂存内容；未跟踪的新文件不先登记，`git commit --only` 会报 pathspec 不匹配，执行会话实测）。登记失败（如 `index.lock` 被占用）→ 已被别的提交带走则报 `CONFLICT`（taken，见下文"风险"），文件未被改动则删除它、报 `COMMIT_FAILED`（含 `index.lock` 时可重试），已被改动则保留、报 `CONFLICT`（不可重试，`details.fileKept`）→ `git commit` 前再比一次 sha256，不等 → 从 index 移除该路径（`git rm --cached -q -f --ignore-unmatch -- <记录文件>`）、保留文件、`CONFLICT`（不可重试，`details.fileKept`；`git rm --cached` 本身失败 → `COMMIT_FAILED`，`orphanApproval`，不可重试；文件已被别人删掉 → 移出 index 后现场已干净，`CONFLICT`，`details.reason: "file-deleted-before-commit"`，可重试，不带 `fileKept`）→ `git -c trailer.ifexists=add commit -q --only -m "aisep: <gate> <decision> <记录本地名>" --trailer "AISEP-Evidence: <evidence>" [--trailer "AISEP-Session: <sessionRef>"] -- models/<slug>/governance/<记录本地名>.ttl`（提交的是文件此刻的内容，钩子照常跑）。
    - **为什么用 intent-to-add**（提交 `6b2d340`，测试 `aisep-mcp/tests/test_record_approval_review.py` 的 `test_agent_commit_between_add_and_commit`）：intent-to-add 条目不进 `write-tree`，登记到提交之间代理在 W 里用普通的 `git add <自己的文件>` + `git commit`，不会把批准记录一起带走；之后按下文"提交后核对父提交"撤回本次提交、报 `STALE_HEAD`。普通 `git add` 会让记录进入暂存区，被代理的普通提交带走（26e7f7e 上实测）。
@@ -798,7 +800,7 @@ CI 设为受保护分支的必需检查，PR 每次更新都跑；合并前由�
 
 `derivedApprovalState`：在新提交上推导一次，**只描述 `branch` 上的状态**，供关口页显示"本次批准生效"。主分支要等合并后才变；工作台"待批准关口"不用它改写主分支那一行（§2）。
 
-**错误**：`MODEL_NOT_FOUND`、`GATE_UNKNOWN`、`APPROVER_NOT_ALLOWED`、`AGENT_NOT_ALLOWED`、`ELEMENT_NOT_FOUND`（approves 目标在 headCommit 上不存在）、`INVALID_ARGUMENT`、`REF_NOT_FOUND`、`STALE_HEAD`、`STALE_BASE`、`AMBIGUOUS_MERGE_BASE`、`NO_MERGE_BASE`、`INVALID_DATETIME`、`ACTIVITY_TIME_ORDER`、`GATE_FAILED`、`WRITE_REJECTED`、`BRANCH_NOT_CHECKED_OUT`、`WORKTREE_NOT_FOUND`、`PATH_OUTSIDE_ROOT`、`DETACHED_HEAD`、`DIRTY_WORKTREE`、`CONFLICT`、`COMMIT_FAILED`、`LOCKED`、`MODULES_NOT_IN_REF`。
+**错误**：`MODEL_NOT_FOUND`、`GATE_UNKNOWN`、`APPROVER_NOT_ALLOWED`、`AGENT_NOT_ALLOWED`、`ELEMENT_NOT_FOUND`（approves 目标在 headCommit 上不存在）、`INVALID_ARGUMENT`、`REF_NOT_FOUND`、`STALE_HEAD`、`STALE_BASE`、`AMBIGUOUS_MERGE_BASE`、`NO_MERGE_BASE`、`INVALID_DATETIME`、`ACTIVITY_TIME_ORDER`、`GATE_FAILED`、`WRITE_REJECTED`、`BRANCH_NOT_CHECKED_OUT`、`WORKTREE_NOT_FOUND`、`PATH_OUTSIDE_ROOT`、`DETACHED_HEAD`、`DIRTY_WORKTREE`、`PARSE_FAILED`（第 7 步：W 的文件集合列不全，§3.3）、`CONFLICT`、`COMMIT_FAILED`、`LOCKED`、`MODULES_NOT_IN_REF`。
 
 ### 5.10 `model_set_labels`（规范内新增，§8.3 已列）
 
@@ -999,7 +1001,7 @@ BPMN 流程的选择被出图器拒绝时（标签含 XML 1.0 不能承载的字
 
 C4 范围：每个内部软件系统（`c4:SoftwareSystem`，不含外部系统）一张系统上下文图；含容器的软件系统一张容器图；含组件的容器一张组件图；每个部署环境（`structurizr:environment`）一张部署图，`render` 带 `model`（同名环境可能在几个模型里）。环境名不是「字母开头、只含字母数字 `_` `-`」的不列（出图器把它拼进查询文本，§5.16）。
 
-**错误**：`INVALID_ARGUMENT`、`MODEL_NOT_FOUND`、`PARSE_FAILED`（有模型文件解析失败，`details.files`、`details.findings`），以及定位的 `NOT_A_GIT_REPO`、`PATH_OUTSIDE_ROOT`、`REF_NOT_FOUND`、`MODULES_NOT_IN_REF`。
+**错误**：`INVALID_ARGUMENT`、`MODEL_NOT_FOUND`、`PARSE_FAILED`（有模型文件解析失败，`details.files`、`details.findings`；不带 `ref` 时工作区文件集合列不全，`details.reason: "unlistable"`，§3.3），以及定位的 `NOT_A_GIT_REPO`、`PATH_OUTSIDE_ROOT`、`REF_NOT_FOUND`、`MODULES_NOT_IN_REF`。
 
 **校验层**：只要求 L0 能解析；L1–L4 的违规不影响看图。
 

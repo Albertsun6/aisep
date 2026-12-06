@@ -269,7 +269,10 @@ def _read_worktree(w, head_commit, prefixes):
 
 def _worktree_clean(w, head_commit, prefixes):
     """True when W's model files certainly equal headCommit's: no assume-unchanged / skip-worktree flag, no sparse
-    checkout (git status is silent about those), and `git status` (without optional locks) reports nothing."""
+    checkout (git status is silent about those), and `git status` (without optional locks) reports nothing. A file set
+    that cannot be listed in full (gitio.model_files: PARSE_FAILED) is refused here as well: git status only warns about
+    a directory it cannot open, so it is never taken as clean."""
+    gitio.model_files(w)
     if gitio.sparse_checkout(w) or any(t == "S" or t.islower() for p, t in gitio.index_flags(w).items()
                                         if p.startswith(prefixes)):
         return False
