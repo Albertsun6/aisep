@@ -339,8 +339,10 @@ def unlistable(file, error="EACCES"):
     ("models/procurement/it's x", 0o311, "untracked", "models/procurement/it's x/"),  # a quote in the name
     ("models/procurement/q': x", 0o311, "untracked", "models/procurement/q': x/"),    # the separator inside the name
     ("models/procurement/a\nb", 0o311, "untracked", "models/procurement/a\nb/"),      # a newline inside the name
+    ("models/procurement/z': Permission denied", 0o311, "untracked",                  # separator + strerror inside
+     "models/procurement/z': Permission denied/"),
 ], ids=["models-000", "models-0311", "l1-tracked-000", "l1-untracked-0311", "l2-tracked-000", "l2-untracked-0311",
-        "empty-000", "quote-0311", "separator-0311", "newline-0311"])
+        "empty-000", "quote-0311", "separator-0311", "newline-0311", "strerror-0311"])
 def test_unopenable_directory_refuses_both_file_sets(repo, rel, mode, content, file):
     d = repo / rel
     if content:
