@@ -1,5 +1,5 @@
 """S3: model_diff (docs/mcp-interface.md §5.8). Acceptance: T14, T15, T16, T19, T20 (diff part), T35, T36."""
-import builtins, os, re, shutil, tracemalloc
+import builtins, errno, os, re, shutil, tracemalloc
 from datetime import datetime, timezone
 
 import pyoxigraph as ox
@@ -1108,3 +1108,47 @@ def test_T35_unreadable_file_is_a_failed_file(repo, wt, what):
     assert set(errs) == {f"models/procurement/{target.name}"}
     assert (CODE_SUBJECTS <= set(r["indeterminate"])) is (what == "tracked")
     assert changes(r) == {("branchY", "added")}  # nothing of the unreadable file, least of all as removed
+
+
+def test_T35_a_file_deleted_while_read_is_reread_not_unreadable(repo, wt, monkeypatch):
+    """FileNotFoundError is not the unreadable case: a file deleted between listing and reading makes the pass differ
+    and the worktree is read again (here: the deletion is then seen as one); a file that keeps vanishing while still
+    listed ends in WORKTREE_CHANGED, never in failedFiles."""
+    edit(wt, "am4.ttl", '"供应商"@zh', '"供货商"@zh')
+    p = os.path.join(str(wt), "models/procurement/code.ttl")
+    real = gitio.read_file
+
+    def deleted_once(root, rel):
+        if rel.endswith("code.ttl") and os.path.exists(p):
+            os.remove(p)
+        return real(root, rel)
+    monkeypatch.setattr(gitio, "read_file", deleted_once)
+    r = W(repo)
+    assert r["incomplete"] is False and r["failedFiles"] == []
+    assert {(s.replace(M, ""), "removed") for s in CODE_SUBJECTS} <= changes(r)
+
+    def vanishing(root, rel):
+        if rel.endswith("am4.ttl"):
+            raise FileNotFoundError(2, "No such file or directory")
+        return real(root, rel)
+    monkeypatch.setattr(gitio, "read_file", vanishing)
+    assert raises("WORKTREE_CHANGED", W, repo).retryable is True
+
+
+def test_T35_unreadable_reason_names_the_errno(repo, wt, monkeypatch):
+    """The reason is "unreadable: " + the errno name (EIO here), or the exception class when the OSError has no errno;
+    two unreadable files beside a sound edit: both are failed files, the edit is still reported."""
+    edit(wt, "am4.ttl", '"供应商"@zh', '"供货商"@zh')
+    real = gitio.read_file
+
+    def failing(root, rel):
+        if rel.endswith("code.ttl"):
+            raise OSError(errno.EIO, "Input/output error")
+        if rel.endswith("uml.ttl"):
+            raise OSError("no errno")
+        return real(root, rel)
+    monkeypatch.setattr(gitio, "read_file", failing)
+    r = W(repo)
+    assert {f["file"]: f["error"] for f in r["failedFiles"]} == {"models/procurement/code.ttl": "unreadable: EIO",
+                                                                 "models/procurement/uml.ttl": "unreadable: OSError"}
+    assert ("supplier", "modified") in changes(r) and CODE_SUBJECTS <= set(r["indeterminate"])
