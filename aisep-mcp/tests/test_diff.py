@@ -1175,7 +1175,7 @@ def test_T35_directory_without_permission(repo, wt, mode):
     the §3.3 file set, not of this step: the committed subject comes out as removed)."""
     sub = wt / "models/procurement/sub"
     os.mkdir(sub)
-    open(sub / "s.ttl", "w").write(HDR + el("subS"))
+    open(sub / "s.ttl", "w").write(HDR + el("stagedS"))
     base = commit_all(wt, "sub")
     open(sub / "n.ttl", "w").write(HDR + el("extraE"))
     edit(wt, "am4.ttl", '"供应商"@zh', '"供货商"@zh')
@@ -1186,6 +1186,6 @@ def test_T35_directory_without_permission(repo, wt, mode):
         os.chmod(sub, 0o755)
     if mode == 0o311:
         assert r["failedFiles"] == [{"file": "models/procurement/sub/s.ttl", "error": "unreadable: EACCES"}]
-        assert changes(r) == {("supplier", "modified")} and M + "subS" in r["indeterminate"]
+        assert changes(r) == {("supplier", "modified")} and M + "stagedS" in r["indeterminate"]
     else:
-        assert r["incomplete"] is False and changes(r) == {("supplier", "modified"), ("subS", "removed")}
+        assert r["incomplete"] is False and changes(r) == {("supplier", "modified"), ("stagedS", "removed")}
