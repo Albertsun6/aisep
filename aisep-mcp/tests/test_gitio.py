@@ -1,6 +1,6 @@
 """S1: Git access and workspace reading (docs/mcp-interface.md §3.3). Acceptance: T10, T14 (main-branch resolution),
 T19 (MODULES_NOT_IN_REF), T20 (ref errors), and the §3.3 file-set / safe-open rules (R2-10, R2-12, R2-16)."""
-import errno, glob, os, shutil, signal, subprocess, time
+import errno, glob, os, shutil, signal, subprocess, sys, time
 
 import pyoxigraph as ox
 import pytest
@@ -341,8 +341,9 @@ def unlistable(file, error="EACCES"):
     ("models/procurement/a\nb", 0o311, "untracked", "models/procurement/a\nb/"),      # a newline inside the name
     ("models/procurement/z': Permission denied", 0o311, "untracked",                  # separator + strerror inside
      "models/procurement/z': Permission denied/"),
+    ("models/procurement/中文 目录", 0o311, "untracked", "models/procurement/中文 目录/"),  # not ASCII
 ], ids=["models-000", "models-0311", "l1-tracked-000", "l1-untracked-0311", "l2-tracked-000", "l2-untracked-0311",
-        "empty-000", "quote-0311", "separator-0311", "newline-0311", "strerror-0311"])
+        "empty-000", "quote-0311", "separator-0311", "newline-0311", "strerror-0311", "chinese-0311"])
 def test_unopenable_directory_refuses_both_file_sets(repo, rel, mode, content, file):
     d = repo / rel
     if content:
@@ -543,3 +544,117 @@ exit $rc
     assert "\nWarnung:" in plain.stderr and "warning:" not in plain.stderr  # the wrapper is the git found, translating
     for fn in (gitio.model_files, gitio.layout_files):
         assert raises("PARSE_FAILED", fn, str(repo)).details == unlistable("models/x/")
+
+
+# Any errno, any wording: git prints the warning whenever opendir fails (dir.c open_cached_dir), so every line starting
+# with "warning: could not open directory '" refuses the call. A strerror text Python knows names the errno; any other
+# text (another libc, a translated os.strerror, a line git cut at 4096 bytes) still refuses, with error "unknown".
+
+def _git_wrapper(tmp_path, monkeypatch, others):
+    """Put a `git` first on PATH that runs `others` (sh, the real git as "$GIT") for the --others listing, the real git
+    for every other call."""
+    (tmp_path / "bin").mkdir(exist_ok=True)
+    wrapper = tmp_path / "bin" / "git"
+    wrapper.write_text(f'#!/bin/sh\nGIT="{shutil.which("git")}"\ncase " $* " in *" --others "*)\n{others}\n;;\nesac\n'
+                       'exec "$GIT" "$@"\n')
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+
+
+def _cat_after(tmp_path, monkeypatch, err):
+    """The --others listing runs the real git, then prints `err` on stderr."""
+    (tmp_path / "stderr.txt").write_text(err)
+    _git_wrapper(tmp_path, monkeypatch, f'"$GIT" "$@"; rc=$?; cat "{tmp_path / 'stderr.txt'}" >&2; exit $rc')
+
+
+def _others_stderr(repo):
+    """The --others listing's stderr as gitio's own call gets it (the wrapper included): the intermediate value."""
+    return gitio.git(str(repo), "ls-files", "-z", "--others", "--exclude-standard", "--", "models/",
+                     env=gitio._c_locale())[2]
+
+
+WARN = "warning: could not open directory '"
+LONG = "models/" + "d" * 200 + "/"
+STDERR_CASES = [
+    ("EMFILE", WARN + "models/x/': Too many open files\n", ("models/x/", "EMFILE")),
+    ("ENOTDIR", WARN + "models/x/': Not a directory\n", ("models/x/", "ENOTDIR")),
+    ("ENOENT", WARN + "models/x/': No such file or directory\n", ("models/x/", "ENOENT")),
+    ("unknown", WARN + "models/x/': Zugriff verweigert\n", ("models/x/", "unknown")),
+    ("unknown-separator", WARN + "models/q': x/': Zugriff verweigert\n", ("models/q': x/", "unknown")),
+    ("unknown-chinese", WARN + "models/中文 目录/': 权限不够\n", ("models/中文 目录/", "unknown")),
+    ("unknown-newline", WARN + "models/a\nb/': Zugriff verweigert\n", ("models/a", "unknown")),   # cut at the newline
+    ("cut-line", WARN + LONG[:150] + "\n", (LONG[:150], "unknown")),                               # no "': " at all
+    ("unknown-then-known", "hint: x\n" + WARN + "models/a/': Zugriff verweigert\n" + WARN + "models/b/': Permission denied\n",
+     ("models/a/", "unknown")),
+    ("known-then-unknown", "hint: x\n" + WARN + "models/b/': Permission denied\n" + WARN + "models/a/': Zugriff verweigert\n",
+     ("models/b/", "EACCES")),
+]
+
+
+@pytest.mark.parametrize("err, expected", [c[1:] for c in STDERR_CASES], ids=[c[0] for c in STDERR_CASES])
+def test_unopenable_directory_any_errno_any_wording_refuses(repo, tmp_path, monkeypatch, err, expected):
+    """Both file sets, details exactly; the wrapper's stderr reaches gitio unchanged (checked first)."""
+    _cat_after(tmp_path, monkeypatch, err)
+    assert _others_stderr(repo) == err
+    for fn in (gitio.model_files, gitio.layout_files):
+        assert raises("PARSE_FAILED", fn, str(repo)).details == unlistable(*expected)
+
+
+OTHER_WARNINGS = [
+    ("other-warning", "warning: ignoring broken ref refs/heads/x\n"),
+    ("prefix-mid-line", "hint: warning: could not open directory 'models/x/': Permission denied\n"),
+]
+
+
+@pytest.mark.parametrize("err", [c[1] for c in OTHER_WARNINGS], ids=[c[0] for c in OTHER_WARNINGS])
+def test_other_warnings_are_not_refused(repo, tmp_path, monkeypatch, err):
+    """No line starts with the warning's prefix: nothing refused, the full set. The stderr did reach gitio."""
+    _cat_after(tmp_path, monkeypatch, err)
+    assert _others_stderr(repo) == err and gitio._unopened(err) is None
+    assert gitio.model_files(str(repo)) == FULL and gitio.layout_files(str(repo)) == []
+
+
+def test_too_many_open_files_is_refused(repo, tmp_path, monkeypatch):
+    """A real EMFILE: the --others listing runs under a low open-files limit (git keeps each level's directory open
+    while it walks the next, 40 levels deep); an untracked file at the bottom would be left out silently."""
+    deep = repo / "models" / "/".join(["d"] * 40)
+    deep.mkdir(parents=True)
+    (deep / "n.ttl").write_text("")
+    _git_wrapper(tmp_path, monkeypatch, 'ulimit -n 16; exec "$GIT" "$@"')
+    err = _others_stderr(repo)
+    assert "': Too many open files\n" in err, err
+    m = gitio._unopened(err)
+    assert m and m[1] == "EMFILE" and m[0].startswith("models/d/") and m[0].endswith("/")
+    for fn in (gitio.model_files, gitio.layout_files):
+        assert raises("PARSE_FAILED", fn, str(repo)).details == unlistable(m[0], "EMFILE")
+
+
+@NOROOT
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a relative path near 4096 bytes (PATH_MAX 1024 elsewhere)")
+def test_line_cut_at_4096_bytes_is_refused(repo):
+    """A real cut line: git formats the warning into 4096 bytes (usage.c vfreportf), so for an unopenable directory
+    whose path is 4075 bytes the line ends inside the path, with neither "': " nor a strerror text. Still refused: file
+    is a leading part of the path, error "unknown"."""
+    names = ["d" * 250] * 16 + ["e" * (4075 - len("models/") - 16 * 251 - 1)]
+    rel = "models/" + "/".join(names) + "/"
+    assert len(rel) == 4075
+    fd = os.open(repo / "models", os.O_RDONLY | os.O_DIRECTORY)
+    for n in names:  # one level at a time: the absolute path is longer than PATH_MAX
+        os.mkdir(n, dir_fd=fd)
+        parent, fd = fd, os.open(n, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+        if n != names[-1]:
+            os.close(parent)
+    os.close(os.open("n.ttl", os.O_WRONLY | os.O_CREAT, dir_fd=fd))  # an untracked file in the deepest directory
+    os.close(fd)
+    os.chmod(names[-1], 0o311, dir_fd=parent)
+    try:
+        err = _others_stderr(repo)
+        m = gitio._unopened(err)
+        es = [raises("PARSE_FAILED", fn, str(repo)).details for fn in (gitio.model_files, gitio.layout_files)]
+    finally:
+        os.chmod(names[-1], 0o755, dir_fd=parent)
+        os.close(parent)
+    line = err[err.index("warning: could not open directory '"):].split("\n", 1)[0]
+    assert "': " not in line and len(line.encode()) < 4096  # the intermediate value: git cut the line
+    assert m and m[1] == "unknown" and 3000 < len(m[0]) < len(rel) and rel.startswith(m[0])
+    assert es == [unlistable(m[0], "unknown")] * 2

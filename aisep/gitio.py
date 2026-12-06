@@ -123,13 +123,32 @@ def resolve_main(repo, name="main"):
 
 
 # `git ls-files --others` only warns, with exit code 0, about a directory it cannot open (git dir.c, open_cached_dir:
-# warning_errno(_("could not open directory '%s'"), path), path relative to the top with a trailing "/"; warning_errno
-# appends ": " + strerror(errno)). Its untracked files are then left out silently. The message is translated, so that
-# call runs in the C locale (LANGUAGE dropped as well; the rest of the environment as at the call). The path is printed
-# raw: it may hold "': " or a newline, so it ends where "': " + a strerror text + the end of the line follow (shortest).
+# warning_errno(_("could not open directory '%s'"), path) whenever opendir fails, whatever the errno; path relative to
+# the top with a trailing "/"; warning_errno appends ": " + strerror(errno); usage.c turns control characters other
+# than tab and newline into "?" and cuts the whole line at 4096 bytes). Its untracked files are then left out silently.
+# The message is translated, so that call runs in the C locale (LANGUAGE dropped as well; the rest of the environment
+# as at the call). Every line that starts with the warning's prefix refuses the call, whatever follows (fail closed).
+# The path is printed raw: it may hold "': " or a newline, so it ends where "': " + a strerror text known to Python
+# (os.strerror at import) + the end of the line follow (shortest, never across the start of a later warning). When no
+# known text ends it (git's libc words it differently, this process's locale translated os.strerror, a line cut at
+# 4096 bytes), the path is the line up to its last "': " (the whole rest of the line if none) and the error "unknown".
 _ERRNO_OF = {os.strerror(n): name for n, name in errno.errorcode.items()}
-_UNOPENED = re.compile(r"^warning: could not open directory '(.*?)': (%s)$"
-                       % "|".join(map(re.escape, sorted(_ERRNO_OF, key=len, reverse=True))), re.M | re.S)
+_UNOPENED = re.compile(r"^warning: could not open directory '", re.M)
+_KNOWN_TAIL = re.compile(r"(.*?)': (%s)$" % "|".join(map(re.escape, sorted(_ERRNO_OF, key=len, reverse=True))),
+                         re.M | re.S)
+
+
+def _unopened(err):
+    """(file, error) for the first could-not-open-directory warning in git's stderr, or None when there is none."""
+    h = _UNOPENED.search(err)
+    if h is None:
+        return None
+    m = _KNOWN_TAIL.match(err, h.end())
+    if m and _UNOPENED.search(err, h.end(), m.end()) is None:
+        return m.group(1), _ERRNO_OF[m.group(2)]
+    line = err[h.end():].split("\n", 1)[0]
+    head, sep, _ = line.rpartition("': ")
+    return (head if sep else line), "unknown"
 
 
 def _c_locale():
@@ -146,17 +165,18 @@ def _workspace_files(root, keep):
     accepts, minus tracked files gone from disk (lstat raises FileNotFoundError or NotADirectoryError). Ignored files and
     files of nested repositories are not part of it (git's own walk decides). When the set cannot be known in full the
     whole call is refused with PARSE_FAILED (details {file, reason: "unlistable", error}), nothing is taken as deleted
-    or left out: git could not open a directory under models/ (file: the directory, with a trailing "/"), or a listed
-    path cannot be lstat'ed for another reason (EACCES on a parent without search permission, ELOOP, EIO; file: the
-    path, error: the errno name, else the exception class)."""
+    or left out: git could not open a directory under models/, for any errno (file: the directory, with a trailing "/";
+    error: the errno name, "unknown" when git's strerror text is not one Python knows, _unopened), or a listed path
+    cannot be lstat'ed for another reason (EACCES on a parent without search permission, ELOOP, EIO; file: the path,
+    error: the errno name, else the exception class)."""
     seen = set()
     for extra in ((), ("--others", "--exclude-standard")):
         rc, out, err = git(root, "ls-files", "-z", *extra, "--", "models/", env=_c_locale() if extra else None)
         if rc != 0:
             raise AisepError("NOT_A_GIT_REPO", f"git ls-files 失败：{err.strip()}", details={"repo": root})
-        m = _UNOPENED.search(err)
-        if m:
-            raise _unlistable(m.group(1), _ERRNO_OF[m.group(2)])
+        unopened = _unopened(err)
+        if unopened:
+            raise _unlistable(*unopened)
         seen.update(p for p in out.split("\0") if keep(p))
     present = []
     for p in sorted(seen):
