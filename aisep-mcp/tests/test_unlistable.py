@@ -45,7 +45,7 @@ def _layout_0600(repo):
     d = repo / "models/other/views"
     d.mkdir(parents=True)
     (d / "a.layout.json").write_text("not json")
-    git(repo, "add", "--", LAYOUT)  # committed: git looks for no .gitignore in views/ (no untracked entry to check)
+    git(repo, "add", "--", LAYOUT)  # committed: git looks for no .gitignore in views/ (no untracked entry, no subdirectory)
     git(repo, "commit", "-q", "-m", "layout")
     os.chmod(d, 0o600)
     return d, LAYOUT

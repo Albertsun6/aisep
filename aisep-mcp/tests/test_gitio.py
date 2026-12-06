@@ -437,6 +437,59 @@ def test_directory_without_search_permission_with_an_untracked_entry_refuses_at_
     assert err == "" and files == FULL
 
 
+def _with_tracked(repo, *paths):
+    for p in paths:
+        if not os.path.lexists(repo / p):
+            _rules(repo / p, "")
+    git(repo, "add", "--", *paths)
+    git(repo, "commit", "-q", "-m", "tracked")
+
+
+def _subdir_shape(case, repo):
+    """-> (the 0600 directory, its warning lines in order) for a directory without untracked entries."""
+    if case == "tracked-subdir":  # the real shape: tracked .ttl files and the tracked views/
+        return "models/procurement", ["unable to access 'models/procurement/.gitignore'",
+                                      "could not open directory 'models/procurement/views/'"]
+    if case == "ignored-tracked-subdir":  # checked against the rules, then not walked
+        _with_tracked(repo, "models/other/a.ttl", "models/other/sub/b.ttl")
+        _rules(repo / ".git/info/exclude", "models/other/sub/\n", append=True)
+        return "models/other", ["unable to access 'models/other/.gitignore'"]
+    os.makedirs(repo / "models/other")  # a tracked symlink to a directory is no subdirectory
+    os.symlink("../procurement/views", repo / "models/other/ld")
+    _with_tracked(repo, "models/other/a.ttl", "models/other/ld")
+    return "models/other", []
+
+
+@NOROOT
+@pytest.mark.parametrize("case", ["tracked-subdir", "ignored-tracked-subdir", "tracked-symlink-to-a-directory"])
+def test_directory_without_search_permission_with_a_subdirectory_refuses_at_its_gitignore(repo, case):
+    """0600 without untracked entries but with a subdirectory, tracked or ignored alike: git checks the subdirectory
+    against the directory's ignore rules, warns about <dir>/.gitignore (there being none) before the subdirectory it
+    then cannot open, and both file sets are refused naming that .gitignore. Before, the subdirectory was named, or,
+    an ignored one, the .ttl set was refused at its first file and the layout set went on. A tracked symlink to a
+    directory is no subdirectory: no warning, refused at the first file by lstat, the layout set complete."""
+    d, lines = _subdir_shape(case, repo)
+    os.chmod(repo / d, 0o600)
+    try:
+        err = _others_stderr(repo)
+        got = [_try(fn, repo) for fn in (gitio.model_files, gitio.layout_files)]
+    finally:
+        os.chmod(repo / d, 0o755)
+    assert err == "".join(f"warning: {x}: Permission denied\n" for x in lines)  # the intermediate value
+    if lines:
+        assert got == [unlistable(d + "/.gitignore")] * 2
+    else:
+        assert got == [unlistable(d + "/a.ttl"), []]
+
+
+def _try(fn, repo):
+    try:
+        return fn(str(repo))
+    except AisepError as e:
+        assert e.code == "PARSE_FAILED"
+        return e.details
+
+
 @NOROOT
 def test_unopenable_directories_git_does_not_walk_are_not_refused(repo):
     """An ignored directory, a nested repository's sub directory and an uninitialised gitlink, all mode 000: git never
@@ -908,6 +961,43 @@ def test_ignore_files_git_skips_or_does_not_read_are_not_refused(repo, tmp_path,
             if os.path.lexists(p):
                 os.chmod(p, 0o644)
     assert err == "" and files == sorted(FULL + [IGN]) and layouts == []
+
+
+@NOROOT
+@pytest.mark.parametrize("var, sub, mode, refused", [
+    ("HOME", "", 0o000, True), ("HOME", "", 0o600, True), ("HOME", ".config", 0o000, True),
+    ("XDG_CONFIG_HOME", "", 0o000, True), ("XDG_CONFIG_HOME", "git", 0o600, True),
+    ("HOME", "", 0o311, False),  # search permission without read: git learns the file is missing (ENOENT)
+], ids=["HOME-000", "HOME-0600", "dot-config-000", "XDG-000", "XDG-git-0600", "HOME-0311"])
+def test_unsearchable_directory_above_the_default_global_ignore_file_is_refused(repo, tmp_path, monkeypatch, var,
+                                                                                 sub, mode, refused):
+    """Unlike a missing HOME (home-missing above: ENOENT, not warned about), a directory on the way to the default
+    global ignore file without search permission is EACCES: git warns about that file, which need not exist, and the
+    whole call is refused naming it, absolute. Setting core.excludesFile in the repository's config (~/.gitconfig
+    itself cannot be read then) means the default is not read: no warning, the full set."""
+    home = _home(tmp_path, monkeypatch)
+    top = home
+    if var == "XDG_CONFIG_HOME":
+        top = tmp_path / "xdg"
+        top.mkdir()
+        monkeypatch.setenv(var, str(top))
+    d = top / sub
+    d.mkdir(exist_ok=True)
+    file = str(top / ("git/ignore" if var == "XDG_CONFIG_HOME" else ".config/git/ignore"))
+    os.chmod(d, mode)
+    try:
+        err = _listed(repo)[1]
+        got = [_try(fn, repo) for fn in (gitio.model_files, gitio.layout_files)]
+        git(repo, "config", "core.excludesFile", str(tmp_path / "nope"))
+        fixed = _listed(repo)[1], gitio.model_files(str(repo))
+    finally:
+        os.chmod(d, 0o755)
+    if refused:
+        assert err == f"warning: unable to access '{file}': Permission denied\n"
+        assert got == [unlistable(file)] * 2
+    else:
+        assert err == "" and got == [FULL, []]
+    assert fixed == ("", FULL)
 
 
 @NOROOT

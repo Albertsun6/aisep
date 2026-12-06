@@ -129,14 +129,19 @@ def resolve_main(repo, name="main"):
 #   left out;
 # - an ignore file it cannot read (git wrapper.c, warn_on_inaccessible: warning_errno(_("unable to access '%s'"), path)
 #   for any errno but ENOENT and ENOTDIR): the .gitignore of a directory it walks (dir.c prep_exclude, opened without
-#   following a symlink since git 2.32.0, so a linked .gitignore warns with ELOOP; a directory with read but no search
-#   permission that holds an untracked entry warns with EACCES whether it holds a .gitignore or not),
+#   following a symlink since git 2.32.0, so a linked .gitignore warns with ELOOP), read only when an entry on disk
+#   there is checked against the rules: an untracked entry (ignored ones included) or a subdirectory (tracked, ignored,
+#   a nested repository or a gitlink alike); with only tracked files and symlinks (one to a directory included) it is
+#   not read, nor warned about. A directory with read but no search permission that holds such an entry warns with
+#   EACCES whether it holds a .gitignore or not (before the warning for a subdirectory it cannot open);
 #   $GIT_DIR/info/exclude, or core.excludesFile (its value, "~" expanded, a relative one as is), by default
-#   $XDG_CONFIG_HOME/git/ignore (dir.c setup_standard_excludes); the path as git has it, relative to the top or
+#   $XDG_CONFIG_HOME/git/ignore (dir.c setup_standard_excludes; also EACCES, for a file that may not exist, when a
+#   directory on the way, such as HOME, has no search permission); the path as git has it, relative to the top or
 #   absolute. Its rules are then not applied: files it ignores are listed, files it takes back ("!x") are left out.
-#   One more reader warns the same way with nothing left out: a cone-mode sparse checkout with index.sparse reads
-#   $GIT_DIR/info/sparse-checkout (sparse-index.c is_sparse_index_allowed, dir.c get_sparse_checkout_patterns); refused
-#   all the same (a limit: refused though the listing is complete).
+#   Two more cases warn the same way with nothing left out, refused all the same (limits: refused though the listing is
+#   complete): a cone-mode sparse checkout with index.sparse reads $GIT_DIR/info/sparse-checkout (sparse-index.c
+#   is_sparse_index_allowed, dir.c get_sparse_checkout_patterns); a tracked .gitignore marked skip-worktree that cannot
+#   be opened is read from the index instead (dir.c add_patterns, read_skip_worktree_file_from_index).
 # warning_errno appends ": " + strerror(errno); usage.c turns control characters other than tab and newline into "?"
 # and cuts the whole line at 4096 bytes. ls-files never uses the untracked cache (builtin/ls-files.c never sets
 # dir.untracked, so dir.c validate_untracked_cache returns NULL): a cached directory is opened, and warned about, all the
@@ -144,7 +149,9 @@ def resolve_main(repo, name="main"):
 # pattern file" and drops it) and a .gitignore that opens but cannot be read (no warning).
 # The messages are translated, so that call runs in the C locale (LANGUAGE dropped as well; the rest of the environment
 # as at the call). Every line that starts with either prefix refuses the call, whatever follows (fail closed); with
-# several, the first in stderr names the file. The path is printed raw: it may hold "': " or a newline, so it ends where
+# several, the first in stderr names the file (info/sparse-checkout first, then the global ignore file, then
+# info/exclude, then the walk's order: a directory's .gitignore before its subdirectories, entries in the order the
+# directory is read, not sorted). The path is printed raw: it may hold "': " or a newline, so it ends where
 # "': " + a strerror text known to Python (os.strerror at import) + the end of the line follow (shortest, never across
 # a later line that starts with one of git's message prefixes "warning: ", "error: ", "hint: ", "fatal: "). When no
 # known text ends it that way (git's libc words it differently, this process's locale translated os.strerror, a line
@@ -190,11 +197,11 @@ def _workspace_files(root, keep):
     whole call is refused with PARSE_FAILED (details {file, reason: "unlistable", error}), nothing is taken as deleted
     or left out: git could not open a directory under models/, for any errno (file: the directory, with a trailing "/"),
     or could not read an ignore file (file: as git prints it; the .gitignore of a directory with read but no search
-    permission that holds an untracked entry, whether there is one or not), the first such warning in git's stderr
-    naming it (error: the errno name, "unknown" when no strerror text Python knows ends the path, _unopened); or a
-    listed path cannot be lstat'ed for another reason (EACCES on a parent with read but no search permission that holds
-    tracked files only, or that git does not walk; ELOOP, EIO; file: the path, error: the errno name, else the exception
-    class)."""
+    permission that holds an untracked entry or a subdirectory, whether there is one or not), the first such warning in
+    git's stderr naming it (error: the errno name, "unknown" when no strerror text Python knows ends the path,
+    _unopened); or a listed path cannot be lstat'ed for another reason (EACCES on a parent with read but no search
+    permission that holds only tracked files and symlinks, or that git does not walk; ELOOP, EIO; file: the path, error:
+    the errno name, else the exception class)."""
     seen = set()
     for extra in ((), ("--others", "--exclude-standard")):
         rc, out, err = git(root, "ls-files", "-z", *extra, "--", "models/", env=_c_locale() if extra else None)
