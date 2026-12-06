@@ -419,14 +419,23 @@ def test_T26_dirty_committed_ttl_unreadable(t, monkeypatch, kind, reason):
     assert t.git("status", "--porcelain", "--untracked-files=all", "--", GOV) == ""
 
 
-# step 7 when the worktree's file set cannot be listed in full (gitio.model_files): PARSE_FAILED naming the directory,
-# never DIRTY_WORKTREE with the files left out or taken as deleted; nothing is written
+# step 7 when the worktree's file set cannot be listed in full (gitio.model_files): PARSE_FAILED naming the directory
+# (or the ignore file git cannot read), never DIRTY_WORKTREE with the files left out, taken as deleted or counted in
+# though ignored; nothing is written
 
 def _unlistable_dir(t, kind):
     if kind == "000-tracked":  # views/ holds tracked .ttl files
         d = t.path("models/procurement/views")
         os.chmod(d, 0)
         return d, "models/procurement/views/"
+    if kind == "gitignore-000":  # an untracked file its rule ignores: counted in (dirty) when the rule is not read
+        with open(t.path("models/procurement/ign.ttl"), "w") as f:
+            f.write(PREFIXES)
+        d = t.path("models/procurement/.gitignore")
+        with open(d, "w") as f:
+            f.write("ign.ttl\n")
+        os.chmod(d, 0)
+        return d, "models/procurement/.gitignore"
     d = t.path("models/procurement/sub")  # only an untracked new file, the directory without read permission
     os.mkdir(d)
     with open(os.path.join(d, "n.ttl"), "w") as f:
@@ -436,7 +445,7 @@ def _unlistable_dir(t, kind):
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
-@pytest.mark.parametrize("kind", ["000-tracked", "0311-untracked"])
+@pytest.mark.parametrize("kind", ["000-tracked", "0311-untracked", "gitignore-000"])
 def test_T26_unlistable_file_set_is_parse_failed(t, kind):
     from aisep import approval
     from aisep.errors import AisepError

@@ -1,21 +1,25 @@
 """工作区文件集合列不全 → 整次拒绝（docs/mcp-interface.md §3.3「工作区文件集合只有一个口径」）：models/ 下有 git 进不去的
-目录，或列出的路径判断不了在不在（lstat 报 ENOENT、ENOTDIR 以外的错），读工作区的每个入口都回 PARSE_FAILED
+目录，git 读不了忽略规则文件，或列出的路径判断不了在不在（lstat 报 ENOENT、ENOTDIR 以外的错），读工作区的每个入口都回 PARSE_FAILED
 （details {file, reason: "unlistable", error}），命令行不打回溯、退出码 1、stderr 写明目录与「恢复权限后重试」。
 不把已跟踪文件当作已删除，不静默漏掉未跟踪的新文件，也不给部分结果。
 
-三种情形：
+四种情形：
 - 000-tracked：views/ 里有已跟踪的 .ttl，目录没有搜索权限（改前：这些文件被当作已删除）；
 - 0311-untracked：新目录里只有未跟踪的新文件，目录有搜索、没有读权限（改前：git 只打 warning，新文件被静默漏掉）；
-- 0600-layout：另一个模型目录的 views/ 里只有布局文件，目录有读、没有搜索权限（git 列得出名字，lstat 判断不了在不在；
-  改前：布局文件被当作不存在，gate 照常 PASS）。.ttl 集合不受影响，只有读布局文件的入口拒绝；不读布局文件的入口
-  与同一仓库权限全部正常时的同一调用结果逐项相同（耗时字段除外），落盘效果也相同。
+- 0600-layout：另一个模型目录的 views/ 里只有已提交的布局文件，目录有读、没有搜索权限（git 列得出名字，目录里
+  没有未跟踪的文件，git 不找它的 .gitignore，lstat 判断不了在不在；改前：布局文件被当作不存在，gate 照常 PASS）。.ttl
+  集合不受影响，只有读布局文件的入口拒绝；不读布局文件的入口与同一仓库权限全部正常时的同一调用结果逐项相同（耗时字段
+  除外），落盘效果也相同。布局文件未跟踪时 git 要按这个目录的 .gitignore 判断它，读不了（EACCES），所有入口都拒绝，
+  file 是 models/other/views/.gitignore（test_gitio.py 的 0600 用例）；
+- gitignore-000：models/procurement/.gitignore 写着 ign.ttl、没有读权限，ign.ttl 未跟踪（git 只打 warning、不用这份
+  规则；改前：本该被忽略的 ign.ttl 被算进模型）。
 批准（§5.9 第 7 步脏检查）的同类用例在 test_record_approval.py。"""
-import os, re, shutil, subprocess, sys
+import os, re, shutil, stat, subprocess, sys
 
 import pytest
 
 from aisep import server as S, tools as T
-from conftest import ROOT, run_cli
+from conftest import ROOT, git, run_cli
 
 pytestmark = pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
 
@@ -41,11 +45,22 @@ def _layout_0600(repo):
     d = repo / "models/other/views"
     d.mkdir(parents=True)
     (d / "a.layout.json").write_text("not json")
+    git(repo, "add", "--", LAYOUT)  # committed: git looks for no .gitignore in views/ (no untracked entry to check)
+    git(repo, "commit", "-q", "-m", "layout")
     os.chmod(d, 0o600)
     return d, LAYOUT
 
 
-KINDS = {"000-tracked": _tracked_000, "0311-untracked": _untracked_0311, "0600-layout": _layout_0600}
+def _gitignore_000(repo):
+    (repo / "models/procurement/ign.ttl").write_text("@prefix : <https://aisep.example/model/procurement/> .\n")
+    rule = repo / "models/procurement/.gitignore"
+    rule.write_text("ign.ttl\n")
+    os.chmod(rule, 0)
+    return rule, "models/procurement/.gitignore"
+
+
+KINDS = {"000-tracked": _tracked_000, "0311-untracked": _untracked_0311, "0600-layout": _layout_0600,
+         "gitignore-000": _gitignore_000}
 
 
 @pytest.fixture(params=list(KINDS))
@@ -75,6 +90,16 @@ MCP = {
     "model_add_element_dryRun": ("model_add_element", dict(ADD, dryRun=True), False),
     "model_add_element": ("model_add_element", ADD, False),
     "model_set_labels": ("model_set_labels", {"iri": M + "supplier", "prefLabel": "供货商"}, False),
+    # the other five write tools, dryRun: each reads the workspace through writer.transaction like the two above
+    "model_add_relationship_dryRun": ("model_add_relationship", {"type": "am4:Assignment", "source": "procurement:supplier",
+                                                                 "target": "procurement:quoteApproval", "dryRun": True}, False),
+    "model_set_attributes_dryRun": ("model_set_attributes", {"iri": M + "supplier", "unset": ["skos:definition"],
+                                                             "dryRun": True}, False),
+    "model_remove_dryRun": ("model_remove", {"iri": M + "supplier", "dryRun": True}, False),
+    "model_add_view_dryRun": ("model_add_view", {"model": "procurement", "slug": "v", "viewpoint":
+                                                 "am4vp:ApplicationUsageViewpoint", "prefLabel": "视图", "dryRun": True}, False),
+    "model_update_view_members_dryRun": ("model_update_view_members", {"view": CONTAINERS, "add": [M + "supplier"],
+                                                                       "dryRun": True}, False),
     # model_apply_action also reads the workspace through writer.transaction; without planDigest a destructive action
     # is PLAN_REQUIRED when the file set is fine, so the second entry shows the refusal comes first
     "model_apply_action_dryRun": ("model_apply_action", {"action": "remove-element", "params": {"iri": M + "supplier"},
@@ -94,8 +119,18 @@ def _state(repo):
 
 
 def _effect(repo):
-    """What a call left in the repo: HEAD, status, and the content of every change to a tracked file."""
-    return _state(repo), subprocess.run(["git", "-C", str(repo), "diff", "HEAD"], capture_output=True, text=True).stdout
+    """What a call left in the repo: HEAD, status, and the content of every change to a tracked file. Taken with the
+    0600-layout directory searchable for the moment: git would take its committed layout file for a deleted one."""
+    d = repo / os.path.dirname(LAYOUT)
+    mode = stat.S_IMODE(os.stat(d).st_mode) if d.is_dir() else None
+    if mode is not None:
+        os.chmod(d, 0o755)
+    try:
+        return _state(repo), subprocess.run(["git", "-C", str(repo), "diff", "HEAD"], capture_output=True,
+                                            text=True).stdout
+    finally:
+        if mode is not None:
+            os.chmod(d, mode)
 
 
 def _with_permissions(repo, run):
@@ -167,6 +202,8 @@ CLI = {  # (run, reads layout files)
     "aisep.py findings": (lambda repo, tmp: run_cli(repo, "findings"), False),
     "aisep.py build": (lambda repo, tmp: run_cli(repo, "build"), False),
     "aisep.py query": (lambda repo, tmp: run_cli(repo, "query", "SELECT ?s WHERE { ?s ?p ?o } LIMIT 1"), False),
+    "aisep.py impact": (lambda repo, tmp: run_cli(repo, "impact", M + "supplier"), False),
+    "aisep.py adm": (lambda repo, tmp: run_cli(repo, "adm", "01-vision", "--model", "procurement"), False),
     "aisep.py diagram": (lambda repo, tmp: run_cli(repo, "diagram", "--view", CONTAINERS, "-o", str(tmp / "c.svg")), True),
     "lifecycle.py check": (lambda repo, tmp: _lifecycle(repo), False),
 }
