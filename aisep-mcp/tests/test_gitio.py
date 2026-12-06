@@ -575,6 +575,7 @@ def _others_stderr(repo):
 
 WARN = "warning: could not open directory '"
 LONG = "models/" + "d" * 200 + "/"
+GITIGNORE = "warning: unable to access 'models/z/.gitignore': Permission denied\n"
 STDERR_CASES = [
     ("EMFILE", WARN + "models/x/': Too many open files\n", ("models/x/", "EMFILE")),
     ("ENOTDIR", WARN + "models/x/': Not a directory\n", ("models/x/", "ENOTDIR")),
@@ -588,6 +589,20 @@ STDERR_CASES = [
      ("models/a/", "unknown")),
     ("known-then-unknown", "hint: x\n" + WARN + "models/b/': Permission denied\n" + WARN + "models/a/': Zugriff verweigert\n",
      ("models/b/", "EACCES")),
+    # A known text found only past a later line that starts with one of git's message prefixes is not the path's end:
+    # the same --others walk prints such a warning for a .gitignore it cannot read. Both orders, then each prefix.
+    ("unknown-then-other-warning", WARN + "models/m/': No file descriptors available\n" + GITIGNORE, ("models/m/", "unknown")),
+    ("other-warning-then-unknown", GITIGNORE + WARN + "models/m/': No file descriptors available\n", ("models/m/", "unknown")),
+    ("unknown-then-error", WARN + "models/m/': Zugriff verweigert\nerror: x 'y': Permission denied\n", ("models/m/", "unknown")),
+    ("unknown-then-hint", WARN + "models/m/': Zugriff verweigert\nhint: x 'y': Permission denied\n", ("models/m/", "unknown")),
+    ("unknown-then-fatal", WARN + "models/m/': Zugriff verweigert\nfatal: x 'y': Permission denied\n", ("models/m/", "unknown")),
+    # Limits, pinned: a later line with no such prefix is taken as part of the path (it may be: paths are printed raw);
+    # a path whose second line starts with a prefix is cut there.
+    ("unknown-then-unprefixed", WARN + "models/m/': Zugriff verweigert\nx 'y': Permission denied\n",
+     ("models/m/': Zugriff verweigert\nx 'y", "EACCES")),
+    ("newline-path-prefixed", WARN + "models/a\nwarning: b/': Permission denied\n", ("models/a", "unknown")),
+    ("newline-path-unprefixed", WARN + "models/a\nwarnings b/': Permission denied\n", ("models/a\nwarnings b/", "EACCES")),
+    ("prefix-inside-path", WARN + "models/a error: b/': Permission denied\n", ("models/a error: b/", "EACCES")),
 ]
 
 
