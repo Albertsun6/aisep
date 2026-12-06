@@ -4,6 +4,7 @@ Two modes for the head side: a Git ref (committed content only, read from Git ob
 disk content of the worktree where that branch is checked out, uncommitted and untracked changes included). The base
 side is always a commit (default: merge-base of the head-side commit and the main branch). Nothing is ever written.
 Only L0 (parsing) is applied; the ontology is not loaded (kinds come from the model triples alone)."""
+import errno
 import hashlib
 import re
 
@@ -133,16 +134,47 @@ def _bnode_canon(path, quads):
             raise AisepError("DIFF_BNODE_UNSUPPORTED", f"{path} 里有{'被共享' if why == 'shared' else '无人引用'}的空白节点",
                              details={"file": path, "bnode": str(b), "reason": why})
 
-    def canon(o, stack=()):
+    done, memo = set(), {}  # memo: finished blank nodes whose referrer has not taken their string yet
+
+    def build(b):
+        """Depth-first with an explicit stack (an RDF list of a few hundred items is that deep), children in triple
+        order: "[" + sorted "<p> o" joined by "; " + "]". A child's string is handed to its single referrer and dropped,
+        so a deep chain keeps one string per open level, not one per node."""
+        frames, open_ = [[b, iter(props.get(b, ())), [], None]], {b}
+        while frames:
+            f = frames[-1]
+            if f[3] is not None:  # a child just finished
+                p, v = f[3]
+                f[2].append(f"<{p}> {memo.pop(v)}")
+                f[3] = None
+            for p, v in f[1]:
+                if isinstance(v, ox.BlankNode) and v in props:
+                    if v in open_:
+                        raise AisepError("DIFF_BNODE_UNSUPPORTED", f"{path} 里的空白节点成环",
+                                         details={"file": path, "bnode": str(v), "reason": "cycle"})
+                    if v not in done:
+                        f[3] = (p, v)
+                        frames.append([v, iter(props[v]), [], None])
+                        open_.add(v)
+                        break
+                    f[2].append(f"<{p}> {memo.pop(v)}")  # built earlier as a root of the loop below
+                else:
+                    f[2].append(f"<{p}> {'[]' if isinstance(v, ox.BlankNode) else str(v)}")
+            else:
+                frames.pop()
+                open_.discard(f[0])
+                done.add(f[0])
+                memo[f[0]] = "[" + "; ".join(sorted(f[2])) + "]"
+
+    for b in props:  # every blank node, so cycles among blank nodes only referenced by each other are found too
+        if b not in done:
+            build(b)
+
+    def canon(o):
         if not isinstance(o, ox.BlankNode):
             return str(o)
-        if o in stack:
-            raise AisepError("DIFF_BNODE_UNSUPPORTED", f"{path} 里的空白节点成环", details={"file": path, "bnode": str(o),
-                                                                                      "reason": "cycle"})
-        return "[" + "; ".join(sorted(f"<{p}> {canon(v, stack + (o,))}" for p, v in props.get(o, ()))) + "]"
+        return memo.get(o, "[]")
 
-    for b in props:  # cycles among blank nodes that are only referenced by each other
-        canon(b)
     return canon
 
 
@@ -192,7 +224,8 @@ def _names(texts, iri):
     that ends elsewhere in the IRI (the membership is then compared with the base as usual: one the base has is
     reported as a removed member, one only headCommit has is no change of the view; %hh stays in the IRI as written,
     so it is matched). A mention in a comment or a literal counts (the safe direction). A failed file that could not be
-    read (a symlink, not a regular file) counts as naming every view (the safe direction: its content is unknown)."""
+    read (a symlink, not a regular file, unreadable) counts as naming every view (the safe direction: its content is
+    unknown)."""
     local = iri.rstrip("/").rsplit("/", 1)[-1].rsplit("#", 1)[-1]
     pat = re.compile("<" + re.escape(iri) + ">" + ("|:" + re.escape(local) + _LOCAL_END if local else ""))
     return any(t is None or pat.search(t) for t in texts)
@@ -201,8 +234,9 @@ def _names(texts, iri):
 # ---------------------------------------------------------------- reading the worktree (§5.8 step 4)
 
 def _read_worktree(w, head_commit, prefixes):
-    """One consistent read of W: {path: bytes | "symlink" | "not-regular"}. HEAD, the file set and every file's sha256
-    are taken before and after; a difference (a save, delete or commit meanwhile) -> read again, at most REREAD times."""
+    """One consistent read of W: {path: bytes | "symlink" | "not-regular" | "unreadable: <errno name>"}. HEAD, the file
+    set and every file's sha256 are taken before and after; a difference (a save, delete or commit meanwhile) -> read
+    again, at most REREAD times."""
     def once():
         head = gitio.git(w, "rev-parse", "HEAD")[1].strip()
         flags = gitio.index_flags(w)
@@ -217,6 +251,8 @@ def _read_worktree(w, head_commit, prefixes):
                 files[p] = str(e)
             except FileNotFoundError:
                 files[p] = None  # deleted between listing and reading: the second pass will differ
+            except OSError as e:  # e.g. no read permission: a failed file like a symlink, not an internal error
+                files[p] = f"unreadable: {errno.errorcode.get(e.errno, type(e).__name__)}"
         if missing_skip:  # sparse checkout: a skip-worktree file absent from disk counts as its HEAD blob
             files.update(gitio.commit_files(w, head, tuple(missing_skip)))
         digest = {p: hashlib.sha256(v).hexdigest() if isinstance(v, bytes) else v for p, v in files.items()}
