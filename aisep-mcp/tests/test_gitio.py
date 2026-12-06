@@ -974,7 +974,7 @@ def test_unsearchable_directory_above_the_default_global_ignore_file_is_refused(
     """Unlike a missing HOME (home-missing above: ENOENT, not warned about), a directory on the way to the default
     global ignore file without search permission is EACCES: git warns about that file, which need not exist, and the
     whole call is refused naming it, absolute. Setting core.excludesFile in the repository's config (~/.gitconfig
-    itself cannot be read then) means the default is not read: no warning, the full set."""
+    itself cannot be read then) to a path git can reach means the default is not read: no warning, the full set."""
     home = _home(tmp_path, monkeypatch)
     top = home
     if var == "XDG_CONFIG_HOME":

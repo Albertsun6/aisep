@@ -138,10 +138,11 @@ def resolve_main(repo, name="main"):
 #   $XDG_CONFIG_HOME/git/ignore (dir.c setup_standard_excludes; also EACCES, for a file that may not exist, when a
 #   directory on the way, such as HOME, has no search permission); the path as git has it, relative to the top or
 #   absolute. Its rules are then not applied: files it ignores are listed, files it takes back ("!x") are left out.
-#   Two more cases warn the same way with nothing left out, refused all the same (limits: refused though the listing is
-#   complete): a cone-mode sparse checkout with index.sparse reads $GIT_DIR/info/sparse-checkout (sparse-index.c
-#   is_sparse_index_allowed, dir.c get_sparse_checkout_patterns); a tracked .gitignore marked skip-worktree that cannot
-#   be opened is read from the index instead (dir.c add_patterns, read_skip_worktree_file_from_index).
+#   Two more cases warn the same way, refused all the same (limits: refused though the listing may be complete): a
+#   cone-mode sparse checkout with index.sparse reads $GIT_DIR/info/sparse-checkout (sparse-index.c
+#   is_sparse_index_allowed, dir.c get_sparse_checkout_patterns), nothing left out; a tracked .gitignore marked
+#   skip-worktree that cannot be opened is read from the index instead (dir.c add_patterns,
+#   read_skip_worktree_file_from_index), nothing changed while the copy on disk equals the index's.
 # warning_errno appends ": " + strerror(errno); usage.c turns control characters other than tab and newline into "?"
 # and cuts the whole line at 4096 bytes. ls-files never uses the untracked cache (builtin/ls-files.c never sets
 # dir.untracked, so dir.c validate_untracked_cache returns NULL): a cached directory is opened, and warned about, all the
