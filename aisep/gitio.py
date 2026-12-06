@@ -7,7 +7,7 @@
   `read_file` (component-wise O_NOFOLLOW open from the worktree root; symlinks and non-regular files refused)
 - view layout files: `layout_files` (workspace or a commit's tree; content only of regular 100644 files)
 """
-import contextlib, errno, io, os, shutil, stat, subprocess, tarfile, tempfile
+import contextlib, errno, io, os, re, shutil, stat, subprocess, tarfile, tempfile
 
 from aisep.errors import AisepError
 
@@ -23,8 +23,8 @@ class UnsafeFile(OSError):
 GIT = ("git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false")
 
 
-def git(cwd, *args, binary=False):
-    p = subprocess.run([*GIT, "-C", cwd, *args], capture_output=True, text=not binary)
+def git(cwd, *args, binary=False, env=None):
+    p = subprocess.run([*GIT, "-C", cwd, *args], capture_output=True, text=not binary, env=env)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -122,18 +122,58 @@ def resolve_main(repo, name="main"):
     raise AisepError("REF_NOT_FOUND", f"找不到主分支 {name}", details={"ref": name, "tried": candidates})
 
 
+# `git ls-files --others` only warns, with exit code 0, about a directory it cannot open (git dir.c, open_cached_dir:
+# warning_errno(_("could not open directory '%s'"), path), path relative to the top with a trailing "/"; warning_errno
+# appends ": " + strerror(errno)). Its untracked files are then left out silently. The message is translated, so that
+# call runs in the C locale (LANGUAGE dropped as well; the rest of the environment as at the call).
+_UNOPENED = re.compile(r"^warning: could not open directory '(.*)': (.*)$", re.M)
+_ERRNO_OF = {os.strerror(n): name for n, name in errno.errorcode.items()}
+
+
+def _c_locale():
+    return {k: v for k, v in os.environ.items() if k != "LANGUAGE"} | {"LC_ALL": "C"}
+
+
+def _unlistable(path, error):
+    return AisepError("PARSE_FAILED", f"{path} 列不出来或判断不了在不在（{error}），工作区的模型文件集合不完整，不往下算；"
+                      "恢复权限后重试", details={"file": path, "reason": "unlistable", "error": error})
+
+
+def _workspace_files(root, keep):
+    """The workspace file set of §3.3, sorted: tracked ∪ untracked-and-not-ignored paths under models/ that keep(path)
+    accepts, minus tracked files gone from disk (lstat raises FileNotFoundError or NotADirectoryError). Ignored files and
+    files of nested repositories are not part of it (git's own walk decides). When the set cannot be known in full the
+    whole call is refused with PARSE_FAILED (details {file, reason: "unlistable", error}), nothing is taken as deleted
+    or left out: git could not open a directory under models/ (file: the directory, with a trailing "/"), or a listed
+    path cannot be lstat'ed for another reason (EACCES on a parent without search permission, ELOOP, EIO; file: the
+    path, error: the errno name, else the exception class)."""
+    seen = set()
+    for extra in ((), ("--others", "--exclude-standard")):
+        rc, out, err = git(root, "ls-files", "-z", *extra, "--", "models/", env=_c_locale() if extra else None)
+        if rc != 0:
+            raise AisepError("NOT_A_GIT_REPO", f"git ls-files 失败：{err.strip()}", details={"repo": root})
+        m = _UNOPENED.search(err)
+        if m:
+            raise _unlistable(m.group(1), _ERRNO_OF.get(m.group(2), m.group(2)))
+        seen.update(p for p in out.split("\0") if keep(p))
+    present = []
+    for p in sorted(seen):
+        try:
+            os.lstat(os.path.join(root, p))
+        except (FileNotFoundError, NotADirectoryError):  # deleted from disk (or a parent is no longer a directory)
+            continue
+        except OSError as e:  # present or not cannot be told: never taken as deleted
+            raise _unlistable(p, errno.errorcode.get(e.errno, type(e).__name__)) from None
+        present.append(p)
+    return present
+
+
 def model_files(root):
     """Workspace model files, relative to the worktree root, sorted: tracked ∪ untracked-and-not-ignored .ttl under
     models/ (subdirectories included), minus tracked files deleted from disk. Ignored files and files of nested
-    repositories are not part of the model."""
-    seen = set()
-    for extra in ((), ("--others", "--exclude-standard")):
-        rc, out, err = git(root, "ls-files", "-z", *extra, "--", "models/")
-        if rc != 0:
-            raise AisepError("NOT_A_GIT_REPO", f"git ls-files 失败：{err.strip()}", details={"repo": root})
-        seen.update(p for p in out.split("\0") if p.endswith(".ttl"))
-    # a tracked file deleted from disk is not part of the workspace model (content always comes from disk, §3.3)
-    return sorted(p for p in seen if os.path.lexists(os.path.join(root, p)))
+    repositories are not part of the model. A directory git cannot open, or a file whose presence cannot be told
+    (lstat fails other than ENOENT / ENOTDIR) -> PARSE_FAILED for the whole call (_workspace_files)."""
+    return _workspace_files(root, lambda p: p.endswith(".ttl"))
 
 
 def _layout_path(p):
@@ -143,7 +183,8 @@ def _layout_path(p):
 
 def layout_files(root, commit=None):
     """View layout files `models/*/views/*.layout.json` (ADR-032 point 6), sorted by path: [{path, mode, data}].
-    Without commit: the workspace, same rule as model_files (tracked + untracked-not-ignored, present on disk); mode is
+    Without commit: the workspace, same rule as model_files (tracked + untracked-not-ignored, present on disk; refused
+    with PARSE_FAILED when that set cannot be known in full, _workspace_files); mode is
     from lstat ("100644", "100755", "120000" for a symlink, "other"), data is read with read_file only for "100644";
     a file that is gone by the time it is lstat'ed or read is left out, one that raises another OSError there (mode
     000, an I/O error) has mode "unreadable".
@@ -151,16 +192,8 @@ def layout_files(root, commit=None):
     "100644". data is None whenever the entry is not a regular 100644 file, so a symlink is never followed."""
     out = []
     if commit is None:
-        seen = set()
-        for extra in ((), ("--others", "--exclude-standard")):
-            rc, o, err = git(root, "ls-files", "-z", *extra, "--", "models/")
-            if rc != 0:
-                raise AisepError("NOT_A_GIT_REPO", f"git ls-files 失败：{err.strip()}", details={"repo": root})
-            seen.update(p for p in o.split("\0") if _layout_path(p))
-        for p in sorted(seen):
+        for p in _workspace_files(root, _layout_path):
             full = os.path.join(root, p)
-            if not os.path.lexists(full):
-                continue
             try:
                 st = os.lstat(full)
                 mode = ("120000" if stat.S_ISLNK(st.st_mode) else
@@ -171,7 +204,7 @@ def layout_files(root, commit=None):
                         data = read_file(root, p)
                     except UnsafeFile as e:  # a symlinked parent directory
                         mode = "120000" if str(e) == "symlink" else "other"
-            except FileNotFoundError:  # gone since lexists: no file, as when lexists is false
+            except FileNotFoundError:  # gone since it was listed: no file, as when it is not listed
                 continue
             except OSError:  # cannot be lstat'ed or read (mode 000, I/O error): not read, refused like "other"
                 mode, data = "unreadable", None

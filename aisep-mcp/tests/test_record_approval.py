@@ -419,6 +419,44 @@ def test_T26_dirty_committed_ttl_unreadable(t, monkeypatch, kind, reason):
     assert t.git("status", "--porcelain", "--untracked-files=all", "--", GOV) == ""
 
 
+# step 7 when the worktree's file set cannot be listed in full (gitio.model_files): PARSE_FAILED naming the directory,
+# never DIRTY_WORKTREE with the files left out or taken as deleted; nothing is written
+
+def _unlistable_dir(t, kind):
+    if kind == "000-tracked":  # views/ holds tracked .ttl files
+        d = t.path("models/procurement/views")
+        os.chmod(d, 0)
+        return d, "models/procurement/views/"
+    d = t.path("models/procurement/sub")  # only an untracked new file, the directory without read permission
+    os.mkdir(d)
+    with open(os.path.join(d, "n.ttl"), "w") as f:
+        f.write(PREFIXES)
+    os.chmod(d, 0o311)
+    return d, "models/procurement/sub/"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+@pytest.mark.parametrize("kind", ["000-tracked", "0311-untracked"])
+def test_T26_unlistable_file_set_is_parse_failed(t, kind):
+    from aisep import approval
+    from aisep.errors import AisepError
+    h = feature(t)
+    n = commits(t)
+    d, file = _unlistable_dir(t, kind)
+    try:
+        with pytest.raises(AisepError) as e7:
+            approval._dirty(str(t.root), h)
+        with pytest.raises(AisepError) as ei:
+            approval.governance_record_approval(cfg(t), **kw(t, head=h))
+    finally:
+        os.chmod(d, 0o755)
+    for e in (e7.value, ei.value):
+        assert (e.code, e.details) == ("PARSE_FAILED", {"file": file, "reason": "unlistable", "error": "EACCES"}), e
+        assert "恢复权限后重试" in e.message
+    assert commits(t) == n
+    assert t.git("status", "--porcelain", "--untracked-files=all", "--", GOV) == ""
+
+
 @pytest.mark.parametrize("kind,reason", READ_FAULTS)
 def test_T26_dirty_unreadable_mcp_not_internal(t, monkeypatch, kind, reason):
     """The same through the MCP shell (server.call wraps any uncaught exception as INTERNAL): DIRTY_WORKTREE, and the

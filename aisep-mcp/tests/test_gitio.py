@@ -1,6 +1,6 @@
 """S1: Git access and workspace reading (docs/mcp-interface.md §3.3). Acceptance: T10, T14 (main-branch resolution),
 T19 (MODULES_NOT_IN_REF), T20 (ref errors), and the §3.3 file-set / safe-open rules (R2-10, R2-12, R2-16)."""
-import glob, os, shutil, signal, subprocess, time
+import errno, glob, os, shutil, signal, subprocess, time
 
 import pyoxigraph as ox
 import pytest
@@ -308,3 +308,195 @@ def test_snapshot_refuses_a_truncated_last_object(repo, keep):
     obj.chmod(0o644)
     obj.write_bytes(data[:keep])
     raises("INTERNAL", lambda: gitio.snapshot(str(repo), c).__enter__())
+
+
+# ---------------------------------------------------------------- §3.3: a file set that cannot be known in full
+# model_files and layout_files' workspace branch share one listing (gitio._workspace_files): a directory git cannot open
+# under models/, or a listed path whose lstat fails other than ENOENT / ENOTDIR -> PARSE_FAILED for the whole call, never
+# "deleted" and never a silently shorter set. Directories git does not walk (ignored, nested repositories, gitlinks) are
+# not refused. Real permissions are skipped for root; the monkeypatch / wrapper cases below hold for root as well.
+
+NOROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+FULL = ["models/procurement/" + f for f in ("am4.ttl", "bpmn.ttl", "c4.ttl", "code.ttl", "ddd.ttl", "governance.ttl",
+                                            "uml.ttl", "verification.ttl", "views/procurement-platform-containers.ttl",
+                                            "views/quote-approval-app-usage.ttl")]
+LAYOUTS = [f"models/procurement/views/{s}.layout.json" for s in ("a", "b", "c", "d", "e")]
+
+
+def unlistable(file, error="EACCES"):
+    return {"file": file, "reason": "unlistable", "error": error}
+
+
+@NOROOT
+@pytest.mark.parametrize("rel, mode, content, file", [
+    ("models", 0o000, None, "models/"),                                          # models/ itself
+    ("models", 0o311, None, "models/"),
+    ("models/procurement", 0o000, None, "models/procurement/"),                  # first level, tracked files inside
+    ("models/new", 0o311, "untracked", "models/new/"),                           # first level, only an untracked new file
+    ("models/procurement/views", 0o000, None, "models/procurement/views/"),      # second level, tracked
+    ("models/procurement/sub", 0o311, "untracked", "models/procurement/sub/"),   # second level, untracked only
+    ("models/procurement/empty", 0o000, "empty", "models/procurement/empty/"),   # empty: that it is empty cannot be told
+    ("models/procurement/it's x", 0o311, "untracked", "models/procurement/it's x/"),  # a quote in the name
+    ("models/procurement/q': x", 0o311, "untracked", "models/procurement/q': x/"),    # the separator inside the name
+], ids=["models-000", "models-0311", "l1-tracked-000", "l1-untracked-0311", "l2-tracked-000", "l2-untracked-0311",
+        "empty-000", "quote-0311", "separator-0311"])
+def test_unopenable_directory_refuses_both_file_sets(repo, rel, mode, content, file):
+    d = repo / rel
+    if content:
+        d.mkdir()
+        if content == "untracked":
+            (d / "n.ttl").write_text("")
+    os.chmod(d, mode)
+    try:
+        for fn in (gitio.model_files, gitio.layout_files):
+            e = raises("PARSE_FAILED", fn, str(repo))
+            assert e.details == unlistable(file) and "恢复权限后重试" in e.message and file in e.message
+    finally:
+        os.chmod(d, 0o755)
+    assert ("models/new/n.ttl" in gitio.model_files(str(repo))) == (rel == "models/new")  # listed again afterwards
+
+
+@NOROOT
+def test_directory_without_search_permission_refuses_at_the_file(repo):
+    """0600: git reads the names (no warning), the listed paths cannot be lstat'ed. The .ttl set and the layout set
+    are refused each only for their own paths: views/ without a layout file leaves layout_files complete."""
+    v = repo / "models/procurement/views"
+    os.chmod(v, 0o600)
+    try:
+        e = raises("PARSE_FAILED", gitio.model_files, str(repo))
+        layouts = gitio.layout_files(str(repo))
+    finally:
+        os.chmod(v, 0o755)
+    assert e.details == unlistable("models/procurement/views/procurement-platform-containers.ttl") and layouts == []
+    (v / "a.layout.json").write_text("{}")
+    os.chmod(v, 0o600)
+    try:
+        e = raises("PARSE_FAILED", gitio.layout_files, str(repo))
+    finally:
+        os.chmod(v, 0o755)
+    assert e.details == unlistable("models/procurement/views/a.layout.json")
+
+
+@NOROOT
+def test_unopenable_directories_git_does_not_walk_are_not_refused(repo):
+    """An ignored directory, a nested repository's sub directory and an uninitialised gitlink, all mode 000: git never
+    opens them, so the set is complete and nothing is refused; the same mode on a plain sibling is (control)."""
+    with open(repo / ".gitignore", "a") as f:
+        f.write("models/procurement/ign/\n")
+    ign = repo / "models/procurement/ign"
+    ign.mkdir()
+    (ign / "z.ttl").write_text("")
+    nested = init_repo(repo / "models/nested")
+    (nested / "sub").mkdir()
+    (nested / "sub/y.ttl").write_text("")
+    (repo / "models/link").mkdir()
+    git(repo, "update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",models/link")
+    dirs = [ign, nested / "sub", repo / "models/link"]
+    for d in dirs:
+        os.chmod(d, 0)
+    try:
+        for d in dirs:  # they are unopenable indeed
+            with pytest.raises(PermissionError):
+                os.listdir(d)
+        files, layouts = gitio.model_files(str(repo)), gitio.layout_files(str(repo))
+        ctl = repo / "models/procurement/ctl"
+        ctl.mkdir()
+        os.chmod(ctl, 0)
+        try:
+            e = raises("PARSE_FAILED", gitio.model_files, str(repo))
+        finally:
+            os.chmod(ctl, 0o755)
+    finally:
+        for d in dirs:
+            os.chmod(d, 0o755)
+    assert files == FULL and layouts == []
+    assert e.details == unlistable("models/procurement/ctl/")
+
+
+def test_parent_no_longer_a_directory_is_deleted_a_link_loop_is_refused(repo):
+    """ENOTDIR (views/ replaced by a file): its tracked files are deleted, as ENOENT. ELOOP (views/ replaced by a link
+    to itself): whether they are there cannot be told -> PARSE_FAILED, not deleted. Real, so root runs it too."""
+    v = repo / "models/procurement/views"
+    (repo / LAYOUTS[0]).write_text("{}")
+    commit_all(repo, "a tracked layout file")
+    assert [e["path"] for e in gitio.layout_files(str(repo))] == LAYOUTS[:1]
+    shutil.rmtree(v)
+    v.write_text("")
+    assert gitio.model_files(str(repo)) == FULL[:-2] and gitio.layout_files(str(repo)) == []
+    os.remove(v)
+    os.symlink("views", v)
+    assert raises("PARSE_FAILED", gitio.model_files, str(repo)).details == unlistable(FULL[-2], "ELOOP")
+    assert raises("PARSE_FAILED", gitio.layout_files, str(repo)).details == unlistable(LAYOUTS[0], "ELOOP")
+
+
+def _lstat_fails(monkeypatch, path, exc):
+    """lstat of `path` alone raises exc; every other lstat (os.path.lexists' included) is the real one."""
+    real = os.lstat
+
+    def lstat(p, *a, **kw):
+        if p == path:
+            raise exc
+        return real(p, *a, **kw)
+    monkeypatch.setattr(gitio.os, "lstat", lstat)
+
+
+LSTAT_ERRORS = [(PermissionError(errno.EACCES, "denied"), "EACCES"), (OSError(errno.ELOOP, "loop"), "ELOOP"),
+                (OSError(errno.EIO, "I/O error"), "EIO"), (OSError("no errno"), "OSError"),
+                (FileNotFoundError(errno.ENOENT, "gone"), None), (NotADirectoryError(errno.ENOTDIR, "not dir"), None)]
+
+
+@pytest.mark.parametrize("exc, name", LSTAT_ERRORS, ids=[n or type(e).__name__ for e, n in LSTAT_ERRORS])
+def test_model_files_lstat_error_by_path(repo, monkeypatch, exc, name):
+    """The failing file is in the middle of the sorted set (3 before it, 6 after): ENOENT / ENOTDIR drop it alone and
+    keep every file after it; any other OSError refuses the whole set naming it."""
+    mid = "models/procurement/code.ttl"
+    assert FULL.index(mid) == 3
+    _lstat_fails(monkeypatch, os.path.join(str(repo), mid), exc)
+    if name is None:
+        assert gitio.model_files(str(repo)) == [f for f in FULL if f != mid]
+    else:
+        assert raises("PARSE_FAILED", gitio.model_files, str(repo)).details == unlistable(mid, name)
+
+
+@pytest.mark.parametrize("exc, name", LSTAT_ERRORS, ids=[n or type(e).__name__ for e, n in LSTAT_ERRORS])
+def test_layout_files_lstat_error_by_path(repo, monkeypatch, exc, name):
+    """Five layout files, the middle one failing at the listing's lstat (its own later lstat is never reached)."""
+    for i, rel in enumerate(LAYOUTS):
+        (repo / rel).write_text("{}")
+        if i % 2:
+            git(repo, "add", "--", rel)  # tracked and untracked alike
+    mid = LAYOUTS[2]
+    _lstat_fails(monkeypatch, os.path.join(str(repo), mid), exc)
+    if name is None:
+        assert [e["path"] for e in gitio.layout_files(str(repo))] == [r for r in LAYOUTS if r != mid]
+    else:
+        assert raises("PARSE_FAILED", gitio.layout_files, str(repo)).details == unlistable(mid, name)
+
+
+def test_unopenable_directory_is_found_whatever_the_language(repo, tmp_path, monkeypatch):
+    """git translates its warning; the --others listing runs with LC_ALL=C and no LANGUAGE. A git wrapper stands in for
+    a translated git (and for an unopenable directory, so root runs it too): it warns in German unless the call has
+    LC_ALL=C and no LANGUAGE, after another stderr line (the warning is found on any line)."""
+    real = shutil.which("git")
+    (tmp_path / "bin").mkdir()
+    wrapper = tmp_path / "bin" / "git"
+    wrapper.write_text(f"""#!/bin/sh
+"{real}" "$@"; rc=$?
+case " $* " in *" --others "*)
+  echo "hint: an unrelated line first" >&2
+  if [ "$LC_ALL" = C ] && [ -z "$LANGUAGE" ]; then
+    echo "warning: could not open directory 'models/x/': Permission denied" >&2
+  else
+    echo "Warnung: konnte Verzeichnis 'models/x/' nicht öffnen: Keine Berechtigung" >&2
+  fi;;
+esac
+exit $rc
+""")
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    for k, v in (("LANGUAGE", "de"), ("LC_ALL", "de_DE.UTF-8"), ("LANG", "de_DE.UTF-8")):
+        monkeypatch.setenv(k, v)
+    plain = subprocess.run(["git", "-C", str(repo), "ls-files", "--others", "--", "models/"], capture_output=True, text=True)
+    assert "\nWarnung:" in plain.stderr and "warning:" not in plain.stderr  # the wrapper is the git found, translating
+    for fn in (gitio.model_files, gitio.layout_files):
+        assert raises("PARSE_FAILED", fn, str(repo)).details == unlistable("models/x/")

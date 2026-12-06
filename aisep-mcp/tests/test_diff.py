@@ -1169,10 +1169,10 @@ def test_T35_unreadable_reason_names_the_errno(repo, wt, monkeypatch):
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
 @pytest.mark.parametrize("mode", [0o311, 0o000], ids=["0311", "000"])
 def test_T35_directory_without_permission(repo, wt, mode):
-    """A sub directory with search but no read permission (0311): its tracked file is listed but the safe open of the
-    directory fails, so it is an unreadable failed file; its untracked new file is not listed at all. Without search
-    permission (000) nothing under it is seen on disk: by the file-set rule its files count as deleted (a limit of
-    the §3.3 file set, not of this step: the committed subject comes out as removed)."""
+    """A sub directory with search but no read permission (0311: git cannot list its untracked new file) or without
+    search permission (000: its tracked file cannot be told present or deleted): the worktree's file set cannot be
+    known in full, so the whole call is refused with PARSE_FAILED naming the directory, not a partial result (no
+    stagedS removed, no extraE left out silently with incomplete false)."""
     sub = wt / "models/procurement/sub"
     os.mkdir(sub)
     open(sub / "s.ttl", "w").write(HDR + el("stagedS"))
@@ -1181,11 +1181,10 @@ def test_T35_directory_without_permission(repo, wt, mode):
     edit(wt, "am4.ttl", '"供应商"@zh', '"供货商"@zh')
     os.chmod(sub, mode)
     try:
-        r = d(repo, {"worktree": "feat-x"}, base=base, detail="items")
+        e = raises("PARSE_FAILED", d, repo, {"worktree": "feat-x"}, base=base, detail="items")
     finally:
         os.chmod(sub, 0o755)
-    if mode == 0o311:
-        assert r["failedFiles"] == [{"file": "models/procurement/sub/s.ttl", "error": "unreadable: EACCES"}]
-        assert changes(r) == {("supplier", "modified")} and M + "stagedS" in r["indeterminate"]
-    else:
-        assert r["incomplete"] is False and changes(r) == {("supplier", "modified"), ("stagedS", "removed")}
+    assert e.details == {"file": "models/procurement/sub/", "reason": "unlistable", "error": "EACCES"}
+    assert "恢复权限后重试" in e.message
+    r = d(repo, {"worktree": "feat-x"}, base=base, detail="items")  # permissions back: the full result
+    assert r["incomplete"] is False and changes(r) == {("supplier", "modified"), ("extraE", "added")}
