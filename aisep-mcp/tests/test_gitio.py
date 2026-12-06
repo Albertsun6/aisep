@@ -338,8 +338,9 @@ def unlistable(file, error="EACCES"):
     ("models/procurement/empty", 0o000, "empty", "models/procurement/empty/"),   # empty: that it is empty cannot be told
     ("models/procurement/it's x", 0o311, "untracked", "models/procurement/it's x/"),  # a quote in the name
     ("models/procurement/q': x", 0o311, "untracked", "models/procurement/q': x/"),    # the separator inside the name
+    ("models/procurement/a\nb", 0o311, "untracked", "models/procurement/a\nb/"),      # a newline inside the name
 ], ids=["models-000", "models-0311", "l1-tracked-000", "l1-untracked-0311", "l2-tracked-000", "l2-untracked-0311",
-        "empty-000", "quote-0311", "separator-0311"])
+        "empty-000", "quote-0311", "separator-0311", "newline-0311"])
 def test_unopenable_directory_refuses_both_file_sets(repo, rel, mode, content, file):
     d = repo / rel
     if content:
@@ -354,6 +355,23 @@ def test_unopenable_directory_refuses_both_file_sets(repo, rel, mode, content, f
     finally:
         os.chmod(d, 0o755)
     assert ("models/new/n.ttl" in gitio.model_files(str(repo))) == (rel == "models/new")  # listed again afterwards
+
+
+@NOROOT
+def test_two_unopenable_directories_name_one_of_them_whole(repo):
+    """Two warnings in one stderr, each name holding the separator "': ": details.file is one whole directory name,
+    never a piece of one or a span across both warnings."""
+    names = ["models/procurement/x': 1", "models/procurement/y': 2"]
+    for n in names:
+        (repo / n).mkdir()
+        (repo / n / "n.ttl").write_text("")
+        os.chmod(repo / n, 0o311)
+    try:
+        e = raises("PARSE_FAILED", gitio.model_files, str(repo))
+    finally:
+        for n in names:
+            os.chmod(repo / n, 0o755)
+    assert e.details in [unlistable(n + "/") for n in names]
 
 
 @NOROOT

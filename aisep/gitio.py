@@ -125,9 +125,11 @@ def resolve_main(repo, name="main"):
 # `git ls-files --others` only warns, with exit code 0, about a directory it cannot open (git dir.c, open_cached_dir:
 # warning_errno(_("could not open directory '%s'"), path), path relative to the top with a trailing "/"; warning_errno
 # appends ": " + strerror(errno)). Its untracked files are then left out silently. The message is translated, so that
-# call runs in the C locale (LANGUAGE dropped as well; the rest of the environment as at the call).
-_UNOPENED = re.compile(r"^warning: could not open directory '(.*)': (.*)$", re.M)
+# call runs in the C locale (LANGUAGE dropped as well; the rest of the environment as at the call). The path is printed
+# raw: it may hold "': " or a newline, so it ends where "': " + a strerror text + the end of the line follow (shortest).
 _ERRNO_OF = {os.strerror(n): name for n, name in errno.errorcode.items()}
+_UNOPENED = re.compile(r"^warning: could not open directory '(.*?)': (%s)$"
+                       % "|".join(map(re.escape, sorted(_ERRNO_OF, key=len, reverse=True))), re.M | re.S)
 
 
 def _c_locale():
@@ -154,7 +156,7 @@ def _workspace_files(root, keep):
             raise AisepError("NOT_A_GIT_REPO", f"git ls-files 失败：{err.strip()}", details={"repo": root})
         m = _UNOPENED.search(err)
         if m:
-            raise _unlistable(m.group(1), _ERRNO_OF.get(m.group(2), m.group(2)))
+            raise _unlistable(m.group(1), _ERRNO_OF[m.group(2)])
         seen.update(p for p in out.split("\0") if keep(p))
     present = []
     for p in sorted(seen):
