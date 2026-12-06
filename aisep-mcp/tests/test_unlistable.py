@@ -96,8 +96,9 @@ MCP = {
     "model_set_attributes_dryRun": ("model_set_attributes", {"iri": M + "supplier", "unset": ["skos:definition"],
                                                              "dryRun": True}, False),
     "model_remove_dryRun": ("model_remove", {"iri": M + "supplier", "dryRun": True}, False),
-    "model_add_view_dryRun": ("model_add_view", {"model": "procurement", "slug": "v", "viewpoint":
-                                                 "am4vp:ApplicationUsageViewpoint", "prefLabel": "视图", "dryRun": True}, False),
+    "model_add_view_dryRun": ("model_add_view", {"model": "procurement", "slug": "quoteUsage", "viewpoint":
+                                                 "am4vp:ApplicationUsageViewpoint", "prefLabel": "报价使用", "dryRun": True},
+                              False),
     "model_update_view_members_dryRun": ("model_update_view_members", {"view": CONTAINERS, "add": [M + "supplier"],
                                                                        "dryRun": True}, False),
     # model_apply_action also reads the workspace through writer.transaction; without planDigest a destructive action
