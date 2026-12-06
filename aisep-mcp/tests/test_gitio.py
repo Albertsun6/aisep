@@ -327,6 +327,87 @@ def unlistable(file, error="EACCES"):
     return {"file": file, "reason": "unlistable", "error": error}
 
 
+# The message's remedy follows details.error (gitio._unlistable); its first half follows which warning refused: a rule
+# file git cannot access ("unable to access") or a directory / path. Written out here, never read from gitio.
+REMEDY = {"EACCES": "恢复权限后重试", "EPERM": "恢复权限后重试",
+          "ELOOP": "路径上的符号链接绕成了环，或这个 .gitignore 本身是符号链接（git 不跟随），去掉环或换成普通文件后重试",
+          "EMFILE": "打开的文件数到了上限，调高打开文件数上限（如 ulimit -n）后重试",
+          "ENFILE": "整机打开的文件数到了上限，关掉别的程序或调高系统上限后重试",
+          "ENOENT": "列的过程中它被删掉或换成了别的，等改动停下后重试",
+          "ENOTDIR": "列的过程中它被删掉或换成了别的，等改动停下后重试"}
+
+
+def message(file, error="EACCES", rules=False):
+    what = (f"{file} 这份规则文件读不了（{error}；也可能是它所在的某级目录进不去，它本身不一定存在），判断不了哪些文件该列"
+            if rules else f"{file} 列不出来或判断不了在不在（{error}）")
+    return f"{what}，工作区的模型文件集合不完整，不往下算；{REMEDY.get(error, '检查这个路径后重试')}"
+
+
+def _refusal(fn, repo):
+    """(details, message) of fn's PARSE_FAILED on repo."""
+    e = raises("PARSE_FAILED", fn, str(repo))
+    return e.details, e.message
+
+
+DIR_TAIL = "，工作区的模型文件集合不完整，不往下算；"
+RULES_HEAD = "这份规则文件读不了（"
+RULES_MID = "；也可能是它所在的某级目录进不去，它本身不一定存在），判断不了哪些文件该列"
+# (id, file, error, rules, the whole message): each remedy at least once, the default for an errno name, "unknown" and
+# an exception class name; each first half with several file shapes (a directory, a listed path, an in-tree .gitignore,
+# info/exclude, an absolute global ignore file, info/sparse-checkout, a directory path cut without its trailing "/").
+MESSAGES = [
+    ("EACCES-dir", "models/a/", "EACCES", False,
+     "models/a/ 列不出来或判断不了在不在（EACCES）" + DIR_TAIL + "恢复权限后重试"),
+    ("EACCES-path", "models/p/views/v.ttl", "EACCES", False,
+     "models/p/views/v.ttl 列不出来或判断不了在不在（EACCES）" + DIR_TAIL + "恢复权限后重试"),
+    ("EPERM-dir", "models/a/", "EPERM", False,
+     "models/a/ 列不出来或判断不了在不在（EPERM）" + DIR_TAIL + "恢复权限后重试"),
+    ("ELOOP-path", "models/p/views/v.ttl", "ELOOP", False,
+     "models/p/views/v.ttl 列不出来或判断不了在不在（ELOOP）" + DIR_TAIL +
+     "路径上的符号链接绕成了环，或这个 .gitignore 本身是符号链接（git 不跟随），去掉环或换成普通文件后重试"),
+    ("ELOOP-rules", "models/p/.gitignore", "ELOOP", True,
+     "models/p/.gitignore " + RULES_HEAD + "ELOOP" + RULES_MID + DIR_TAIL +
+     "路径上的符号链接绕成了环，或这个 .gitignore 本身是符号链接（git 不跟随），去掉环或换成普通文件后重试"),
+    ("EMFILE-dir", "models/d/d/", "EMFILE", False,
+     "models/d/d/ 列不出来或判断不了在不在（EMFILE）" + DIR_TAIL + "打开的文件数到了上限，调高打开文件数上限（如 ulimit -n）后重试"),
+    ("EMFILE-rules", "models/d/d/.gitignore", "EMFILE", True,
+     "models/d/d/.gitignore " + RULES_HEAD + "EMFILE" + RULES_MID + DIR_TAIL +
+     "打开的文件数到了上限，调高打开文件数上限（如 ulimit -n）后重试"),
+    ("ENFILE-dir", "models/a/", "ENFILE", False,
+     "models/a/ 列不出来或判断不了在不在（ENFILE）" + DIR_TAIL + "整机打开的文件数到了上限，关掉别的程序或调高系统上限后重试"),
+    ("ENOENT-dir", "models/a/", "ENOENT", False,
+     "models/a/ 列不出来或判断不了在不在（ENOENT）" + DIR_TAIL + "列的过程中它被删掉或换成了别的，等改动停下后重试"),
+    ("ENOTDIR-dir", "models/a/", "ENOTDIR", False,
+     "models/a/ 列不出来或判断不了在不在（ENOTDIR）" + DIR_TAIL + "列的过程中它被删掉或换成了别的，等改动停下后重试"),
+    ("EACCES-rules-missing", "models/p/views/.gitignore", "EACCES", True,
+     "models/p/views/.gitignore " + RULES_HEAD + "EACCES" + RULES_MID + DIR_TAIL + "恢复权限后重试"),
+    ("EACCES-rules-exclude", ".git/info/exclude", "EACCES", True,
+     ".git/info/exclude " + RULES_HEAD + "EACCES" + RULES_MID + DIR_TAIL + "恢复权限后重试"),
+    ("EACCES-rules-absolute", "/h/.config/git/ignore", "EACCES", True,
+     "/h/.config/git/ignore " + RULES_HEAD + "EACCES" + RULES_MID + DIR_TAIL + "恢复权限后重试"),
+    ("EACCES-rules-sparse", ".git/info/sparse-checkout", "EACCES", True,
+     ".git/info/sparse-checkout " + RULES_HEAD + "EACCES" + RULES_MID + DIR_TAIL + "恢复权限后重试"),
+    ("default-EIO-path", "models/p/v.ttl", "EIO", False,
+     "models/p/v.ttl 列不出来或判断不了在不在（EIO）" + DIR_TAIL + "检查这个路径后重试"),
+    ("default-unknown-cut-dir", "models/a", "unknown", False,
+     "models/a 列不出来或判断不了在不在（unknown）" + DIR_TAIL + "检查这个路径后重试"),
+    ("default-unknown-rules", ".git/info/exclude", "unknown", True,
+     ".git/info/exclude " + RULES_HEAD + "unknown" + RULES_MID + DIR_TAIL + "检查这个路径后重试"),
+    ("default-class-path", "models/p/v.ttl", "OSError", False,
+     "models/p/v.ttl 列不出来或判断不了在不在（OSError）" + DIR_TAIL + "检查这个路径后重试"),
+    ("default-ENAMETOOLONG-rules", "/h/x/ignore", "ENAMETOOLONG", True,
+     "/h/x/ignore " + RULES_HEAD + "ENAMETOOLONG" + RULES_MID + DIR_TAIL + "检查这个路径后重试"),
+]
+
+
+@pytest.mark.parametrize("file, error, rules, whole", [c[1:] for c in MESSAGES], ids=[c[0] for c in MESSAGES])
+def test_unlistable_message_gives_the_remedy_for_its_error(file, error, rules, whole):
+    """The whole message, word for word; details are file, reason and error only, whatever the message says."""
+    e = gitio._unlistable(file, error, **({"rules": True} if rules else {}))  # a directory or path: as called before
+    assert (e.code, e.message, e.details) == ("PARSE_FAILED", whole, unlistable(file, error))
+    assert whole == message(file, error, rules)  # the helper the file-set tests below use says the same
+
+
 @NOROOT
 @pytest.mark.parametrize("rel, mode, content, file", [
     ("models", 0o000, None, "models/"),                                          # models/ itself
@@ -354,7 +435,7 @@ def test_unopenable_directory_refuses_both_file_sets(repo, rel, mode, content, f
     try:
         for fn in (gitio.model_files, gitio.layout_files):
             e = raises("PARSE_FAILED", fn, str(repo))
-            assert e.details == unlistable(file) and "恢复权限后重试" in e.message and file in e.message
+            assert (e.details, e.message) == (unlistable(file), message(file))
     finally:
         os.chmod(d, 0o755)
     assert ("models/new/n.ttl" in gitio.model_files(str(repo))) == (rel == "models/new")  # listed again afterwards
@@ -420,11 +501,11 @@ def test_directory_without_search_permission_with_an_untracked_entry_refuses_at_
         os.chmod(v, 0o600)
         try:
             err = _others_stderr(repo)
-            es = [raises("PARSE_FAILED", fn, str(repo)).details for fn in (gitio.model_files, gitio.layout_files)]
+            es = [_refusal(fn, repo) for fn in (gitio.model_files, gitio.layout_files)]
         finally:
             os.chmod(v, 0o755)
         assert err.startswith("warning: unable to access 'models/procurement/views/.gitignore': Permission denied\n")
-        assert es == [gi, gi], name
+        assert es == [(gi, message(gi["file"], rules=True))] * 2, name  # a rule file that is not there
         top = v / name.split("/")[0]
         shutil.rmtree(top) if top.is_dir() else top.unlink()
     e = repo / "models/procurement/empty"
@@ -561,7 +642,7 @@ def test_parent_no_longer_a_directory_is_deleted_a_link_loop_is_refused(repo):
     assert gitio.model_files(str(repo)) == FULL[:-2] and gitio.layout_files(str(repo)) == []
     os.remove(v)
     os.symlink("views", v)
-    assert raises("PARSE_FAILED", gitio.model_files, str(repo)).details == unlistable(FULL[-2], "ELOOP")
+    assert _refusal(gitio.model_files, repo) == (unlistable(FULL[-2], "ELOOP"), message(FULL[-2], "ELOOP"))
     assert raises("PARSE_FAILED", gitio.layout_files, str(repo)).details == unlistable(LAYOUTS[0], "ELOOP")
 
 
@@ -591,7 +672,7 @@ def test_model_files_lstat_error_by_path(repo, monkeypatch, exc, name):
     if name is None:
         assert gitio.model_files(str(repo)) == [f for f in FULL if f != mid]
     else:
-        assert raises("PARSE_FAILED", gitio.model_files, str(repo)).details == unlistable(mid, name)
+        assert _refusal(gitio.model_files, repo) == (unlistable(mid, name), message(mid, name))
 
 
 @pytest.mark.parametrize("exc, name", LSTAT_ERRORS, ids=[n or type(e).__name__ for e, n in LSTAT_ERRORS])
@@ -606,7 +687,7 @@ def test_layout_files_lstat_error_by_path(repo, monkeypatch, exc, name):
     if name is None:
         assert [e["path"] for e in gitio.layout_files(str(repo))] == [r for r in LAYOUTS if r != mid]
     else:
-        assert raises("PARSE_FAILED", gitio.layout_files, str(repo)).details == unlistable(mid, name)
+        assert _refusal(gitio.layout_files, repo) == (unlistable(mid, name), message(mid, name))
 
 
 def test_unopenable_directory_is_found_whatever_the_language(repo, tmp_path, monkeypatch):
@@ -675,6 +756,8 @@ STDERR_CASES = [
     ("EMFILE", WARN + "models/x/': Too many open files\n", ("models/x/", "EMFILE")),
     ("ENOTDIR", WARN + "models/x/': Not a directory\n", ("models/x/", "ENOTDIR")),
     ("ENOENT", WARN + "models/x/': No such file or directory\n", ("models/x/", "ENOENT")),
+    ("EPERM", WARN + "models/x/': Operation not permitted\n", ("models/x/", "EPERM")),
+    ("ENFILE", WARN + "models/x/': Too many open files in system\n", ("models/x/", "ENFILE")),
     ("unknown", WARN + "models/x/': Zugriff verweigert\n", ("models/x/", "unknown")),
     ("unknown-separator", WARN + "models/q': x/': Zugriff verweigert\n", ("models/q': x/", "unknown")),
     ("unknown-chinese", WARN + "models/中文 目录/': 权限不够\n", ("models/中文 目录/", "unknown")),
@@ -717,13 +800,21 @@ STDERR_CASES = [
 ]
 
 
-@pytest.mark.parametrize("err, expected", [c[1:] for c in STDERR_CASES], ids=[c[0] for c in STDERR_CASES])
-def test_unopenable_directory_any_errno_any_wording_refuses(repo, tmp_path, monkeypatch, err, expected):
-    """Both file sets, details exactly; the wrapper's stderr reaches gitio unchanged (checked first)."""
+# the cases whose first refusing line is an unable-to-access warning: the message's first half names a rule file
+RULES_FIRST = {"other-warning-then-unknown", "access-EACCES", "access-ELOOP", "access-EMFILE", "access-unknown",
+               "access-absolute", "access-separator", "access-then-unopened"}
+
+
+@pytest.mark.parametrize("case, err, expected", STDERR_CASES, ids=[c[0] for c in STDERR_CASES])
+def test_unopenable_directory_any_errno_any_wording_refuses(repo, tmp_path, monkeypatch, case, err, expected):
+    """Both file sets, details and message exactly; the wrapper's stderr reaches gitio unchanged (checked first). The
+    message's first half follows the first refusing warning, not the shape of file (unknown-newline, cut-line: a
+    directory whose path lost its trailing "/")."""
     _cat_after(tmp_path, monkeypatch, err)
     assert _others_stderr(repo) == err
     for fn in (gitio.model_files, gitio.layout_files):
-        assert raises("PARSE_FAILED", fn, str(repo)).details == unlistable(*expected)
+        e = raises("PARSE_FAILED", fn, str(repo))
+        assert (e.details, e.message) == (unlistable(*expected), message(*expected, rules=case in RULES_FIRST))
 
 
 OTHER_WARNINGS = [
@@ -757,7 +848,8 @@ def test_too_many_open_files_is_refused(repo, tmp_path, monkeypatch):
     m = gitio._unopened(err)
     assert m == (first[1], "EMFILE") and m[0].startswith("models/d/") and m[0].endswith(("/", "/.gitignore"))
     for fn in (gitio.model_files, gitio.layout_files):
-        assert raises("PARSE_FAILED", fn, str(repo)).details == unlistable(m[0], "EMFILE")
+        assert _refusal(fn, repo) == (unlistable(m[0], "EMFILE"),
+                                      message(m[0], "EMFILE", rules=m[0].endswith("/.gitignore")))
 
 
 @NOROOT
@@ -857,12 +949,12 @@ def test_unreadable_ignore_file_refuses_both_file_sets(repo, tmp_path, monkeypat
     os.chmod(rule, 0)
     try:
         bad, err = _listed(repo)
-        es = [raises("PARSE_FAILED", fn, str(repo)).details for fn in (gitio.model_files, gitio.layout_files)]
+        es = [_refusal(fn, repo) for fn in (gitio.model_files, gitio.layout_files)]
     finally:
         os.chmod(rule, 0o644)
     assert err == f"warning: unable to access '{file}': Permission denied\n"
     assert (path in bad) is ignored and bad - {path} == good - {path}  # counted in (left out) only for want of the rule
-    assert es == [unlistable(file)] * 2
+    assert es == [(unlistable(file), message(file, rules=True))] * 2
 
 
 def test_linked_gitignore_is_refused(repo):
@@ -876,7 +968,8 @@ def test_linked_gitignore_is_refused(repo):
     assert IGN in listed  # the intermediate value: its rule is not used
     assert err == "warning: unable to access 'models/procurement/.gitignore': Too many levels of symbolic links\n"
     for fn in (gitio.model_files, gitio.layout_files):
-        assert raises("PARSE_FAILED", fn, str(repo)).details == unlistable("models/procurement/.gitignore", "ELOOP")
+        assert _refusal(fn, repo) == (unlistable("models/procurement/.gitignore", "ELOOP"),
+                                      message("models/procurement/.gitignore", "ELOOP", rules=True))
 
 
 @NOROOT
@@ -891,11 +984,11 @@ def test_unreadable_sparse_checkout_file_is_refused_though_nothing_is_left_out(r
     os.chmod(rule, 0)
     try:
         listed, err = _listed(repo)
-        es = [raises("PARSE_FAILED", fn, str(repo)).details for fn in (gitio.model_files, gitio.layout_files)]
+        es = [_refusal(fn, repo) for fn in (gitio.model_files, gitio.layout_files)]
     finally:
         os.chmod(rule, 0o644)
     assert IGN in listed and err == "warning: unable to access '.git/info/sparse-checkout': Permission denied\n"
-    assert es == [unlistable(".git/info/sparse-checkout")] * 2
+    assert es == [(unlistable(".git/info/sparse-checkout"), message(".git/info/sparse-checkout", rules=True))] * 2
 
 
 @NOROOT
