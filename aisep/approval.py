@@ -4,7 +4,7 @@ One call = at most one commit on `branch`, adding exactly one new file models/<s
 (one ApprovalRecord, plus the AgentActivity when a new one is created). evidence = headCommit (what the human saw);
 baseCommit = merge-base(headCommit, main) is computed here; the time comes from the server's clock. The approval-commit
 criterion of step 1 is aisep.mergecheck.approval_commit_problems — the same function the merge-time check runs."""
-import dataclasses, hashlib, os, re, subprocess, time
+import dataclasses, errno, hashlib, os, re, subprocess, time
 from datetime import datetime, timezone
 
 from aisep import calllog, core, gitio, mergecheck, tools, writer
@@ -193,20 +193,29 @@ def _record_file(model_iri, rec_local, rec, act_local, act):
 # ---------------------------------------------------------------- worktree checks under the lock (§5.9 step 7)
 
 def _dirty(w, head):
-    """None when W's model files equal HEAD's exactly (and nothing under models/ is staged); else details."""
+    """None when W's model files equal HEAD's exactly (and nothing under models/ is staged); else details. A model file
+    that cannot be read (gone between listing and reading, or any other OSError) is never taken as clean: it is listed
+    in details.readErrors and the call is refused like any other difference."""
     committed = gitio.commit_files(w, head)
-    disk = {}
+    disk, read_errors = {}, []
     for f in gitio.model_files(w):
         try:
             disk[f] = gitio.read_file(w, f)
         except gitio.UnsafeFile as e:
             disk[f] = str(e)
+        except FileNotFoundError:  # deleted after model_files listed it: not on disk
+            read_errors.append({"file": f, "reason": "vanished"})
+        except OSError as e:  # left out of disk as well; read_errors alone keeps the call refused
+            read_errors.append({"file": f, "reason": "unreadable", "errno": errno.errorcode.get(e.errno, type(e).__name__)})
     staged = gitio.git(w, "diff", "--cached", "--name-only", "-z", head, "--", "models/")[1].split("\0")
     staged = [s for s in staged if s]
-    if disk == committed and not staged:
+    if disk == committed and not staged and not read_errors:
         return None
-    changed = sorted({f for f in set(disk) | set(committed) if disk.get(f) != committed.get(f)} | set(staged))
+    changed = sorted({f for f in set(disk) | set(committed) if disk.get(f) != committed.get(f)} | set(staged)
+                     | {e["file"] for e in read_errors})
     details = {"files": changed}
+    if read_errors:
+        details["readErrors"] = read_errors
     if len(changed) == 1 and changed[0] not in committed and re.fullmatch(r"models/[^/]+/governance/[^/]+\.ttl", changed[0]):
         data = disk.get(changed[0])
         if isinstance(data, bytes) and b"aisep:ApprovalRecord" in data:
@@ -422,7 +431,10 @@ def governance_record_approval(cfg, model, gate, decision, approvedBy, approves,
         if dirty:
             raise AisepError("DIRTY_WORKTREE", "工作区的模型文件与 HEAD 不一致，不把别人的改动卷进批准提交",
                              hint=("上次批准在提交前中断，留下了未提交的记录文件：" + dirty["recover"]) if dirty.get(
-                                 "orphanApproval") else "先提交或清理 models/ 下的改动", details=dirty)
+                                 "orphanApproval") else ("有模型文件读不了或读时消失（见 details.readErrors），恢复权限或文件后重试；"
+                                                         "models/ 下另有改动的（见 details.files），也要先提交或清理"
+                                                         if dirty.get("readErrors") else "先提交或清理 models/ 下的改动"),
+                             details=dirty)
         _stale(root, head, tip2)
         side = _tip_side(root, tip2, mslug)
         rec_gate, rec_dec = AISEP + gate, AISEP + "Decision" + decision

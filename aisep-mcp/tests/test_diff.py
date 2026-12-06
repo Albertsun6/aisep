@@ -1,10 +1,13 @@
 """S3: model_diff (docs/mcp-interface.md §5.8). Acceptance: T14, T15, T16, T19, T20 (diff part), T35, T36."""
-import builtins, os, re, shutil
+import builtins, errno, os, re, shutil, tracemalloc
+from datetime import datetime, timezone
 
+import pyoxigraph as ox
 import pytest
 
 from conftest import commit_all, git, init_repo
-from aisep import diff, gitio
+from fixtures.topology import Topo
+from aisep import diff, gitio, mergecheck
 from aisep.errors import AisepError
 from aisep.tools import Config
 
@@ -166,6 +169,18 @@ def test_T15_tree_bnode_value_change(repo):
     assert changes(r) == {("supplier", "modified")}
     assert r["items"][0]["changedPredicates"] == ["http://www.w3.org/2004/02/skos/core#related"]
     assert d(repo, c0, base=c0)["changedElementCount"] == 0
+
+
+def test_T15_tree_bnode_canonical_string(repo):
+    """The canonical string of a tree blank node: its "<p> o" pairs sorted (not in triple order), "; "-joined in [ ];
+    a blank node without triples of its own is [] (inside a tree and as a direct value)."""
+    c0 = git(repo, "rev-parse", "HEAD")
+    add(repo, '\n:supplier skos:related [ skos:note "z" ; skos:altLabel "a" ; skos:related _:leaf ] , _:leaf2 .\n')
+    c1 = commit_all(repo, "tree")
+    skos = diff.core.SKOS
+    tree = f'[<{skos}altLabel> "a"; <{skos}note> "z"; <{skos}related> []]'
+    r = d(repo, c1, base=c0, detail="triples")
+    assert r["items"][0]["triples"] == {"added": [[skos + "related", tree], [skos + "related", "[]"]], "removed": []}
 
 
 # ---------------------------------------------------------------- T16: Git ref mode only sees commits
@@ -985,3 +1000,192 @@ def test_T35_lex_move_plus_add_keeps_the_view_indeterminate(repo, vwt):
     r = VW(repo)
     assert r["indeterminate"] == [VT] and VT not in _iris(r)
     assert (M + "vmC", "added") in {(i["iri"], i["change"]) for i in r["items"]}
+
+
+# ---------------------------------------------------------------- deep blank nodes and unreadable files (parseneg A, C)
+
+RDF = diff.core.NS["rdf"]
+SEE_ALSO = diff.core.NS["rdfs"] + "seeAlso"
+SKOS_RELATED = diff.core.NS["skos"] + "related"
+DEEP_FILE = "models/procurement/deep.ttl"
+SHAPES = [("list", 500), ("list", 5000), ("nested", 5000)]
+
+
+def _deep(shape, n):
+    """(Turtle object, its canonical string built here independently of diff.py): a flat RDF list of n items
+    (n blank nodes deep), or n blank nodes nested through skos:related."""
+    if shape == "list":
+        ttl, want = "( " + " ".join([":supplier"] * n) + " )", f"<{RDF}nil>"
+        for _ in range(n):
+            want = f"[<{RDF}first> <{M}supplier>; <{RDF}rest> {want}]"
+    else:
+        ttl, want = "[ skos:related " * n + ":supplier" + " ]" * n, f"<{M}supplier>"
+        for _ in range(n):
+            want = f"[<{SKOS_RELATED}> {want}]"
+    return ttl, want
+
+
+def _deep_ttl(local, shape, n):
+    ttl, want = _deep(shape, n)
+    return HDR + f"\n:{local} rdfs:seeAlso {ttl} .\n", want
+
+
+@pytest.mark.parametrize("shape,n", SHAPES)
+def test_deep_blank_nodes_ref_mode(repo, shape, n):
+    """parseneg A: a flat list of 500 items was already deep enough for the recursive canonicalisation (RecursionError
+    -> INTERNAL). The whole list is one canonical string, the same one the recursive version wrote."""
+    c0 = git(repo, "rev-parse", "HEAD")
+    text, want = _deep_ttl("supplier", shape, n)
+    open(os.path.join(str(repo), DEEP_FILE), "w").write(text)
+    c1 = commit_all(repo, "deep")
+    r = d(repo, c1, base=c0, detail="triples")
+    assert changes(r) == {("supplier", "modified")}
+    assert r["items"][0]["triples"] == {"added": [[SEE_ALSO, want]], "removed": []}
+
+
+@pytest.mark.parametrize("shape,n", SHAPES)
+def test_deep_blank_nodes_worktree_mode(repo, wt, shape, n):
+    text, want = _deep_ttl("supplier", shape, n)
+    open(os.path.join(str(wt), DEEP_FILE), "w").write(text)
+    r = d(repo, {"worktree": "feat-x"}, detail="triples")
+    assert r["incomplete"] is False and changes(r) == {("supplier", "modified"), ("branchY", "added")}
+    sup = next(i for i in r["items"] if i["iri"] == M + "supplier")
+    assert sup["triples"] == {"added": [[SEE_ALSO, want]], "removed": []}
+
+
+@pytest.mark.parametrize("shape,n", SHAPES)
+def test_deep_blank_nodes_merge_check_side(repo, shape, n):
+    """mergecheck._side (merge_check, release-check) builds the same diff.Side."""
+    text, want = _deep_ttl("supplier", shape, n)
+    open(os.path.join(str(repo), DEEP_FILE), "w").write(text)
+    side = mergecheck._side(str(repo), commit_all(repo, "deep"))
+    assert (SEE_ALSO, want) in side.sig[M + "supplier"]
+
+
+@pytest.mark.parametrize("shape,n", SHAPES)
+def test_deep_blank_nodes_merge_check(template, tmp_path, shape, n):
+    """merge_check end to end: a deep value added to the approved :auditTrail is seen as a change to it (the same
+    verdict as any other new property), not an uncaught RecursionError; the one on the new :newBO is not."""
+    t = Topo(template, tmp_path)
+    t.checkout("main", new="feat/deep")
+    t.write(DEEP_FILE, _deep_ttl("auditTrail", shape, n)[0] + el("newBO")
+            + f"\n:newBO rdfs:seeAlso {_deep(shape, n)[0]} .\n")
+    problems = mergecheck.merge_check(str(t.root), t.commit_all("deep"), "refs/heads/main", head_ref="feat/deep",
+                                      now=datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc))
+    assert [(p["reason"], p.get("iri")) for p in problems] == [  # the gate refuses blank nodes in model files
+        ("merge-result-gate-failed", None), ("unapproved-change-to-approved", M + "auditTrail")], problems
+
+
+def test_deep_blank_node_cycle_is_still_refused(repo):
+    """A cycle of 5000 blank nodes (only referenced by each other) -> DIFF_BNODE_UNSUPPORTED, reason cycle, naming the
+    first blank node of the cycle in triple order, as before."""
+    c0 = git(repo, "rev-parse", "HEAD")
+    open(os.path.join(str(repo), DEEP_FILE), "w").write(
+        HDR + "".join(f"_:b{i} skos:related _:b{(i + 1) % 5000} .\n" for i in range(5000)))
+    c1 = commit_all(repo, "cycle")
+    e = raises("DIFF_BNODE_UNSUPPORTED", d, repo, c1, base=c0)
+    assert e.details["reason"] == "cycle" and e.details["file"] == DEEP_FILE and e.details["bnode"].startswith("_:")
+
+
+def test_deep_list_canonicalisation_keeps_one_string_per_open_level():
+    """A child's string is dropped once its referrer has it: a 5000-item list stays far below the ~1.6 GB that keeping
+    every level's string would take."""
+    quads = list(ox.parse(_deep_ttl("supplier", "list", 5000)[0], format=ox.RdfFormat.TURTLE))
+    tracemalloc.start()
+    try:
+        diff._bnode_canon(DEEP_FILE, quads)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 64 * 2**20, peak
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file of mode 000, so the unreadable case cannot be built")
+@pytest.mark.parametrize("what", ["tracked", "untracked"])
+def test_T35_unreadable_file_is_a_failed_file(repo, wt, what):
+    """parseneg C: a model file that cannot be opened (mode 000) is a failed file like a symlink (incomplete,
+    failedFiles with the reason, its committed subjects undecidable), not INTERNAL PermissionError."""
+    proc = wt / "models/procurement"
+    if what == "untracked":
+        open(proc / "new.ttl", "w").write(HDR + el("extraE"))
+    target = proc / ("code.ttl" if what == "tracked" else "new.ttl")
+    mode = os.stat(target).st_mode
+    os.chmod(target, 0)
+    try:
+        r = W(repo)
+    finally:
+        os.chmod(target, mode)
+    errs = {f["file"]: f["error"] for f in r["failedFiles"]}
+    assert r["incomplete"] is True and set(errs.values()) == {"unreadable: EACCES"}
+    assert set(errs) == {f"models/procurement/{target.name}"}
+    assert (CODE_SUBJECTS <= set(r["indeterminate"])) is (what == "tracked")
+    assert changes(r) == {("branchY", "added")}  # nothing of the unreadable file, least of all as removed
+
+
+def test_T35_a_file_deleted_while_read_is_reread_not_unreadable(repo, wt, monkeypatch):
+    """FileNotFoundError is not the unreadable case: a file deleted between listing and reading makes the pass differ
+    and the worktree is read again (here: the deletion is then seen as one); a file that keeps vanishing while still
+    listed ends in WORKTREE_CHANGED, never in failedFiles."""
+    edit(wt, "am4.ttl", '"供应商"@zh', '"供货商"@zh')
+    p = os.path.join(str(wt), "models/procurement/code.ttl")
+    real = gitio.read_file
+
+    def deleted_once(root, rel):
+        if rel.endswith("code.ttl") and os.path.exists(p):
+            os.remove(p)
+        return real(root, rel)
+    monkeypatch.setattr(gitio, "read_file", deleted_once)
+    r = W(repo)
+    assert r["incomplete"] is False and r["failedFiles"] == []
+    assert {(s.replace(M, ""), "removed") for s in CODE_SUBJECTS} <= changes(r)
+
+    def vanishing(root, rel):
+        if rel.endswith("am4.ttl"):
+            raise FileNotFoundError(2, "No such file or directory")
+        return real(root, rel)
+    monkeypatch.setattr(gitio, "read_file", vanishing)
+    assert raises("WORKTREE_CHANGED", W, repo).retryable is True
+
+
+def test_T35_unreadable_reason_names_the_errno(repo, wt, monkeypatch):
+    """The reason is "unreadable: " + the errno name (EIO here), or the exception class when the OSError has no errno;
+    two unreadable files beside a sound edit: both are failed files, the edit is still reported."""
+    edit(wt, "am4.ttl", '"供应商"@zh', '"供货商"@zh')
+    real = gitio.read_file
+
+    def failing(root, rel):
+        if rel.endswith("code.ttl"):
+            raise OSError(errno.EIO, "Input/output error")
+        if rel.endswith("uml.ttl"):
+            raise OSError("no errno")
+        return real(root, rel)
+    monkeypatch.setattr(gitio, "read_file", failing)
+    r = W(repo)
+    assert {f["file"]: f["error"] for f in r["failedFiles"]} == {"models/procurement/code.ttl": "unreadable: EIO",
+                                                                 "models/procurement/uml.ttl": "unreadable: OSError"}
+    assert ("supplier", "modified") in changes(r) and CODE_SUBJECTS <= set(r["indeterminate"])
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+@pytest.mark.parametrize("mode", [0o311, 0o000], ids=["0311", "000"])
+def test_T35_directory_without_permission(repo, wt, mode):
+    """A sub directory with search but no read permission (0311): its tracked file is listed but the safe open of the
+    directory fails, so it is an unreadable failed file; its untracked new file is not listed at all. Without search
+    permission (000) nothing under it is seen on disk: by the file-set rule its files count as deleted (a limit of
+    the §3.3 file set, not of this step: the committed subject comes out as removed)."""
+    sub = wt / "models/procurement/sub"
+    os.mkdir(sub)
+    open(sub / "s.ttl", "w").write(HDR + el("stagedS"))
+    base = commit_all(wt, "sub")
+    open(sub / "n.ttl", "w").write(HDR + el("extraE"))
+    edit(wt, "am4.ttl", '"供应商"@zh', '"供货商"@zh')
+    os.chmod(sub, mode)
+    try:
+        r = d(repo, {"worktree": "feat-x"}, base=base, detail="items")
+    finally:
+        os.chmod(sub, 0o755)
+    if mode == 0o311:
+        assert r["failedFiles"] == [{"file": "models/procurement/sub/s.ttl", "error": "unreadable: EACCES"}]
+        assert changes(r) == {("supplier", "modified")} and M + "stagedS" in r["indeterminate"]
+    else:
+        assert r["incomplete"] is False and changes(r) == {("supplier", "modified"), ("stagedS", "removed")}
