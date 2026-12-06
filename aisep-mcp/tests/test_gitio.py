@@ -413,6 +413,29 @@ def test_unopenable_directories_git_does_not_walk_are_not_refused(repo):
     assert e.details == unlistable("models/procurement/ctl/")
 
 
+@NOROOT
+def test_tracked_file_in_an_ignored_directory(repo):
+    """git does not walk an ignored directory, but a tracked file in it is still listed from the index: without search
+    permission (000) it cannot be told present -> PARSE_FAILED naming the file; with search but no read permission
+    (0311) it is listed and only the safe open fails (each entry's read-time rule)."""
+    (repo / ".gitignore").write_text("models/procurement/views/\n")
+    v = repo / "models/procurement/views"
+    os.chmod(v, 0)
+    try:
+        e = raises("PARSE_FAILED", gitio.model_files, str(repo))
+    finally:
+        os.chmod(v, 0o755)
+    assert e.details == unlistable(FULL[-2])
+    os.chmod(v, 0o311)
+    try:
+        files = gitio.model_files(str(repo))
+        with pytest.raises(PermissionError):
+            gitio.read_file(str(repo), FULL[-1])
+    finally:
+        os.chmod(v, 0o755)
+    assert files == FULL
+
+
 def test_parent_no_longer_a_directory_is_deleted_a_link_loop_is_refused(repo):
     """ENOTDIR (views/ replaced by a file): its tracked files are deleted, as ENOENT. ELOOP (views/ replaced by a link
     to itself): whether they are there cannot be told -> PARSE_FAILED, not deleted. Real, so root runs it too."""

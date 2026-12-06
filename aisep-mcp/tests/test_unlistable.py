@@ -113,6 +113,9 @@ def _lifecycle(repo):
 CLI = {  # (run, reads layout files)
     "aisep.py gate": (lambda repo, tmp: run_cli(repo, "gate"), True),
     "aisep.py check": (lambda repo, tmp: run_cli(repo, "check"), False),
+    "aisep.py validate": (lambda repo, tmp: run_cli(repo, "validate"), False),
+    "aisep.py findings": (lambda repo, tmp: run_cli(repo, "findings"), False),
+    "aisep.py build": (lambda repo, tmp: run_cli(repo, "build"), False),
     "aisep.py query": (lambda repo, tmp: run_cli(repo, "query", "SELECT ?s WHERE { ?s ?p ?o } LIMIT 1"), False),
     "aisep.py diagram": (lambda repo, tmp: run_cli(repo, "diagram", "--view", CONTAINERS, "-o", str(tmp / "c.svg")), True),
     "lifecycle.py check": (lambda repo, tmp: _lifecycle(repo), False),
