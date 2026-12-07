@@ -7,7 +7,7 @@ drawing hides nothing, and the file still is what the caller saw (`ifMatch`, com
 content). Approval commits are not involved: this module never writes a governance file or an AISEP-Evidence trailer.
 The commit, take-back and rollback follow aisep.approval's principles (never `git restore`; compare-and-swap update-ref;
 look at refs/heads/<branch>, not at HEAD), written for a file that may be added, changed or deleted."""
-import contextlib, hashlib, os, re, subprocess
+import contextlib, errno, hashlib, os, re, subprocess
 
 from aisep import approval, calllog, core, gitio, layout as L, roots, tools, writer
 from aisep.errors import AisepError
@@ -83,13 +83,20 @@ def _unsafe(rel, why):
 
 
 def _disk(w, rel):
-    """The file's bytes (None: no such file), opened without following a link at any level."""
+    """The file's bytes (None: no such file), opened without following a link at any level. Any other OSError (the file
+    or a directory on its path cannot be read, e.g. its permissions changed after the file set was listed) ->
+    PARSE_FAILED {file, reason: "unreadable", error: the errno name, else the exception class}, never INTERNAL; the hint
+    is the remedy for that error, as for an unlistable file set (gitio._REMEDY)."""
     try:
         return gitio.read_file(w, rel)
     except FileNotFoundError:
         return None
     except gitio.UnsafeFile as e:
         raise _unsafe(rel, f"的路径不是普通文件（{e}）") from None
+    except OSError as e:
+        name = errno.errorcode.get(e.errno, type(e).__name__)
+        raise AisepError("PARSE_FAILED", f"{rel} 读不了（{name}），不写布局", hint=gitio._REMEDY.get(name, gitio._OTHER),
+                         details={"file": rel, "reason": "unreadable", "error": name}) from None
 
 
 def _blob(w, commit, rel):
@@ -110,7 +117,13 @@ def _blob(w, commit, rel):
 
 def _clean(w, tip, rel):
     """Raise unless W equals its tip; returns the bytes of rel (None: absent), the same on disk and in the tip.
-    git status alone is not enough: it does not see changes behind skip-worktree / assume-unchanged, nor ignored files."""
+    git status alone is not enough: it does not see changes behind skip-worktree / assume-unchanged, nor ignored files.
+    First the workspace file sets under models/ must be known in full, else PARSE_FAILED unlistable (§3.3): the .ttl
+    set, then the layout files, in the order model_render_view and gate list them, so when they refuse an unlistable
+    set too the refusal is the same word for word (model_render_view parses the .ttl files before it lists the layout
+    files). git status exits 0 on a directory it cannot open and only warns; paths outside models/ are not checked."""
+    gitio.model_files(w)
+    gitio._workspace_files(w, gitio._layout_path)
     paths = _status(w)
     if paths:
         raise _dirty(paths, "dirty-worktree", "工作区有未提交改动，不写布局（不把别人的改动卷进提交）")
@@ -406,8 +419,10 @@ def view_set_layout(cfg, view, branch, layout, ifMatch, repo=None):
     except ValueError:
         raise _bad("view", f"{view!r} 不是 {core.MODEL_BASE}<模型>/view-<小写主干>，不支持布局", "view-name-unsupported") from None
     _layout_arg(layout, view)
-    if ifMatch == "unsafe":  # model_render_view's etag of a file that is not a regular one
-        raise _unsafe(rel, "不是普通文件")
+    if ifMatch == "unsafe":  # model_render_view's etag of a file that is not a regular one, or one that cannot be read
+        raise AisepError("INVALID_ARGUMENT", f"{rel}：出图时它不是 100644 的普通文件或读不了（etag 为 \"unsafe\"），拒绝写入",
+                         hint="把它换成普通文件或删掉、恢复读权限后，重新出图取新的 layout.etag",
+                         details={"rejectedFields": ["view"], "reason": "unsafe-path", "file": rel})
     if not isinstance(ifMatch, str) or not IF_MATCH.match(ifMatch):
         raise _bad("ifMatch", "ifMatch 须为 64 位小写十六进制 sha256 或 \"absent\"（取自 model_render_view 的 layout.etag）",
                    "if-match-shape")

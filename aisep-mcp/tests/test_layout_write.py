@@ -4,7 +4,7 @@ Every file content expected here is hand-written from the format description and
 is checked against the repository itself (all refs, git status, index flags and every file's bytes), not against the tool's answer.
 Calls go through server.logged_call, what on_call_tool runs. Approval records in these repos are written by plain git,
 never by the approval tool."""
-import hashlib, json, os, shutil, subprocess, sys, textwrap
+import hashlib, json, os, shutil, subprocess, sys, textwrap, time
 
 import anyio
 import jsonschema
@@ -900,3 +900,403 @@ def test_never_an_approval(feat):
     with open(os.path.join(ROOT, "aisep", "layout_write.py"), encoding="utf-8") as f:
         assert "governance_record_approval" not in f.read()
     assert approval._adds_only(str(feat), r["commit"], os.path.basename(REL)) is False
+
+
+# ---------------------------------------------------------------- an unlistable file set; an unreadable file
+
+needs_permissions = pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+VIEWS, PROC = "models/procurement/views", "models/procurement"
+NTTL = "@prefix : <https://aisep.example/model/procurement/> .\n"
+
+
+def _dir_mode(rel, mode, layout_rel=REL):
+    """rel gets `mode`; layout_rel (None: none) is committed first; ifMatch is REL's etag."""
+    def setup(f, tmp_path, monkeypatch):
+        if layout_rel:
+            put(f, layout_rel, text(ONE, VIEW if layout_rel == REL else CVIEW))
+            commit_all(f, "layout")
+        return sha(text(ONE)) if layout_rel == REL else "absent", [(os.path.join(f, rel), mode)]
+    return setup
+
+
+def _sub(mode, tracked):
+    def setup(f, tmp_path, monkeypatch):
+        put(f, PROC + "/sub/n.ttl", NTTL)
+        if tracked:
+            commit_all(f, "sub")
+        return "absent", [(os.path.join(f, PROC, "sub"), mode)]
+    return setup
+
+
+def _other_views_0600(f, tmp_path, monkeypatch):  # only a committed layout file: the .ttl set is complete
+    put(f, "models/other/views/a.layout.json", "not json")
+    commit_all(f, "other")
+    return "absent", [(os.path.join(f, "models/other/views"), 0o600)]
+
+
+def _gitignore_000(f, tmp_path, monkeypatch):  # committed and in effect: ign.ttl is ignored until git cannot read it
+    put(f, PROC + "/ign.ttl", NTTL)
+    put(f, PROC + "/.gitignore", "ign.ttl\n")
+    git(f, "add", "--", PROC + "/.gitignore")
+    git(f, "commit", "-q", "-m", "ignore")
+    return "absent", [(os.path.join(f, PROC, ".gitignore"), 0)]
+
+
+def _global_ignore_dir_000(f, tmp_path, monkeypatch):  # no file is ignored by it: git still warns, the set is refused
+    home = tmp_path / "home"
+    (home / ".config" / "git").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    for k in ("XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"):
+        monkeypatch.delenv(k, raising=False)
+    return "absent", [(str(home / ".config"), 0)]
+
+
+# case -> (setup, details expected): on the target's path (it would read the file through a directory it cannot read),
+# elsewhere under models/ (#270: it wrote), and a rule file
+UNLISTABLE = {
+    "views-000-layout": (_dir_mode(VIEWS, 0), (VIEWS + "/", "directory")),
+    "views-0600-layout": (_dir_mode(VIEWS, 0o600), (VIEWS + "/procurement-platform-containers.ttl", "path")),
+    "views-0311-layout": (_dir_mode(VIEWS, 0o311), (VIEWS + "/", "directory")),
+    "views-000-no-layout": (_dir_mode(VIEWS, 0, None), (VIEWS + "/", "directory")),
+    "views-0600-no-layout": (_dir_mode(VIEWS, 0o600, None), (VIEWS + "/procurement-platform-containers.ttl", "path")),
+    "views-0311-no-layout": (_dir_mode(VIEWS, 0o311, None), (VIEWS + "/", "directory")),
+    # a layout file sorted before the first .ttl of views/: the .ttl set is refused first, as model_render_view does
+    "views-0600-layout-sorted-first": (_dir_mode(VIEWS, 0o600, CREL), (VIEWS + "/procurement-platform-containers.ttl",
+                                                                        "path")),
+    "procurement-000": (_dir_mode(PROC, 0), (PROC + "/", "directory")),
+    "procurement-0600": (_dir_mode(PROC, 0o600), (PROC + "/.gitignore", "rule-file")),
+    "procurement-0311": (_dir_mode(PROC, 0o311), (PROC + "/", "directory")),
+    "sub-0311-untracked": (_sub(0o311, False), (PROC + "/sub/", "directory")),
+    "sub-000-tracked": (_sub(0, True), (PROC + "/sub/", "directory")),
+    "other-views-0600": (_other_views_0600, ("models/other/views/a.layout.json", "path")),
+    "gitignore-000": (_gitignore_000, (PROC + "/.gitignore", "rule-file")),
+    "global-ignore-dir-000": (_global_ignore_dir_000, ("{home}/.config/git/ignore", "rule-file")),
+}
+
+
+def _broken(f, tmp_path, monkeypatch, setup):
+    """(ifMatch, state with every permission in place, chmod back): the state is taken before the permissions go, as
+    state() under them would see a partial tree."""
+    good, modes = setup(f, tmp_path, monkeypatch)
+    before = state(f)
+    for p, mode in modes:
+        os.chmod(p, mode)
+
+    def back():
+        for p, _ in modes:
+            os.chmod(p, 0o755 if os.path.isdir(p) else 0o644)
+    return good, before, back
+
+
+@needs_permissions
+@pytest.mark.parametrize("case", list(UNLISTABLE))
+def test_an_unlistable_workspace_is_refused_as_model_render_view_refuses_it(feat, tmp_path, monkeypatch, case):
+    """§3.3: PARSE_FAILED unlistable, the whole error (message, details, hint) the same as model_render_view's in the
+    same state; nothing written (refs, status, every file's bytes, taken with the permissions back); and with the
+    permissions back the same call writes (or, where the directory hid an untracked file, is DIRTY_WORKTREE), so the
+    refusal came from them."""
+    setup, (file, source) = UNLISTABLE[case]
+    good, before, back = _broken(feat, tmp_path, monkeypatch, setup)
+    try:
+        render = S.logged_call(cfg(feat), RUN, "model_render_view", {"view": VIEW})
+        e = err(feat, ifMatch=good)
+    finally:
+        back()
+    assert state(feat) == before
+    assert render.is_error and e == render.structured_content["error"]
+    assert (e["code"], e["details"]) == ("PARSE_FAILED", {"file": file.replace("{home}", str(tmp_path / "home")),
+                                                          "reason": "unlistable", "error": "EACCES", "source": source})
+    if case == "sub-0311-untracked":  # what the directory hid: an untracked file, which git status sees once it can
+        e = refused(feat, "DIRTY_WORKTREE", "dirty-worktree", ifMatch=good)
+        assert e["details"]["paths"] == [PROC + "/sub/n.ttl"]
+        return
+    r = ok(feat, ifMatch=good)
+    assert r["commit"] == rev(feat) and git(feat, "diff", "--name-only", "HEAD^", "HEAD") == REL
+
+
+def _views_loop(f):  # views/ replaced by a link to itself: its tracked files cannot be lstat'ed (ELOOP)
+    shutil.rmtree(os.path.join(f, VIEWS))
+    os.symlink("views", os.path.join(f, VIEWS))
+    return VIEWS + "/procurement-platform-containers.ttl", "path"
+
+
+def _linked_gitignore(f):  # git reads a directory's .gitignore without following a symlink (ELOOP)
+    put(f, "rules", "ign.ttl\n")
+    put(f, PROC + "/ign.ttl", NTTL)
+    os.symlink("../../rules", os.path.join(f, PROC, ".gitignore"))
+    return PROC + "/.gitignore", "rule-file"
+
+
+@pytest.mark.parametrize("setup", [_views_loop, _linked_gitignore], ids=["views-loop", "linked-gitignore"])
+def test_an_eloop_workspace_is_refused_as_model_render_view_refuses_it(feat, setup):
+    """Another errno than EACCES, no permission involved: the same whole error as model_render_view's (each state is
+    also an uncommitted change, DIRTY_WORKTREE before)."""
+    file, source = setup(feat)
+    render = S.logged_call(cfg(feat), RUN, "model_render_view", {"view": VIEW})
+    e = refused(feat, "PARSE_FAILED", "unlistable")
+    assert render.is_error and e == render.structured_content["error"]
+    assert e["details"] == {"file": file, "reason": "unlistable", "error": "ELOOP", "source": source}
+
+
+@needs_permissions
+def test_the_ttl_set_is_refused_before_the_layout_files(feat):
+    """Both sets cannot be known in full (sub/ for the .ttl set, other/views for a layout file only): the .ttl set's
+    refusal comes first, as in model_render_view and gate."""
+    _sub(0o311, False)(feat, None, None)
+    _other_views_0600(feat, None, None)
+    modes = [(os.path.join(feat, PROC, "sub"), 0o311), (os.path.join(feat, "models/other/views"), 0o600)]
+    for p, mode in modes:
+        os.chmod(p, mode)
+    try:
+        render = S.logged_call(cfg(feat), RUN, "model_render_view", {"view": VIEW})
+        gate = S.logged_call(cfg(feat), RUN, "model_gate", {})
+        e = err(feat)
+    finally:
+        for p, _ in modes:
+            os.chmod(p, 0o755)
+    assert e == render.structured_content["error"] == gate.structured_content["error"]
+    assert e["details"] == {"file": PROC + "/sub/", "reason": "unlistable", "error": "EACCES", "source": "directory"}
+
+
+@needs_permissions
+def test_a_parse_failure_does_not_come_before_an_unlistable_layout_file(feat):
+    """Limit of "the same as model_render_view": with a .ttl that does not parse and only a layout file that cannot be
+    told, model_render_view answers the parse failure (it parses before it lists the layout files); view_set_layout
+    answers the unlistable layout file, as gate does."""
+    put(feat, PROC + "/broken.ttl", "this is not turtle")
+    commit_all(feat, "broken")
+    _other_views_0600(feat, None, None)
+    d = os.path.join(feat, "models/other/views")
+    os.chmod(d, 0o600)
+    try:
+        render = S.logged_call(cfg(feat), RUN, "model_render_view", {"view": VIEW})
+        gate = S.logged_call(cfg(feat), RUN, "model_gate", {})
+        e = err(feat)
+    finally:
+        os.chmod(d, 0o755)
+    r = render.structured_content["error"]
+    assert (r["code"], r["details"]["files"]) == ("PARSE_FAILED", [PROC + "/broken.ttl"])
+    assert e == gate.structured_content["error"]
+    assert e["details"] == {"file": "models/other/views/a.layout.json", "reason": "unlistable", "error": "EACCES",
+                            "source": "path"}
+
+
+@needs_permissions
+def test_an_unlistable_workspace_comes_before_a_dirty_one(feat):
+    """§5.20 step 4: the file sets are listed first: with an untracked file and an index flag as well, the answer is
+    still PARSE_FAILED unlistable (each of the two alone is DIRTY_WORKTREE, the intermediate values)."""
+    put(feat, "docs/new.md", "n\n")
+    assert refused(feat, "DIRTY_WORKTREE", "dirty-worktree")["details"]["paths"] == ["docs/new.md"]
+    os.remove(os.path.join(feat, "docs/new.md"))
+    git(feat, "update-index", "--skip-worktree", "docs/x.md")
+    assert refused(feat, "DIRTY_WORKTREE", "index-flags")["details"]["paths"] == ["docs/x.md"]
+    put(feat, "docs/new.md", "n\n")
+    before = state(feat)
+    os.chmod(os.path.join(feat, VIEWS), 0)
+    try:
+        e = err(feat)
+    finally:
+        os.chmod(os.path.join(feat, VIEWS), 0o755)
+    assert state(feat) == before
+    assert (e["code"], e["details"]) == ("PARSE_FAILED", {"file": VIEWS + "/", "reason": "unlistable", "error": "EACCES",
+                                                          "source": "directory"})
+
+
+@needs_permissions
+@pytest.mark.parametrize("tracked", [False, True], ids=["0311-untracked", "000-tracked"])
+def test_outside_models_an_unreadable_directory_does_not_stop_the_write(feat, tracked):
+    """Limit (§5.20 step 4): only the file sets under models/ are checked; git status exits 0 on docs/sub and only
+    warns, so the write goes on and commits the one layout file (docs/sub is left as it is)."""
+    put(feat, "docs/sub/n.md", "x\n")
+    if tracked:
+        commit_all(feat, "docs sub")
+    d = os.path.join(feat, "docs/sub")
+    os.chmod(d, 0 if tracked else 0o311)
+    try:
+        warned = gitio.git(str(feat), "status", "--porcelain", "-uall", env=gitio._c_locale())
+        gitio.model_files(str(feat))  # the intermediate value: the check this case passes
+        tip = rev(feat)
+        r = ok(feat)
+    finally:
+        os.chmod(d, 0o755)
+    assert warned[0] == 0 and ("could not open directory 'docs/sub/'" if not tracked else "docs/sub/n.md") in warned[2]
+    assert r["commit"] == rev(feat) and rev(feat, "HEAD^") == tip
+    assert git(feat, "diff", "--name-status", "HEAD^", "HEAD") == f"A\t{REL}"
+    assert git(feat, "status", "--porcelain", "-uall") == ("" if tracked else "?? docs/sub/n.md")
+
+
+@needs_permissions
+@pytest.mark.parametrize("mode", [0o444, None], ids=["0444", "644"])
+def test_a_readable_target_is_written(feat, mode):
+    """Controls of the refusals above: a committed target that is read-only, or plain, is written as before."""
+    put(feat, REL, text(ONE))
+    commit_all(feat, "layout")
+    if mode is not None:
+        os.chmod(os.path.join(feat, REL), mode)
+    r = ok(feat, ifMatch=sha(text(ONE)))
+    assert r["commit"] == rev(feat) and disk(feat) == text(TWO) and git(feat, "status", "--porcelain") == ""
+
+
+UNSAFE_MESSAGE = (REL + "：出图时它不是 100644 的普通文件或读不了（etag 为 \"unsafe\"），拒绝写入",
+                  "把它换成普通文件或删掉、恢复读权限后，重新出图取新的 layout.etag")
+
+
+@needs_permissions
+@pytest.mark.parametrize("target", ["absent", "regular", "000"])
+def test_if_match_unsafe_is_refused_without_saying_what_the_file_is_now(feat, target):
+    """ifMatch "unsafe" (ADR-032: model_render_view's etag of a file that is not a regular one, or cannot be read) is
+    refused before the worktree is read: the message says what the render saw, whatever the file is now (no file, a
+    regular one that a plain etag would write, one with mode 000)."""
+    if target != "absent":
+        put(feat, REL, text(ONE))
+        commit_all(feat, "layout")
+    before = state(feat)  # taken while the file can be read
+    if target == "000":
+        os.chmod(os.path.join(feat, REL), 0)
+    try:
+        e = err(feat, ifMatch="unsafe")
+    finally:
+        if target == "000":
+            os.chmod(os.path.join(feat, REL), 0o644)
+    assert state(feat) == before
+    assert (e["code"], e["message"], e["hint"]) == ("INVALID_ARGUMENT", *UNSAFE_MESSAGE)
+    assert e["details"] == {"rejectedFields": ["view"], "reason": "unsafe-path", "file": REL}
+    if target == "regular":  # kept at the argument stage (ADR-032): a plain etag writes the same file
+        assert ok(feat, ifMatch=sha(text(ONE)))["commit"] == rev(feat)
+
+
+@needs_permissions
+@pytest.mark.parametrize("hidden", ["ignored", "trustctime-false"])
+def test_a_target_without_read_permission_git_status_does_not_see_is_unreadable(feat, hidden):
+    """The target itself mode 000 where git status does not see it (an ignored target; a committed one with
+    core.trustctime false, index stat data that still match and not racily clean): PARSE_FAILED unreadable, not
+    INTERNAL; nothing written."""
+    if hidden == "ignored":
+        with open(os.path.join(feat, ".gitignore"), "a") as f:
+            f.write("*.layout.json\n")
+        commit_all(feat, "ignore")
+        put(feat, REL, text(ONE))
+    else:
+        git(feat, "config", "core.trustctime", "false")
+        put(feat, REL, text(ONE))
+        past = os.stat(os.path.join(feat, REL)).st_mtime - 10  # older than the index: not racily clean
+        os.utime(os.path.join(feat, REL), (past, past))
+        commit_all(feat, "layout")
+    before = state(feat)
+    os.chmod(os.path.join(feat, REL), 0)
+    try:
+        seen = git(feat, "status", "--porcelain", "-uall")  # the intermediate value: git status sees nothing
+        e = err(feat, ifMatch=sha(text(ONE)))
+    finally:
+        os.chmod(os.path.join(feat, REL), 0o644)
+    assert seen == "" and state(feat) == before
+    assert (e["code"], e["hint"]) == ("PARSE_FAILED", "恢复权限后重试")
+    assert e["details"] == {"file": REL, "reason": "unreadable", "error": "EACCES"}
+
+
+def _read_fails(monkeypatch, site, exc):
+    """gitio.read_file of REL raises exc when _disk calls it from `site` (not replaced as a whole: write_files and the
+    file-set listing read through the real one); returns the list of hits."""
+    real, hits = gitio.read_file, []
+
+    def read_file(root, relpath):
+        if relpath == REL and sys._getframe(1).f_code.co_name == "_disk" and sys._getframe(2).f_code.co_name == site:
+            hits.append(site)
+            raise exc
+        return real(root, relpath)
+    monkeypatch.setattr(gitio, "read_file", read_file)
+    return hits
+
+
+@pytest.mark.parametrize("exc, name, remedy", [(PermissionError(13, "Permission denied"), "EACCES", "恢复权限后重试"),
+                                               (OSError(5, "I/O"), "EIO", "检查这个路径后重试"),
+                                               (OSError(24, "Too many open files"), "EMFILE",
+                                                "打开的文件数到了上限，调高打开文件数上限（如 ulimit -n）后重试"),
+                                               (OSError("no errno"), "OSError", "检查这个路径后重试")],
+                         ids=["EACCES", "EIO", "EMFILE", "no-errno"])
+def test_an_unreadable_target_is_parse_failed_not_internal(feat, monkeypatch, exc, name, remedy):
+    """_disk: an OSError other than FileNotFoundError (e.g. permissions changed after the file set was listed) ->
+    PARSE_FAILED {file, reason: "unreadable", error: errno name, else the exception class}, the hint the remedy for
+    that error (gitio._REMEDY); nothing written."""
+    ok(feat)
+    hits = _read_fails(monkeypatch, "_clean", exc)
+    e = refused(feat, "PARSE_FAILED", "unreadable", **ROLLBACK["M"])
+    assert hits == ["_clean"]
+    assert (e["message"], e["hint"], e["details"], e["retryable"]) == (
+        f"{REL} 读不了（{name}），不写布局", remedy, {"file": REL, "reason": "unreadable", "error": name}, False)
+
+
+@needs_permissions
+@pytest.mark.parametrize("case", ["committed", "untracked", "racily-clean", "ctime-later-second"])
+def test_a_target_without_read_permission_is_a_change_git_status_sees(feat, case):
+    """The target itself mode 000, with the right ifMatch, and git status sees it: DIRTY_WORKTREE before it is read.
+    untracked; committed just before (racily clean, or core.trustctime true and the ctime changed in a later second:
+    either way git rereads it and cannot); with core.trustctime false and racily clean (the index file's mtime set to
+    the file's); not racily clean (10 s older than the index) and the mode changed in a later second than the ctime the
+    index has, core.trustctime left true."""
+    p = os.path.join(feat, REL)
+    put(feat, REL, text(ONE))
+    if case == "racily-clean":
+        git(feat, "config", "core.trustctime", "false")
+    if case == "ctime-later-second":
+        past = os.stat(p).st_mtime - 10  # older than the index: not racily clean
+        os.utime(p, (past, past))
+    if case != "untracked":
+        commit_all(feat, "layout")
+    before = state(feat)  # a plain git status: it may write the index, so the index's mtime is set after it
+    if case == "racily-clean":
+        m = os.stat(p).st_mtime_ns
+        os.utime(os.path.join(feat, ".git", "index"), ns=(m, m))
+    if case == "ctime-later-second":  # git compares whole seconds (git 2.54.0, Apple Git-157): wait for the next one
+        time.sleep(max(0.0, os.stat(p).st_ctime_ns // 10**9 + 1.05 - time.time()))  # already past it: no wait
+    os.chmod(p, 0)
+    try:
+        e = err(feat, ifMatch=sha(text(ONE)))
+    finally:
+        os.chmod(os.path.join(feat, REL), 0o644)
+    assert state(feat) == before
+    assert (e["code"], e["details"]) == ("DIRTY_WORKTREE", {"reason": "dirty-worktree", "paths": [REL], "pathCount": 1})
+
+
+def test_unreadable_when_deleting_is_parse_failed(feat, monkeypatch):
+    ok(feat)
+    hits = _read_fails(monkeypatch, "_write", PermissionError(13, "Permission denied"))
+    refused(feat, "PARSE_FAILED", "unreadable", **ROLLBACK["D"])
+    assert hits == ["_write"]
+
+
+def test_unreadable_before_the_commit_rolls_back(feat, monkeypatch):
+    """The look before the commit cannot read the file once: CONFLICT changed-before-commit, rolled back (not INTERNAL
+    with the file left written)."""
+    ok(feat)
+    tip = rev(feat)
+    hits = _read_fails(monkeypatch, "view_set_layout", PermissionError(13, "Permission denied"))
+    e = err(feat, **ROLLBACK["M"])
+    assert hits == ["view_set_layout"]
+    assert (e["code"], e["details"].get("reason"), e["retryable"]) == ("CONFLICT", "changed-before-commit", True), e
+    assert rev(feat) == tip and disk(feat) == text(TWO) and git(feat, "status", "--porcelain") == ""
+
+
+@needs_permissions
+def test_target_made_unreadable_before_the_commit_is_kept(feat, monkeypatch):
+    """The same with mode 000 for real: the rollback cannot read it either, so it is left alone (CONFLICT file-kept,
+    index back) and nothing is committed."""
+    tip = rev(feat)
+    monkeypatch.setattr(LW, "_before_commit", lambda w: os.chmod(os.path.join(feat, REL), 0))
+    try:
+        e = err(feat)
+    finally:
+        os.chmod(os.path.join(feat, REL), 0o644)
+    assert (e["code"], e["details"]["reason"], e["details"]["cause"], e["retryable"]) == (
+        "CONFLICT", "file-kept", "changed-before-commit", False), e
+    assert rev(feat) == tip and disk(feat) == text(TWO) and git(feat, "status", "--porcelain").split() == ["??", REL]
+
+
+def test_unreadable_during_the_rollback_is_kept(feat, monkeypatch):
+    ok(feat)
+    hook(feat, "exit 1\n")
+    hits = _read_fails(monkeypatch, "_undo", PermissionError(13, "Permission denied"))
+    e = err(feat, **ROLLBACK["M"])
+    assert hits == ["_undo"]
+    assert (e["code"], e["details"]["reason"], e["retryable"]) == ("CONFLICT", "file-kept", False), e
+    assert disk(feat) == text(THREE) and git(feat, "status", "--porcelain").split() == ["M", REL]
