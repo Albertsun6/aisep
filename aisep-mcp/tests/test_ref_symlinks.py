@@ -801,9 +801,11 @@ def test_link_into_a_loop_from_where_it_is_written_is_named_as_a_loop(repo, tmp_
 
 
 @pytest.mark.parametrize("mode", ["inert", "strict"])
-def test_link_whose_own_name_runs_into_a_loop_is_refused_as_a_loop(repo, mode):
-    """zp -> zp, then a link named zp/zb: the data filter cannot place it (ELOOP), nor say where it would write it."""
-    c = crafted(repo, "vendor", [(SYM, "zp", b"zp"), (SYM, "zp/zb", b"x")])
+@pytest.mark.parametrize("text", ["x", "../../../x"])  # the second leaves from zp/zb's name as committed
+def test_link_whose_own_name_runs_into_a_loop_is_refused_as_a_loop(repo, mode, text):
+    """zp -> zp, then a link named zp/zb: the data filter cannot place it (ELOOP), nor say where it would write it, so
+    there is nowhere to check its text from and it is the loop, whatever the text (as without the check after it)."""
+    c = crafted(repo, "vendor", [(SYM, "zp", b"zp"), (SYM, "zp/zb", text.encode())])
     with pytest.raises(AisepError) as e:
         gitio.snapshot(str(repo), c, inert_links=mode == "inert").__enter__()
     assert as_raised(e) == refused("vendor/zp/zb")

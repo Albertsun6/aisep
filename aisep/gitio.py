@@ -369,13 +369,16 @@ def _refuse_loops(member, dest):
     (measured, messages included). 3.12.13 resolves the text as committed, through links already written, and let
     a0 -> sub/deep, b -> a0/../../../x through, written as ../../x; it is refused here. On ELOOP, where the link would
     be written is asked of the data filter as for a regular file (_written_name), and a link whose text leaves from
-    there is named as leaving. Links in the text itself are not followed: each is checked when written.
+    there is named as leaving; one whose name itself runs into a loop has no such place and stays the loop. Links in
+    the text itself are not followed: each is checked when written.
     Links under models/ keep their target here, so they can be the loop, or the refused link, too."""
     try:
         out = tarfile.data_filter(member, dest)
     except OSError as e:
         if member.issym() and e.errno == errno.ELOOP:
-            _refuse_outside(member, os.path.normpath(member.linkname), dest, _written_name(member, dest))
+            name = _written_name(member, dest)
+            if name is not None:
+                _refuse_outside(member, os.path.normpath(member.linkname), dest, name)
             raise _LinkLoop(member) from None
         raise
     if out.issym():
@@ -385,14 +388,14 @@ def _refuse_loops(member, dest):
 
 def _written_name(member, dest):
     """The name the running data filter would write the link `member` at, though it failed on the link's target:
-    asked of it for the member as a regular file (CPython 3.12.16 normpaths a name holding '..', 3.12.13 keeps it);
-    the name as committed when the way of the name itself runs into a loop."""
+    asked of it for the member as a regular file (CPython 3.12.16 normpaths a name holding '..', 3.12.13 keeps it).
+    None when the way of the name itself runs into a loop: the link has no place to be checked from."""
     as_file = member.replace(linkname="", deep=False)
     as_file.type = tarfile.REGTYPE
     try:
         return tarfile.data_filter(as_file, dest).name
     except OSError:
-        return member.name
+        return None
 
 
 def _refuse_outside(member, text, dest, name):
