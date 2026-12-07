@@ -1200,7 +1200,7 @@ ADR-032 第 1、6–8 款，`agent` 与 `workbench` 两个画像都列。一次�
 1. 参数：仓库、分支、`view` 的形状、`layout` 的 schema、`ifMatch` 的形状。`ifMatch` 为 `"unsafe"`（出图时布局文件不是 100644 的普通文件或读不了）在这一步就拒，不看文件现在的状态（已不存在、已换成普通文件也一样），重新出图取新的 `etag` 再保存。
 2. 定位 `branch` 检出的工作区，取锁。
 3. 工作区的 HEAD 须是 `refs/heads/<branch>`。
-4. **工作区与分支顶端完全一致**，看整个工作区，不只 `models/`：先按 §3.3 列 `models/` 下的工作区文件集合（先 `.ttl`，再布局文件，与 `model_render_view`、gate 同一顺序），列不全 → `PARSE_FAILED`（`details: {file, reason: "unlistable", error, source}`），整次拒绝，报文、`details` 与同一工作区不带 `ref` 的 `model_render_view` 相同，先于下面各项；然后 `git status --porcelain --untracked-files=all` 为空（关掉 fsmonitor 与 untracked cache）；没有任何 index 条目设了 skip-worktree 或 assume-unchanged；目标文件没有被忽略，磁盘字节等于顶端的 blob，是 100644 的普通文件，路径上没有符号链接。目标文件读不了（打开时抛出文件不存在以外的 `OSError`，如列出之后它或上级目录的权限才被改掉）→ `PARSE_FAILED`（`details: {file, reason: "unreadable", error}`，`error` 是 errno 名，如 `EACCES`，没有 errno 时为异常类名；§5.1 第 2 步的 `details.error` 放的是错误说明原文，两者不同），不写；写入之后、提交之前复核与回滚时读不了的，见错误表。限度：列不全只查 `models/`；`models/` 以外有 git 打不开的目录（如 `docs/sub` 没有读权限或没有搜索权限）时，`git status` 退出码仍为 0、只打 warning，看不到其中未跟踪的文件，照写照提交（提交里仍只有这一个布局文件）。
+4. **工作区与分支顶端完全一致**，看整个工作区，不只 `models/`：先按 §3.3 列 `models/` 下的工作区文件集合（先 `.ttl`，再布局文件，与 `model_render_view`、gate 同一顺序），列不全 → `PARSE_FAILED`（`details: {file, reason: "unlistable", error, source}`），整次拒绝，报的是第一处列不全（先 `.ttl` 集合、再布局文件），与同一工作区里 gate、不带 `ref` 的 `model_render_view` 因列不全而拒绝时报的相同（`model_render_view` 先解析 `.ttl`、再列布局文件：有 `.ttl` 解析失败、只有布局文件列不全时，它先报解析失败，本工具与 gate 报列不全），先于下面各项；然后 `git status --porcelain --untracked-files=all` 为空（关掉 fsmonitor 与 untracked cache）；没有任何 index 条目设了 skip-worktree 或 assume-unchanged；目标文件没有被忽略，磁盘字节等于顶端的 blob，是 100644 的普通文件，路径上没有符号链接。目标文件读不了（打开时抛出文件不存在以外的 `OSError`，如列出之后它或上级目录的权限才被改掉）→ `PARSE_FAILED`（`details: {file, reason: "unreadable", error}`，`error` 是 errno 名，如 `EACCES`，没有 errno 时为异常类名；§5.1 第 2 步的 `details.error` 放的是错误说明原文，两者不同；`hint` 按 `error` 给补救，与 §3.3 的表相同），不写；目标文件本身一开始就没有读权限时，`git status` 先把它报成已改（已跟踪的）或未跟踪，回 `DIRTY_WORKTREE`，走不到这一条；写入之后、提交之前复核与回滚时读不了的，见错误表。限度：列不全只查 `models/`；`models/` 以外有 git 打不开的目录（如 `docs/sub` 没有读权限或没有搜索权限）时，`git status` 退出码仍为 0、只打 warning，看不到其中未跟踪的文件，照写照提交（提交里仍只有这一个布局文件）。
 5. **merge-base 之后没有新增批准**（任何模型的 `governance/*.ttl`）：按树比（看得见合并提交带进来的）与按提交比（合并提交的每个父都比，看得见先加后删的）取并集。
 6. 在顶端的模型上核对视图；`layout.nodes` 里不是叶子成员的键（孤儿、外框、关系）丢掉，列进 `dropped`；对剩下的内容跑与 gate 相同的布局检查：叶子被盖住一半以上、关系可见长度不足、稀释 → 拒绝；其余进 `warnings`（含 `layout-incomplete`），不拒。
 7. **先比 `ifMatch`**：与当前字节的 sha256（没有文件为 `"absent"`）不同 → `CONFLICT`，只回 `currentEtag`，不回对方内容（用 `ref=branch` 重新出图就能看到）。
@@ -1234,7 +1234,7 @@ ADR-032 第 1、6–8 款，`agent` 与 `workbench` 两个画像都列。一次�
 | 工作区不在这条分支上（未写）；提交落到别的分支、已撤回（`landedOn`） | `CONFLICT`（可重试） | `worktree-switched`；落错的分支没能自动撤回时另有 `stuckOn`，不可重试 |
 | 提交之上又有提交，或落在 detached HEAD 上 / 找不到提交（可能被钩子改过内容或提交信息）：都不自动撤回 | `CONFLICT`（不可重试） | `commit-stacked` / `commit-not-found` |
 | 写盘前哈希核对不等（`aisep/writer.py`，未覆盖，可重试） | `CONFLICT` | — |
-| 提交前文件被改动或读不了，且已被别人改回原样（可重试） | `CONFLICT` | `changed-before-commit` |
+| 提交前文件被改动，且已被别人改回原样；或提交前复核读不了、回滚时读得到，已恢复原样（都可重试） | `CONFLICT` | `changed-before-commit` |
 | 回滚时：文件又被别人改过或读不了，保留 / HEAD 上已被另一个提交改过，不动 | `CONFLICT`（不可重试） | `file-kept` / `taken-by-other-commit`，原来的原因在 `cause` |
 | 钩子拒绝、`index.lock`，已回滚（含 `index.lock` 且没有 `residualPaths` 时可重试） | `COMMIT_FAILED` | —，附 `output` |
 | 回滚时 index 写不了 | `COMMIT_FAILED`（不可重试） | `rollback-stuck` |

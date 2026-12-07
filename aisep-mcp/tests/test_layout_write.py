@@ -1014,6 +1014,73 @@ def test_an_unlistable_workspace_is_refused_as_model_render_view_refuses_it(feat
     assert r["commit"] == rev(feat) and git(feat, "diff", "--name-only", "HEAD^", "HEAD") == REL
 
 
+def _views_loop(f):  # views/ replaced by a link to itself: its tracked files cannot be lstat'ed (ELOOP)
+    shutil.rmtree(os.path.join(f, VIEWS))
+    os.symlink("views", os.path.join(f, VIEWS))
+    return VIEWS + "/procurement-platform-containers.ttl", "path"
+
+
+def _linked_gitignore(f):  # git reads a directory's .gitignore without following a symlink (ELOOP)
+    put(f, "rules", "ign.ttl\n")
+    put(f, PROC + "/ign.ttl", NTTL)
+    os.symlink("../../rules", os.path.join(f, PROC, ".gitignore"))
+    return PROC + "/.gitignore", "rule-file"
+
+
+@pytest.mark.parametrize("setup", [_views_loop, _linked_gitignore], ids=["views-loop", "linked-gitignore"])
+def test_an_eloop_workspace_is_refused_as_model_render_view_refuses_it(feat, setup):
+    """Another errno than EACCES, no permission involved: the same whole error as model_render_view's (each state is
+    also an uncommitted change, DIRTY_WORKTREE before)."""
+    file, source = setup(feat)
+    render = S.logged_call(cfg(feat), RUN, "model_render_view", {"view": VIEW})
+    e = refused(feat, "PARSE_FAILED", "unlistable")
+    assert render.is_error and e == render.structured_content["error"]
+    assert e["details"] == {"file": file, "reason": "unlistable", "error": "ELOOP", "source": source}
+
+
+@needs_permissions
+def test_the_ttl_set_is_refused_before_the_layout_files(feat):
+    """Both sets cannot be known in full (sub/ for the .ttl set, other/views for a layout file only): the .ttl set's
+    refusal comes first, as in model_render_view and gate."""
+    _sub(0o311, False)(feat, None, None)
+    _other_views_0600(feat, None, None)
+    modes = [(os.path.join(feat, PROC, "sub"), 0o311), (os.path.join(feat, "models/other/views"), 0o600)]
+    for p, mode in modes:
+        os.chmod(p, mode)
+    try:
+        render = S.logged_call(cfg(feat), RUN, "model_render_view", {"view": VIEW})
+        gate = S.logged_call(cfg(feat), RUN, "model_gate", {})
+        e = err(feat)
+    finally:
+        for p, _ in modes:
+            os.chmod(p, 0o755)
+    assert e == render.structured_content["error"] == gate.structured_content["error"]
+    assert e["details"] == {"file": PROC + "/sub/", "reason": "unlistable", "error": "EACCES", "source": "directory"}
+
+
+@needs_permissions
+def test_a_parse_failure_does_not_come_before_an_unlistable_layout_file(feat):
+    """Limit of "the same as model_render_view": with a .ttl that does not parse and only a layout file that cannot be
+    told, model_render_view answers the parse failure (it parses before it lists the layout files); view_set_layout
+    answers the unlistable layout file, as gate does."""
+    put(feat, PROC + "/broken.ttl", "this is not turtle")
+    commit_all(feat, "broken")
+    _other_views_0600(feat, None, None)
+    d = os.path.join(feat, "models/other/views")
+    os.chmod(d, 0o600)
+    try:
+        render = S.logged_call(cfg(feat), RUN, "model_render_view", {"view": VIEW})
+        gate = S.logged_call(cfg(feat), RUN, "model_gate", {})
+        e = err(feat)
+    finally:
+        os.chmod(d, 0o755)
+    r = render.structured_content["error"]
+    assert (r["code"], r["details"]["files"]) == ("PARSE_FAILED", [PROC + "/broken.ttl"])
+    assert e == gate.structured_content["error"]
+    assert e["details"] == {"file": "models/other/views/a.layout.json", "reason": "unlistable", "error": "EACCES",
+                            "source": "path"}
+
+
 @needs_permissions
 def test_an_unlistable_workspace_comes_before_a_dirty_one(feat):
     """§5.20 step 4: the file sets are listed first: with an untracked file and an index flag as well, the answer is
@@ -1112,18 +1179,38 @@ def _read_fails(monkeypatch, site, exc):
     return hits
 
 
-@pytest.mark.parametrize("exc, name", [(PermissionError(13, "Permission denied"), "EACCES"), (OSError(5, "I/O"), "EIO"),
-                                       (OSError("no errno"), "OSError")], ids=["EACCES", "EIO", "no-errno"])
-def test_an_unreadable_target_is_parse_failed_not_internal(feat, monkeypatch, exc, name):
+@pytest.mark.parametrize("exc, name, remedy", [(PermissionError(13, "Permission denied"), "EACCES", "恢复权限后重试"),
+                                               (OSError(5, "I/O"), "EIO", "检查这个路径后重试"),
+                                               (OSError("no errno"), "OSError", "检查这个路径后重试")],
+                         ids=["EACCES", "EIO", "no-errno"])
+def test_an_unreadable_target_is_parse_failed_not_internal(feat, monkeypatch, exc, name, remedy):
     """_disk: an OSError other than FileNotFoundError (e.g. permissions changed after the file set was listed) ->
-    PARSE_FAILED {file, reason: "unreadable", error: errno name, else the exception class}; nothing written."""
+    PARSE_FAILED {file, reason: "unreadable", error: errno name, else the exception class}, the hint the remedy for
+    that error (gitio._REMEDY); nothing written."""
     ok(feat)
     hits = _read_fails(monkeypatch, "_clean", exc)
     e = refused(feat, "PARSE_FAILED", "unreadable", **ROLLBACK["M"])
     assert hits == ["_clean"]
     assert (e["message"], e["hint"], e["details"], e["retryable"]) == (
-        f"{REL} 读不了（{name}），不写布局", "恢复它和上级目录的读权限后重试", {"file": REL, "reason": "unreadable", "error": name},
-        False)
+        f"{REL} 读不了（{name}），不写布局", remedy, {"file": REL, "reason": "unreadable", "error": name}, False)
+
+
+@needs_permissions
+@pytest.mark.parametrize("tracked", [True, False], ids=["committed", "untracked"])
+def test_a_target_without_read_permission_is_a_change_git_status_sees(feat, tracked):
+    """The target itself mode 000, with the right ifMatch: git status reports it (changed, or untracked) before it is
+    read, so DIRTY_WORKTREE, not unreadable (that one is for a file that becomes unreadable after the listing)."""
+    put(feat, REL, text(ONE))
+    if tracked:
+        commit_all(feat, "layout")
+    before = state(feat)
+    os.chmod(os.path.join(feat, REL), 0)
+    try:
+        e = err(feat, ifMatch=sha(text(ONE)))
+    finally:
+        os.chmod(os.path.join(feat, REL), 0o644)
+    assert state(feat) == before
+    assert (e["code"], e["details"]) == ("DIRTY_WORKTREE", {"reason": "dirty-worktree", "paths": [REL], "pathCount": 1})
 
 
 def test_unreadable_when_deleting_is_parse_failed(feat, monkeypatch):

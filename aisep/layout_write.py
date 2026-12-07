@@ -85,7 +85,8 @@ def _unsafe(rel, why):
 def _disk(w, rel):
     """The file's bytes (None: no such file), opened without following a link at any level. Any other OSError (the file
     or a directory on its path cannot be read, e.g. its permissions changed after the file set was listed) ->
-    PARSE_FAILED {file, reason: "unreadable", error: the errno name, else the exception class}, never INTERNAL."""
+    PARSE_FAILED {file, reason: "unreadable", error: the errno name, else the exception class}, never INTERNAL; the hint
+    is the remedy for that error, as for an unlistable file set (gitio._REMEDY)."""
     try:
         return gitio.read_file(w, rel)
     except FileNotFoundError:
@@ -94,7 +95,7 @@ def _disk(w, rel):
         raise _unsafe(rel, f"的路径不是普通文件（{e}）") from None
     except OSError as e:
         name = errno.errorcode.get(e.errno, type(e).__name__)
-        raise AisepError("PARSE_FAILED", f"{rel} 读不了（{name}），不写布局", hint="恢复它和上级目录的读权限后重试",
+        raise AisepError("PARSE_FAILED", f"{rel} 读不了（{name}），不写布局", hint=gitio._REMEDY.get(name, gitio._OTHER),
                          details={"file": rel, "reason": "unreadable", "error": name}) from None
 
 
