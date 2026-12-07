@@ -4,7 +4,7 @@ Every file content expected here is hand-written from the format description and
 is checked against the repository itself (all refs, git status, index flags and every file's bytes), not against the tool's answer.
 Calls go through server.logged_call, what on_call_tool runs. Approval records in these repos are written by plain git,
 never by the approval tool."""
-import hashlib, json, os, shutil, subprocess, sys, textwrap
+import hashlib, json, os, shutil, subprocess, sys, textwrap, time
 
 import anyio
 import jsonschema
@@ -1169,8 +1169,8 @@ def test_if_match_unsafe_is_refused_without_saying_what_the_file_is_now(feat, ta
 @pytest.mark.parametrize("hidden", ["ignored", "trustctime-false"])
 def test_a_target_without_read_permission_git_status_does_not_see_is_unreadable(feat, hidden):
     """The target itself mode 000 where git status does not see it (an ignored target; a committed one with
-    core.trustctime false and index stat data that still match): PARSE_FAILED unreadable, not INTERNAL; nothing
-    written."""
+    core.trustctime false, index stat data that still match and not racily clean): PARSE_FAILED unreadable, not
+    INTERNAL; nothing written."""
     if hidden == "ignored":
         with open(os.path.join(feat, ".gitignore"), "a") as f:
             f.write("*.layout.json\n")
@@ -1227,15 +1227,29 @@ def test_an_unreadable_target_is_parse_failed_not_internal(feat, monkeypatch, ex
 
 
 @needs_permissions
-@pytest.mark.parametrize("tracked", [True, False], ids=["committed", "untracked"])
-def test_a_target_without_read_permission_is_a_change_git_status_sees(feat, tracked):
-    """The target itself mode 000, with the right ifMatch, and git status sees it (untracked; committed, its ctime
-    changed so git rereads it and cannot): DIRTY_WORKTREE before it is read."""
+@pytest.mark.parametrize("case", ["committed", "untracked", "racily-clean", "ctime-later-second"])
+def test_a_target_without_read_permission_is_a_change_git_status_sees(feat, case):
+    """The target itself mode 000, with the right ifMatch, and git status sees it: DIRTY_WORKTREE before it is read.
+    untracked; committed just before (racily clean, or core.trustctime true and the ctime changed in a later second:
+    either way git rereads it and cannot); with core.trustctime false and racily clean (the index file's mtime set to
+    the file's); not racily clean (10 s older than the index) and the mode changed in a later second than the ctime the
+    index has, core.trustctime left true."""
+    p = os.path.join(feat, REL)
     put(feat, REL, text(ONE))
-    if tracked:
+    if case == "racily-clean":
+        git(feat, "config", "core.trustctime", "false")
+    if case == "ctime-later-second":
+        past = os.stat(p).st_mtime - 10  # older than the index: not racily clean
+        os.utime(p, (past, past))
+    if case != "untracked":
         commit_all(feat, "layout")
-    before = state(feat)
-    os.chmod(os.path.join(feat, REL), 0)
+    before = state(feat)  # a plain git status: it may write the index, so the index's mtime is set after it
+    if case == "racily-clean":
+        m = os.stat(p).st_mtime_ns
+        os.utime(os.path.join(feat, ".git", "index"), ns=(m, m))
+    if case == "ctime-later-second":  # git compares whole seconds (git 2.54.0, Apple Git-157): wait for the next one
+        time.sleep(os.stat(p).st_ctime_ns // 10**9 + 1.05 - time.time())
+    os.chmod(p, 0)
     try:
         e = err(feat, ifMatch=sha(text(ONE)))
     finally:
