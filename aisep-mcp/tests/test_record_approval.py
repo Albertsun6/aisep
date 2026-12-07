@@ -511,7 +511,8 @@ def test_T26_dirty_unreadable_plus_other_change_hint(t, monkeypatch, kind, reaso
             os.chmod(t.path(AM4), 0o644)
     assert ei.value.code == "DIRTY_WORKTREE", ei.value
     assert ei.value.details == {"files": sorted([AM4, other]), "readErrors": [{"file": AM4, **reason}]}
-    assert "details.readErrors" in ei.value.hint and "先提交或清理" in ei.value.hint, ei.value.hint
+    assert "details.readErrors" in ei.value.hint and "先提交或清理" in ei.value.hint and "details.files" in ei.value.hint, \
+        ei.value.hint
     assert commits(t) == n
 
 
