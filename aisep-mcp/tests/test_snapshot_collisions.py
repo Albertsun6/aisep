@@ -135,6 +135,11 @@ MORE = {
     "tree-then-link": lambda r, b: ({P + "d": ("link", "x"), P + "D/x.ttl": ("file", GOOD)}, (P + "d", P + "D")),
     "case-and-nfd": lambda r, b: ({P + "CAFÉ.ttl": ("file", BAD), P + NFD: ("file", GOOD)},
                                   (P + NFD, P + "CAFÉ.ttl")),
+    # canonically equivalent mark orders (NFD reorders them by combining class before folding: ypogegrammeni folds to
+    # a base letter, iota, and the acute would land on a different letter without the inner NFD)
+    "nfd-mark-order": lambda r, b: ({P + "\u03b1\u0345\u0301.ttl": ("file", BAD),
+                                     P + "\u03b1\u0301\u0345.ttl": ("file", GOOD)},
+                                    (P + "\u03b1\u0345\u0301.ttl", P + "\u03b1\u0301\u0345.ttl")),
     "three-ways": lambda r, b: ({P + "FOO.ttl": ("file", GOOD), P + "Foo.ttl": ("file", GOOD),
                                  P + "foo.ttl": ("file", GOOD)}, (P + "Foo.ttl", P + "FOO.ttl")),
     "bad-first": lambda r, b: ({P + "Zq.ttl": ("file", BAD), P + "zq.ttl": ("file", GOOD)}, (P + "zq.ttl", P + "Zq.ttl")),
