@@ -675,7 +675,8 @@ def test_T43_two_branches_each_one_file_merge_clean(t):
 # ================================================================== step 3 = model_gate, layout files included
 # ADR-019 2026-12-07 补记（批准第 3 步补布局校验）: step 3 runs tools.gate_findings, the checks of model_gate, on the
 # whole repository like mergecheck's evidence gate (model_gate without `model`). Before, it skipped layout.check:
-# a layout file that is a link or not JSON left Approved writing its record with gate PASS.
+# a layout file that is a link or not JSON left Approved writing its record with gate PASS when no other check reported
+# a Violation.
 
 VIEWS = "models/procurement/views/"
 DECL = VIEWS + "procurement-platform-containers.layout.json"  # its view .ttl is in the fixture
