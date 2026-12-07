@@ -485,8 +485,8 @@ def test_strict_loops_alone_are_read(repo, shape, entry):
 
 # Refused although written before its own loop is complete, or itself part of a loop by its text: its way runs through
 # another loop link written before it first. The refused file is the later link. The two ".." shapes take a data filter
-# that resolves the link text as written (CPython 3.12.13, as on a Mac here); from 3.12.14 tarfile resolves the
-# normpath'd text (za0/../zc2 as zc2), so there they are a plain loop and read (CI's 3.12.16).
+# that resolves the link text as written (CPython 3.12.13, measured); from 3.12.14 tarfile resolves the
+# normpath'd text (za0/../zc2 as zc2), so there they are a plain loop and read (3.12.16, measured).
 LOOP_EXCEPTIONS = {
     "after-self": ([("za", "za"), ("zb", "za")], "vendor/zb"),
     "a0-b1-c2": ([("za0", "za0"), ("zb1", "za0/../zc2"), ("zc2", "zb1")], "vendor/zb1"),
