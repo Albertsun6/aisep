@@ -195,7 +195,9 @@ def _record_file(model_iri, rec_local, rec, act_local, act):
 def _dirty(w, head):
     """None when W's model files equal HEAD's exactly (and nothing under models/ is staged); else details. A model file
     that cannot be read (gone between listing and reading, or any other OSError) is never taken as clean: it is listed
-    in details.readErrors and the call is refused like any other difference."""
+    in details.readErrors and the call is refused like any other difference. A file that is a symlink on both sides is
+    equal only when its link text is too (HEAD's 120000 blob against readlink of W's link, byte for byte); reading
+    W's link follows the same readErrors rules."""
     committed = gitio.commit_files(w, head)
     disk, read_errors = {}, []
     for f in gitio.model_files(w):
@@ -206,6 +208,14 @@ def _dirty(w, head):
         except FileNotFoundError:  # deleted after model_files listed it: not on disk
             read_errors.append({"file": f, "reason": "vanished"})
         except OSError as e:  # left out of disk as well; read_errors alone keeps the call refused
+            read_errors.append({"file": f, "reason": "unreadable", "errno": errno.errorcode.get(e.errno, type(e).__name__)})
+    for f in [f for f, v in disk.items() if v == "symlink" and committed.get(f) == "symlink"]:
+        try:
+            if _link_target(w, f) != _head_link_target(w, head, f):
+                disk[f] = "symlink-retargeted"
+        except FileNotFoundError:  # same rules as reading a file above (f is in HEAD, so it is listed either way)
+            read_errors.append({"file": f, "reason": "vanished"})
+        except OSError as e:
             read_errors.append({"file": f, "reason": "unreadable", "errno": errno.errorcode.get(e.errno, type(e).__name__)})
     staged = gitio.git(w, "diff", "--cached", "--name-only", "-z", head, "--", "models/")[1].split("\0")
     staged = [s for s in staged if s]
@@ -222,6 +232,26 @@ def _dirty(w, head):
             details["orphanApproval"] = True
             details["recover"] = _recover(changed[0])
     return details
+
+
+def _link_target(w, f):
+    """Bytes of the symlink W/f itself (readlink, never followed), or None when a parent directory of f is a symlink
+    (the link cannot be reached without following another one: counted as a difference)."""
+    d, name = f.rsplit("/", 1)
+    try:
+        dfd = gitio.open_dir(w, d)
+    except gitio.UnsafeFile:
+        return None
+    try:
+        return os.readlink(os.fsencode(name), dir_fd=dfd)
+    finally:
+        os.close(dfd)
+
+
+def _head_link_target(w, head, f):
+    """Bytes of the 120000 blob of f in head (the committed link target); None when git cannot read it."""
+    rc, out, _ = gitio.git(w, "cat-file", "blob", f"{head}:{f}", binary=True)
+    return out if rc == 0 else None
 
 
 def _write_new(w, rel, data):

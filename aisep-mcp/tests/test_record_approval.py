@@ -546,6 +546,166 @@ def test_T26_dirty_symlinked_ttl_unchanged_shape(t):
     assert approval._dirty(str(t.root), h) == {"files": [AM4]}
 
 
+# step 7 when HEAD's model file is itself a symlink (ADR-019 2026-12-07 补记, 第 7 步符号链接目标): both sides
+# being links is not enough, the link targets are compared too (HEAD: the 120000 blob; W: readlink, never followed)
+
+LINK = "models/procurement/link.ttl"
+
+
+def _linked_feature(t):
+    """feat/x whose head commits LINK -> x.txt (a link .ttl next to two plain text targets)."""
+    feature(t)
+    t.write("models/procurement/x.txt", "x\n")
+    t.write("models/procurement/y.txt", "y\n")
+    os.symlink("x.txt", t.path(LINK))
+    return t.commit_all("a model file that is a symlink")
+
+
+def _relink(t, target):
+    os.remove(t.path(LINK))
+    os.symlink(target, t.path(LINK))
+
+
+def test_T26_dirty_link_retargeted_unstaged(t):
+    """The case of #279: the link now points elsewhere, not staged; git status shows it (M) and step 7 refuses it."""
+    from aisep import approval
+    h = _linked_feature(t)
+    _relink(t, "y.txt")
+    assert t.git("diff", "--name-status", "--", "models/") == f"M\t{LINK}"  # git status: " M"
+    assert t.git("diff", "--cached", "--name-only", h, "--", "models/") == ""  # nothing staged: only the new comparison
+    assert approval._dirty(str(t.root), h) == {"files": [LINK]}
+
+
+@pytest.mark.parametrize("target", ["./x.txt", "/etc/hosts", "nosuch.txt", "x.txt/"])
+def test_T26_dirty_link_target_text_compared_bytewise(t, target):
+    """Compared as link text, like git status: same landing written differently, outside the worktree, dangling, or a
+    trailing slash all differ from the committed "x.txt"."""
+    from aisep import approval
+    h = _linked_feature(t)
+    _relink(t, target)
+    assert t.git("diff", "--name-status", "--", "models/") == f"M\t{LINK}"
+    assert approval._dirty(str(t.root), h) == {"files": [LINK]}
+
+
+def test_T26_dirty_link_retargeted_among_five(t):
+    """Only the retargeted links are listed, wherever they sit among unchanged ones (first, middle, last of five)."""
+    from aisep import approval
+    feature(t)
+    links = [f"models/procurement/l{i}.ttl" for i in range(5)]
+    for i, rel in enumerate(links):
+        t.write(f"models/procurement/t{i}.txt", f"{i}\n")
+        os.symlink(f"t{i}.txt", t.path(rel))
+    h = t.commit_all("five links")
+    assert approval._dirty(str(t.root), h) is None
+    for i in (0, 2, 4):
+        os.remove(t.path(links[i]))
+        os.symlink(f"t{(i + 1) % 5}.txt", t.path(links[i]))
+    assert approval._dirty(str(t.root), h) == {"files": [links[0], links[2], links[4]]}
+
+
+def test_T26_dirty_link_parent_dir_replaced_by_link(t):
+    """W's directory of the link is itself a symlink to a directory outside models/ holding an ordinary a.ttl: read_file
+    says "symlink" for it as for HEAD's link, but the link cannot be read without following another one, so it differs
+    (before this check _dirty returned None: nothing else in models/ changed)."""
+    from aisep import approval
+    feature(t)
+    rel = "models/procurement/sub/a.ttl"
+    t.write("models/procurement/x.txt", "x\n")
+    os.makedirs(t.path("models/procurement/sub"))
+    os.symlink("../x.txt", t.path(rel))
+    h = t.commit_all("a link alone in its directory")
+    outside = t.tmp / "outside"
+    outside.mkdir()
+    (outside / "a.ttl").write_text("not turtle\n")
+    os.remove(t.path(rel))
+    os.rmdir(t.path("models/procurement/sub"))
+    os.symlink(str(outside), t.path("models/procurement/sub"))
+    from aisep import gitio
+    assert rel in gitio.model_files(str(t.root))  # still listed (index + lexists through the parent link)
+    assert approval._dirty(str(t.root), h) == {"files": [rel]}
+
+
+@pytest.mark.parametrize("change", ["link-to-regular", "regular-to-link"])
+def test_T26_dirty_link_kind_change_still_refused(t, change):
+    from aisep import approval
+    if change == "link-to-regular":
+        h = _linked_feature(t)
+        os.remove(t.path(LINK))
+        t.write(LINK, "x\n")
+    else:
+        feature(t)
+        t.write("models/procurement/x.txt", "x\n")
+        t.write(LINK, "x\n")
+        h = t.commit_all("a plain model file")
+        os.remove(t.path(LINK))
+        os.symlink("x.txt", t.path(LINK))
+    assert t.git("diff", "--name-status", "--", "models/") == f"T\t{LINK}"
+    assert approval._dirty(str(t.root), h) == {"files": [LINK]}
+
+
+@pytest.mark.parametrize("fault,reason", [("vanished", {"reason": "vanished"}),
+                                          ("eio", {"reason": "unreadable", "errno": "EIO"}),
+                                          ("einval", {"reason": "unreadable", "errno": "EINVAL"})])
+def test_T26_dirty_link_unreadable_target(t, monkeypatch, fault, reason):
+    """readlink failing after the link was listed and read as a link follows the readErrors rules of reading a file:
+    gone → vanished; any other OSError (EINVAL: no longer a link) → unreadable with its errno name."""
+    from aisep import approval
+    h = _linked_feature(t)
+    orig = os.readlink
+
+    def readlink(path, *, dir_fd=None):
+        if path == os.fsencode("link.ttl") and dir_fd is not None:
+            raise {"vanished": FileNotFoundError(errno.ENOENT, "gone"), "eio": OSError(errno.EIO, "I/O"),
+                   "einval": OSError(errno.EINVAL, "not a link")}[fault]
+        return orig(path, dir_fd=dir_fd)
+    monkeypatch.setattr(os, "readlink", readlink)
+    assert approval._dirty(str(t.root), h) == {"files": [LINK], "readErrors": [{"file": LINK, **reason}]}
+
+
+def test_T26_link_record_approval_whole_call(t):
+    """Whole call, in this test's temporary repository (no record is ever written with a link .ttl in W). A committed
+    link .ttl fails the gate of step 3, so Approved stops there (GATE_FAILED) and never reaches step 7; Rejected needs
+    no PASS and does: retargeting the link (not staged) is now DIRTY_WORKTREE at step 7 (before: passed step 7 and was
+    refused later, PATH_OUTSIDE_ROOT from step 6's read of W); the link left alone passes step 7 (_dirty is None) and
+    is still refused by step 6, unchanged."""
+    from aisep import approval
+    from aisep.errors import AisepError
+    h = _linked_feature(t)
+    _relink(t, "y.txt")
+    n, st = commits(t), t.git("status", "--porcelain")
+    with pytest.raises(AisepError) as ei:
+        approval.governance_record_approval(cfg(t), **kw(t, head=h))
+    assert ei.value.code == "GATE_FAILED", ei.value
+    with pytest.raises(AisepError) as ei:
+        approval.governance_record_approval(cfg(t), **kw(t, head=h, decision="Rejected"))
+    assert ei.value.code == "DIRTY_WORKTREE" and ei.value.details == {"files": [LINK]}, ei.value
+    assert commits(t) == n and t.git("status", "--porcelain") == st
+    _relink(t, "x.txt")
+    assert approval._dirty(str(t.root), h) is None
+    with pytest.raises(AisepError) as ei:
+        approval.governance_record_approval(cfg(t), **kw(t, head=h, decision="Rejected"))
+    assert ei.value.code == "PATH_OUTSIDE_ROOT" and ei.value.details == {"file": LINK}, ei.value
+    assert commits(t) == n and t.git("status", "--porcelain", "--", "models/") == ""
+
+
+def test_T26_link_retargeted_duplicate_now_dirty(t):
+    """The one whole-call result that was a success before: the same Rejected record is already on the branch, so the
+    call returned duplicate: true (nothing written) before reaching step 6. With the link retargeted it is now
+    DIRTY_WORKTREE at step 7; with the link left alone it is still the duplicate answer."""
+    from aisep import approval
+    from aisep.errors import AisepError
+    h = _linked_feature(t)
+    t.approve("GateArchitecture", ["newThing"], evidence=h, decision="Rejected")
+    _relink(t, "y.txt")
+    n = commits(t)
+    with pytest.raises(AisepError) as ei:
+        approval.governance_record_approval(cfg(t), **kw(t, head=h, decision="Rejected"))
+    assert ei.value.code == "DIRTY_WORKTREE" and ei.value.details == {"files": [LINK]}, ei.value
+    _relink(t, "x.txt")
+    r = approval.governance_record_approval(cfg(t), **kw(t, head=h, decision="Rejected"))
+    assert r["duplicate"] is True and commits(t) == n
+
+
 # ================================================================== refusals of the input table (no commit, no file)
 
 @pytest.mark.parametrize("over,code", [
