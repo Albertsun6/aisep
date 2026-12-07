@@ -6,8 +6,12 @@ collidesWith: the earlier one}, before any blob is read or written. Before, a ca
 bytes never committed at that path, which the gate, mergecheck and record_approval step 3 then judged.
 
 The trees are built with git plumbing (mktree -z, paths on stdin), so the commits are the same on every platform and
-no checkout ever holds them; each tree is first checked to hold both spellings (the fixture proves itself)."""
-import dataclasses, json, os, subprocess, sys, tempfile
+no checkout ever holds them; each tree is first checked to hold both spellings (the fixture proves itself).
+
+A path holding a code point the running Python's Unicode data calls unassigned (Cn) is refused the same way, with
+details {file, reason: "path-unassigned-code-point", codePoint}: _fold cannot know what it folds with (the last
+section)."""
+import dataclasses, json, os, subprocess, sys, tempfile, unicodedata
 from datetime import datetime, timezone
 
 import jsonschema
@@ -316,10 +320,15 @@ def test_post_merge_verify_is_check_error(repo):
     assert problems[0]["message"] == f"PARSE_FAILED：{message(m, file, earlier)}"
 
 
-def test_view_set_layout_answers_parse_failed_before_writing(repo, monkeypatch):
+@pytest.mark.parametrize("shape", ["v9", "garay-bad-first"])
+def test_view_set_layout_answers_parse_failed_before_writing(repo, monkeypatch, shape):
     """The layout write loads its branch tip as a snapshot before writing (layout_write.py). No checkout can hold the
     tip's tree on a case-insensitive disk, so the worktree's own cleanliness check is stubbed: the tip is what matters."""
-    tip, file, earlier = collide(repo, "v9")
+    if shape in UNKNOWN:
+        tip, want = unknown_commit(repo, shape), expect(shape)["details"]
+    else:
+        tip, file, earlier = collide(repo, shape)
+        want = refusal(file, earlier)["details"]
     git(repo, "update-ref", "refs/heads/feat", tip)
     git(repo, "symbolic-ref", "HEAD", "refs/heads/feat")
     from aisep import layout_write
@@ -330,7 +339,7 @@ def test_view_set_layout_answers_parse_failed_before_writing(repo, monkeypatch):
                                                                "ifMatch": "absent"})
     jsonschema.validate(r.structured_content, server.TOOLS["view_set_layout"][3])
     assert r.is_error and r.structured_content["error"]["code"] == "PARSE_FAILED", r.structured_content
-    assert r.structured_content["error"]["details"] == refusal(file, earlier)["details"]
+    assert r.structured_content["error"]["details"] == want
     assert git(repo, "rev-parse", "feat") == tip
 
 
@@ -373,3 +382,136 @@ def test_full_case_folding_also_refuses_sharp_s_and_ss(repo):
         with gitio.snapshot(str(repo), c):
             pass
     assert as_raised(e) == refusal(P + "straße.ttl", P + "strasse.ttl")
+
+
+# ---------------------------------------------------------------- code points the running Python does not know
+
+# _fold only knows the running Python's Unicode data (3.12: 15.0). A newer disk folds newer pairs: macOS APFS takes
+# U+10D50 and U+10D70 (Garay, Unicode 16) for one file, and U+0264 with U+A7CB (16) too, while 15.0 folds neither.
+# So a path with a code point that data calls unassigned (Cn) is refused before its _fold key. Each shape gives the
+# answer under such data (`cn`) and under data that knows the code point (`known`: what _fold itself then says,
+# None = read): the commits are the same, the expected answer follows unicodedata, so a newer Python stays checked.
+G0, G1, EXT_I = "\U00010d50", "\U00010d70", "\U0002ebf0"  # Garay small/capital (16.0); a CJK Ext I ideograph (15.1)
+
+
+def unassigned(file, cp):
+    return {"code": "PARSE_FAILED", "details": {"file": file, "reason": "path-unassigned-code-point", "codePoint": cp}}
+
+
+def unassigned_message(c, file, cp):
+    return (f"提交 {c[:7]} 里 {file} 含字符 {cp}，它在运行时 Python 的 Unicode 数据（{unicodedata.unidata_version}）"
+            "里未分配，判断不了它会不会与别的路径只差大小写或 Unicode 规范化，拒绝读取这个提交")
+
+
+UNKNOWN = {  # shape: (spec, the code point that decides, answer if it is Cn, answer if it is known)
+    "garay-bad-first": ({P + G0 + ".ttl": ("file", BAD), P + G1 + ".ttl": ("file", GOOD)}, G0,
+                        unassigned(P + G0 + ".ttl", "U+10D50"), refusal(P + G1 + ".ttl", P + G0 + ".ttl")),
+    "garay-bad-second": ({P + G0 + ".ttl": ("file", GOOD), P + G1 + ".ttl": ("file", BAD)}, G0,
+                         unassigned(P + G0 + ".ttl", "U+10D50"), refusal(P + G1 + ".ttl", P + G0 + ".ttl")),
+    # the old one sorts first and is read as known; the new one is refused at its own entry
+    "old-and-new-code-point": ({P + "\u0264.ttl": ("file", BAD), P + "\ua7cb.ttl": ("file", GOOD)}, "\ua7cb",
+                               unassigned(P + "\ua7cb.ttl", "U+A7CB"), refusal(P + "\ua7cb.ttl", P + "\u0264.ttl")),
+    "in-a-directory": ({P + G0 + "/x.ttl": ("file", BAD), P + G1 + "/x.ttl": ("file", GOOD)}, G0,
+                       unassigned(P + G0, "U+10D50"), refusal(P + G1, P + G0)),
+    # tree order decides which is reported: a plain collision sorting before the unknown code point, or after it
+    "collision-sorts-first": ({P + "AM4.ttl": ("file", BAD), P + "zz" + G0 + ".ttl": ("file", GOOD)}, G0,
+                              refusal(AM4, P + "AM4.ttl"), refusal(AM4, P + "AM4.ttl")),
+    "collision-sorts-later": ({P + "0" + G0 + ".ttl": ("file", GOOD), P + "AM4.ttl": ("file", BAD)}, G0,
+                              unassigned(P + "0" + G0 + ".ttl", "U+10D50"), refusal(AM4, P + "AM4.ttl")),
+    # no twin at all: refused while the data does not know it (a stricter answer than a disk needs), read once it does
+    "no-twin": ({P + EXT_I + ".ttl": ("file", GOOD)}, EXT_I, unassigned(P + EXT_I + ".ttl", "U+2EBF0"), None),
+    # a noncharacter is Cn in every version: always refused, and codePoint is the first unknown one of the path
+    "noncharacter": ({"vendor/x\ufdd0" + G0: ("file", b"x")}, "\ufdd0", unassigned("vendor/x\ufdd0" + G0, "U+FDD0"),
+                     None),
+}
+
+
+def expect(shape):
+    spec, ch, cn, known = UNKNOWN[shape]
+    return cn if unicodedata.category(ch) == "Cn" else known
+
+
+def unknown_commit(repo, shape):
+    c = build(repo, "HEAD", UNKNOWN[shape][0], shape)
+    paths = tree_paths(repo, c)
+    assert all(p in paths for p in UNKNOWN[shape][0]), paths
+    return c
+
+
+@pytest.mark.parametrize("inert", [True, False], ids=["inert", "strict"])
+@pytest.mark.parametrize("shape", UNKNOWN)
+def test_snapshot_refuses_code_points_its_unicode_data_does_not_know(repo, shape, inert):
+    c, want = unknown_commit(repo, shape), expect(shape)
+    if want is None:
+        with gitio.snapshot(str(repo), c, inert_links=inert) as (snap, _):
+            for path in UNKNOWN[shape][0]:
+                with open(os.path.join(snap, path), "rb") as f:
+                    assert f.read() == blob_at(repo, c, path)
+        return
+    with pytest.raises(AisepError) as e:
+        with gitio.snapshot(str(repo), c, inert_links=inert):
+            pass
+    assert as_raised(e) == want
+    d = want["details"]
+    if d["reason"] == "path-unassigned-code-point":
+        assert e.value.message == unassigned_message(c, d["file"], d["codePoint"])
+        assert e.value.hint == (f"把这条路径改名、去掉 {d['codePoint']} 后再提交，"
+                                "或换用 Unicode 数据里已有这个字符的 Python 运行服务")
+    else:
+        assert e.value.message == message(c, d["file"], d["collidesWith"])
+
+
+def test_unknown_code_point_refused_before_any_blob_is_read_or_written(repo, monkeypatch):
+    c, want = unknown_commit(repo, "garay-bad-first"), expect("garay-bad-first")
+    seen, run, mkdtemp = [], subprocess.run, tempfile.mkdtemp
+    monkeypatch.setattr(gitio.subprocess, "run", lambda args, *a, **k: (seen.append(list(args)), run(args, *a, **k))[1])
+    monkeypatch.setattr(gitio.tempfile, "mkdtemp", lambda *a, **k: (seen.append("mkdtemp"), mkdtemp(*a, **k))[1])
+    with pytest.raises(AisepError) as e:
+        with gitio.snapshot(str(repo), c):
+            pass
+    assert as_raised(e) == want
+    assert seen and not [x for x in seen if x == "mkdtemp" or "cat-file" in x], seen
+
+
+@pytest.mark.parametrize("shape", ["garay-bad-first", "garay-bad-second"])
+def test_garay_twins_refused_by_gate_step3_read_tools_and_mergecheck(repo, shape):
+    """The finding's case end to end: before, a case-insensitive APFS wrote both Garay names to one file, the gate,
+    record_approval step 3 (function level), model_check and model_query read it and mergecheck said rc=0."""
+    c, want = unknown_commit(repo, shape), expect(shape)
+    with pytest.raises(AisepError) as e:
+        tools.model_gate(mergecheck.CFG, repo=str(repo), ref=c)
+    assert as_raised(e) == want
+    with pytest.raises(AisepError) as e:
+        with tools.loaded(STRICT, repo=str(repo), ref=c, check=True):
+            pass
+    assert as_raised(e) == want
+    for tool, args in [("model_check", {}), ("model_query", {"sparql": "ASK { ?s ?p ?o }"})]:
+        r = server.call(_cfg(repo), tool, {**args, "ref": c})
+        jsonschema.validate(r.structured_content, server.TOOLS[tool][3])
+        assert r.is_error and r.structured_content["error"]["code"] == "PARSE_FAILED", r.structured_content
+        assert r.structured_content["error"]["details"] == want["details"]
+    git(repo, "update-ref", "refs/heads/feat", c)
+    p = _cli(repo, c)
+    assert p.returncode == 1 and "Traceback" not in p.stderr, p.stderr
+    problems = json.loads(p.stdout)["problems"]
+    assert [x["reason"] for x in problems] == ["check-error"], problems
+    assert problems[0]["message"].startswith("PARSE_FAILED：提交 ")
+
+
+def test_unknown_code_point_only_in_evidence_is_evidence_gate_failed(template, tmp_path):
+    """As test_collision_only_in_evidence_is_evidence_gate_failed, with the Garay twins in the evidence commit."""
+    t = Topo(template, tmp_path)
+    t.checkout("main", new="feat/x")
+    base = t.rev()
+    h = unknown_commit(t.root, "garay-bad-first")
+    want = expect("garay-bad-first")["details"]
+    back = git(t.root, "commit-tree", f"{base}^{{tree}}", "-p", h, "-m", "drop the twins")
+    t.git("update-ref", "refs/heads/feat/x", back)
+    assert t.git("status", "--porcelain") == ""
+    a, _, _ = t.approve("GateArchitecture", ["auditTrail"], evidence=h)
+    problems = mergecheck.merge_check(str(t.root), a, "refs/heads/main", head_ref="feat/x", now=NOW)
+    gate = [p for p in problems if p["reason"] == "evidence-gate-failed"]
+    text = unassigned_message(h, want["file"], want["codePoint"]) if want["reason"] == "path-unassigned-code-point" \
+        else message(h, want["file"], want["collidesWith"])
+    assert len(gate) == 1 and gate[0]["message"] == f"evidence {h[:7]} 跑不了 gate：{text}", problems
+    assert "check-error" not in [p["reason"] for p in problems]
