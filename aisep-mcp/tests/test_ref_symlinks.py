@@ -2,7 +2,7 @@
 is never followed and never turns the whole read into INTERNAL; the answer is the workspace one. Links that leave the
 snapshot from modules/ or vendor/ are still refused, and so is every such link for mergecheck and the approval gate:
 refused with PATH_OUTSIDE_ROOT ({file, reason: "link-outside-snapshot"}), never INTERNAL or a traceback."""
-import dataclasses, json, os, subprocess, sys, tarfile
+import dataclasses, errno, json, os, subprocess, sys, tarfile
 from datetime import datetime, timezone
 
 import jsonschema
@@ -519,3 +519,153 @@ def test_link_through_an_earlier_loop_is_refused_even_inside_its_own_loop(repo, 
         read()
     assert as_raised(e) == refused(file)
     assert e.value.message == f"提交 {c[:7]} 的 {file} {INERT_LOOP if mode == 'inert' else STRICT_LOOP}"
+
+
+# ---------------------------------------------------------------- links leaving by the text written, whatever the Python
+
+OUTSIDE = "是指向快照外的链接，拒绝读取这个提交"
+
+# (links in tree order, the refused file). The helper link a0 is written first; a data filter resolving the committed
+# text through it (CPython 3.12.13, measured) lands inside the snapshot, while the text written (its normpath) leaves.
+# From 3.12.14 tarfile resolves the normpath'd text and refuses these itself, so old_filter stands in for 3.12.13.
+ESCAPES = {
+    "vendor": ([("vendor/a0", "sub/deep"), ("vendor/b", "a0/../../../x")], "vendor/b"),
+    "modules-manifest": ([("modules/zesc/a0", "sub/deep"), ("modules/zesc/metamodel.ttl", "a0/../../../../x.ttl")],
+                         "modules/zesc/metamodel.ttl"),
+    "models": ([("models/procurement/a0", "sub/deep"), ("models/procurement/b.ttl", "a0/../../../../x.ttl")],
+               "models/procurement/b.ttl"),
+    "cross-modules-vendor": ([("modules/a0", "sub/deep"), ("vendor/b", "../modules/a0/../../../x")], "vendor/b"),
+    "parent-of-root": ([("vendor/a0", "sub/deep"), ("vendor/b", "a0/../../..")], "vendor/b"),  # written as ../..
+}
+# Read on 3.12.16 (measured) and so under old_filter too: the text written stays inside the snapshot.
+INSIDE = {
+    "boundary": ([("vendor/a0", "sub/deep"), ("vendor/b", "a0/../../x")], "vendor/b", "../x"),
+    "one-level": ([("vendor/a0", "sub"), ("vendor/b", "a0/../../x")], "vendor/b", "../x"),
+    "root-itself": ([("vendor/b", "..")], "vendor/b", ".."),
+    "dotdot-name": ([("vendor/b", "../..x")], "vendor/b", "../..x"),
+}
+
+
+def put_links_deep(root, links):
+    for rel, to in links:
+        os.makedirs((root / rel).parent, exist_ok=True)
+        os.symlink(to, root / rel)
+
+
+def old_filter(monkeypatch, names, answer="pass"):
+    """tarfile.data_filter answering for the members `names` as CPython 3.12.13 does for ESCAPES: let through with the
+    normpath'd text (what it writes), or (answer="eloop") fail with ELOOP as when the way runs into a loop. Every
+    other member goes to this Python's own filter. Returns the names it answered for, in order."""
+    real, seen = tarfile.data_filter, []
+
+    def fake(m, dest):
+        if m.name not in names:
+            return real(m, dest)
+        seen.append(m.name)
+        if answer == "eloop":
+            raise OSError(errno.ELOOP, "Too many levels of symbolic links", m.name)
+        return m.replace(linkname=os.path.normpath(m.linkname), deep=False)
+    monkeypatch.setattr(tarfile, "data_filter", fake)
+    return seen
+
+
+@pytest.mark.parametrize("mode", ["inert", "strict"])
+@pytest.mark.parametrize("shape", ESCAPES)
+def test_link_leaving_by_its_written_text_is_refused_though_the_data_filter_lets_it_through(repo, monkeypatch, shape,
+                                                                                           mode):
+    links, file = ESCAPES[shape]
+    put_links_deep(repo, links)
+    c = commit_all(repo, "links")
+    seen = old_filter(monkeypatch, {file})
+    if mode == "inert" and file.startswith("models/"):  # written as a link to itself: nothing to refuse
+        with gitio.snapshot(str(repo), c, inert_links=True) as (snap, _):
+            assert os.readlink(os.path.join(snap, file)) == os.path.basename(file)
+        assert seen == [file]
+        return
+    with pytest.raises(AisepError) as e:
+        gitio.snapshot(str(repo), c, inert_links=mode == "inert").__enter__()
+    assert seen == [file]  # the data filter let it through: refused by the check after it
+    assert as_raised(e) == refused(file) and e.value.message == f"提交 {c[:7]} 的 {file} {OUTSIDE}"
+
+
+@pytest.mark.parametrize("entry", ["read-tool", "approval-step3", "mergecheck-gate"])
+@pytest.mark.parametrize("shape", ["vendor", "modules-manifest"])
+def test_link_leaving_by_its_written_text_is_refused_by_every_entry(repo, monkeypatch, shape, entry):
+    links, file = ESCAPES[shape]
+    put_links_deep(repo, links)
+    c = commit_all(repo, "links")
+    seen = old_filter(monkeypatch, {file})
+    with pytest.raises(AisepError) as e:
+        if entry == "read-tool":
+            tools.model_gate(CFG, repo=str(repo), ref=c)
+        else:
+            strict_step3(repo, c) if entry == "approval-step3" else mergecheck._gate(str(repo), c)
+    assert seen and as_raised(e) == refused(file)
+
+
+@pytest.mark.parametrize("mode", ["inert", "strict"])
+@pytest.mark.parametrize("shape", ESCAPES)
+def test_link_leaving_by_its_written_text_is_refused_on_this_python(repo, shape, mode):
+    """No stand-in: whichever filter refuses first (3.12.16: tarfile's; 3.12.13: the check after it), the answer is
+    the same. Tree order swapped too (helper z-prefixed, written after the link; cross-modules-vendor keeps it first,
+    modules/ sorting before vendor/)."""
+    for order in ("helper-first", "helper-last"):
+        links, file = ESCAPES[shape]
+        if order == "helper-last":
+            links = [(rel.replace("/a0", "/za0"), to.replace("a0/", "za0/")) for rel, to in links]
+        put_links_deep(repo, links)
+        c = commit_all(repo, f"links {order}")
+        if mode == "inert" and file.startswith("models/"):
+            with gitio.snapshot(str(repo), c, inert_links=True) as (snap, _):
+                assert os.readlink(os.path.join(snap, file)) == os.path.basename(file)
+        else:
+            with pytest.raises(AisepError) as e:
+                gitio.snapshot(str(repo), c, inert_links=mode == "inert").__enter__()
+            assert as_raised(e) == refused(file) and e.value.message == f"提交 {c[:7]} 的 {file} {OUTSIDE}"
+        git(repo, "rm", "-q", *[rel for rel, _ in links])
+        commit_all(repo, f"drop {order}")
+
+
+@pytest.mark.parametrize("mode", ["inert", "strict"])
+@pytest.mark.parametrize("shape", INSIDE)
+def test_link_whose_written_text_stays_inside_is_read(repo, monkeypatch, shape, mode):
+    links, file, written = INSIDE[shape]
+    put_links_deep(repo, links)
+    c = commit_all(repo, "links")
+    seen = old_filter(monkeypatch, {file})
+    with gitio.snapshot(str(repo), c, inert_links=mode == "inert") as (snap, _):
+        assert os.readlink(os.path.join(snap, file)) == written
+    assert seen == [file]  # reached the check after the data filter, which let it be
+
+
+def test_link_leaving_through_a_loop_is_named_as_leaving(repo, monkeypatch):
+    """A data filter that fails with ELOOP on the way (3.12.13 through za -> za) must not hide that the text written
+    leaves the snapshot: named as leaving, as 3.12.16 does. An ELOOP whose text stays inside is still the loop."""
+    put_links(repo, [("vendor/za", "za"), ("vendor/zb", "za/../../../x"), ("vendor/zc", "za/../zz")])
+    c = commit_all(repo, "links")
+    seen = old_filter(monkeypatch, {"vendor/zb"}, answer="eloop")
+    with pytest.raises(AisepError) as e:
+        gitio.snapshot(str(repo), c).__enter__()
+    assert seen == ["vendor/zb"] and as_raised(e) == refused("vendor/zb")
+    assert e.value.message == f"提交 {c[:7]} 的 vendor/zb {OUTSIDE}"
+    git(repo, "rm", "-q", "vendor/zb")
+    c = commit_all(repo, "drop zb")
+    seen = old_filter(monkeypatch, {"vendor/zc"}, answer="eloop")
+    with pytest.raises(AisepError) as e:
+        gitio.snapshot(str(repo), c).__enter__()
+    assert seen == ["vendor/zc"] and e.value.message == f"提交 {c[:7]} 的 vendor/zc {STRICT_LOOP}"
+
+
+@pytest.mark.parametrize("name,linkname,leaves", [
+    ("b", "..", True), ("b", "x", False), ("b", "", False),  # a link at the top: its directory is the root
+    ("vendor/b/", "../../x", True), ("vendor/b/", "../x", False),  # written at vendor/b, trailing / dropped
+    ("vendor/b", "./../x", False), ("vendor/b", "a0//../../../x", True),
+])
+def test_written_text_is_read_from_the_links_own_directory(tmp_path, monkeypatch, name, linkname, leaves):
+    old_filter(monkeypatch, {name})
+    m = member(name, tarfile.SYMTYPE, linkname)
+    if leaves:
+        with pytest.raises(tarfile.LinkOutsideDestinationError):
+            gitio._refuse_loops(m, str(tmp_path))
+    else:
+        assert gitio._refuse_loops(m, str(tmp_path)).linkname == os.path.normpath(linkname)
