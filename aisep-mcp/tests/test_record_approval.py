@@ -798,4 +798,44 @@ def test_step3_replay_on_bad_layout_head_is_gate_failed_not_duplicate(t):
     assert commits(t) == n
 
 
+# Another check already reports a Violation (ADR-019, the 补记 on step 3's layout check): the three calls were
+# GATE_FAILED / GATE_FAILED / FAIL before and still are; the Violation list and the gate summary also count the layout
+# file's Violation. not-turtle is an L0 failure: gate_findings skips L1-L4 and runs layout.check with model_ok=False
+# (its file checks only); direct-triple keeps L0 passing. model_gate and step 3 share gate_findings, so comparing them
+# would not see a layout finding dropped from both: the rules and the counts per layer are written out.
+OTHER_VIOLATION = {"not-turtle": ("this is not turtle\n", ("L0", None), {"L0": 1, "L1": 1}),
+                   "direct-triple": (PREFIXES + "\n:quoteApproval am4:accesses :quotation .\n", ("L1", None), {"L1": 2})}
+LAYOUT_RULE = {"symlink": "layout-file-mode", "not-json": "layout-json"}
+
+
+@pytest.mark.parametrize("decision", ["Approved", "replay", "Rejected"])
+@pytest.mark.parametrize("kind", list(LAYOUT_RULE))
+@pytest.mark.parametrize("other", list(OTHER_VIOLATION))
+def test_step3_other_violation_and_bad_layout_both_counted(t, other, kind, decision):
+    text, other_finding, by_layer = OTHER_VIOLATION[other]
+    feature(t)
+    t.write("models/procurement/legacy.ttl", text)
+    _put_layout(t, DECL, kind)
+    h = t.commit_all("another Violation and a bad layout file")
+    mg = _strict_gate(t, h)
+    viol = [f for f in mg["findings"] if f["severity"] == "Violation"]
+    want = sorted([other_finding, ("L1", LAYOUT_RULE[kind])], key=repr)
+    assert mg["result"] == "FAIL" and sorted(((f["layer"], f["rule"]) for f in viol), key=repr) == want, viol
+    assert {k: v for k, v in mg["summary"]["violationsByLayer"].items() if v} == by_layer
+    if decision == "replay":  # a record already on the branch for this head: no longer returned as a duplicate
+        t.approve("GateArchitecture", ["newThing"], evidence=h)
+    n = commits(t)
+    if decision == "Rejected":
+        r = ra(t, decision="Rejected", head=h)
+        assert int(commits(t)) == int(n) + 1
+        assert r["gate"]["result"] == "FAIL" and r["gate"]["summary"]["violations"] == 2
+        assert {k: v for k, v in r["gate"]["summary"]["violationsByLayer"].items() if v} == by_layer
+        assert r["gate"] == _no_seconds(mg)
+    else:
+        e = ra_err("GATE_FAILED", t, head=h)
+        assert commits(t) == n
+        assert sorted(((f["layer"], f["rule"]) for f in e.details["findings"]), key=repr) == want
+        assert e.details["findings"] == viol
+
+
 wrap_module(globals())

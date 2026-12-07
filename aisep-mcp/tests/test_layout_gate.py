@@ -237,6 +237,28 @@ def test_model_filter_applies_to_layout_files(repo):
     assert layout_findings(g) == []
 
 
+@pytest.mark.parametrize("raw,want,clean", [
+    (b"not json", [("Violation", "layout-json")], [("Violation", "layout-json")]),
+    (golden("containers-shuffled.input.json"), [("Warning", "layout-unnormalized")], [("Warning", "layout-unnormalized")]),
+    (layout_bytes(CONTAINERS, {P + "procurementPlatform": (0, 0, 300, 300), P + "noSuchElement": (500, 0, 10, 10)}), [],
+     [("Warning", "layout-container-key"), ("Warning", "layout-incomplete"), ("Warning", "layout-orphan")]),
+], ids=["not-json", "unnormalised", "view-checks-only"])
+def test_l0_failure_runs_the_file_checks_only(repo, raw, want, clean):
+    """A .ttl that cannot be parsed (L0): layout.check gets model_ok=False and still runs its file checks (path, mode,
+    JSON, format, view IRI, normal form), so their findings count; the checks against the view (orphans, container keys,
+    incomplete, geometry) are skipped. `clean` is the same file without the L0 failure."""
+    put(repo, CREL, raw)
+    g = T.model_gate(CFG, repo=str(repo))
+    assert sorted((f["severity"], f["rule"]) for f in layout_findings(g)) == clean, layout_findings(g)
+    put(repo, "models/procurement/legacy.ttl", "this is not turtle\n")
+    ws, ref, (rc, out) = gate_both(repo)
+    for g in (ws, ref):
+        assert g["result"] == "FAIL" and [f["rule"] for f in g["findings"] if f["layer"] == "L0"] == [None]
+        assert sorted((f["severity"], f["rule"]) for f in layout_findings(g)) == want, layout_findings(g)
+    assert rc == 1 and sorted(line.split(f" {CREL}:")[0] for line in out.splitlines() if "[layout-" in line) == [
+        f"[{sev}] L1 [{rule}]" for sev, rule in want]
+
+
 def test_ignored_layout_file_is_not_checked(repo):
     put(repo, CREL, b"not json")
     with open(os.path.join(repo, ".gitignore"), "a") as f:
