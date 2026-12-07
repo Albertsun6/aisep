@@ -1,8 +1,9 @@
 """Trees no normal git commit writes (docs/mcp-interface.md §3.3, §5.9): under models/ modules/ vendor/, an entry
-named "", "." or "..", or holding a "/", and an entry not sorted after the one before it (in those trees and the root
-tree) refuse the whole ref-mode read with PARSE_FAILED, details {file, reason: "malformed-tree", problem}, before any
-blob is read or written (gitio.check_tree_shape, after the path-collision check). Read off the raw tree objects as
-git fsck reads them (fsck.c: hasEmptyName, hasDot, hasDotdot, fullPathname, treeNotSorted / verify_ordered).
+named "", "." or "..", or holding a "/", an entry named like one before it in its tree, and an entry not sorted after
+the one before it (in those trees and the root tree) refuse the whole ref-mode read with PARSE_FAILED, details {file,
+reason: "malformed-tree", problem}, before any blob is read or written (gitio.check_tree_shape, after the
+path-collision check, which refuses the same name twice first). Read off the raw tree objects as git fsck reads them
+(fsck.c: hasEmptyName, hasDot, hasDotdot, fullPathname, duplicateEntries, treeNotSorted / verify_ordered).
 
 Before, such a tree let one entry land on another path of the snapshot: a link modules/w -> ../models/procurement
 plus an entry named "w/uml.ttl", or an entry vendor/../models/procurement/uml.ttl, overwrote the committed (bad)
@@ -244,6 +245,7 @@ def as_raised(e):
 
 WHAT = {"empty-name": ("名字为空的树项", "hasEmptyName"), "dot-name": ("名为 . 或 .. 的树项", "hasDot / hasDotdot"),
         "slash-in-name": ("名字里带 / 的树项", "fullPathname"),
+        "duplicate-name": ("与同一棵树里前面一项同名的树项", "duplicateEntries"),
         "unsorted": ("没按 git 的顺序排在前一项之后的树项", "treeNotSorted")}
 
 
@@ -514,6 +516,31 @@ def test_first_malformed_entry_in_stored_order(repo, stored, want):
     assert as_raised(e) == refusal(*want)
 
 
+def test_root_entry_after_the_tree_it_names_is_unsorted(repo):
+    """A tree models and then a root entry models/x: git sorts the tree as "models/", so they tie on "models/" and fsck's
+    verify_ordered calls it unordered; the root's names are not checked, so only the order catches it (git ls-tree --
+    models lists no root entry named models/x, so no path-collision either)."""
+    b = Base(repo, git(repo, "rev-parse", "main"))
+    c = b.commit(root=put(repo, b.root, F(repo, b"models/x", b"x")))
+    with pytest.raises(AisepError) as e:
+        with gitio.snapshot(str(repo), c):
+            pass
+    assert as_raised(e) == refusal("models/x", "unsorted")
+
+
+def test_a_missing_tree_object_is_internal_not_malformed(repo):
+    """A tree the object store does not hold is not a malformed tree: INTERNAL, and mergecheck raises it rather than
+    recording a problem (the CLI's own handling of an internal error, as before)."""
+    b = Base(repo, git(repo, "rev-parse", "main"))
+    c = b.commit(models="1" * 40)
+    with pytest.raises(AisepError) as e:
+        gitio.check_tree_shape(str(repo), c)
+    assert e.value.code == "INTERNAL" and e.value.details == {"commit": c}
+    with pytest.raises(AisepError) as e:
+        mergecheck._malformed(str(repo), c)
+    assert e.value.code == "INTERNAL"
+
+
 # ---------------------------------------------------------------- what is not refused
 
 def test_main_is_read_as_before(repo):
@@ -542,25 +569,92 @@ def test_well_formed_trees_are_read(repo, name, inert):
         assert os.path.isfile(os.path.join(snap, UML)) and "models/procurement/uml.ttl" in files
 
 
-def test_same_name_twice_is_left_to_path_collision(repo):
-    """git fsck's duplicateEntries is not this check's: a link w and a tree w of modules/ (no "/" in a name) is the
-    snapshot's path-collision, and mergecheck does not report it on the PR head (§3.3: path-collision's 口径)."""
+# ---------------------------------------------------------------- the same name twice (git fsck: duplicateEntries)
+# git's index keeps one entry per path (the last), so git merge, write-tree and checkout read another tree than the
+# commit's own: mergecheck's merge result held one of the two, and git show <commit>:<path> gives the first. Before,
+# mergecheck passed such a PR head (rc=0, also after the merge); snapshot refused it as a path-collision, as it does now.
+
+def _dup_link_and_tree(b):  # a link w and a tree w of modules/ (next to each other; no "/" in a name)
+    r = b.repo
+    md = put(r, b.modules, L(r, b"w", "../models/procurement"))
+    md = tree(r, ents(r, md) + [T(b"w", tree(r, [F(r, b"uml.ttl", b.good)]))])
+    return b.commit(models=b.models_bad, modules=md), "modules/w"
+
+
+def _dup_blobs(first, second):
+    def build(b):
+        r = b.repo
+        es = [e for e in ents(r, b.proc) if e[1] != b"uml.ttl"]
+        proc = tree(r, es + [F(r, b"uml.ttl", first(b)), F(r, b"uml.ttl", second(b))])  # sorted() keeps their order
+        return b.commit(models=put(r, b.models, T(b"procurement", proc))), "models/procurement/uml.ttl"
+    return build
+
+
+def _dup_not_adjacent(b):  # uml.ttl, uml.ttl.x, uml.ttl/ is git's order: the two of the same name are not neighbours
+    r = b.repo
+    es = [e for e in ents(r, b.proc) if e[1] != b"uml.ttl"]
+    proc = tree(r, es + [F(r, b"uml.ttl", b.bad), F(r, b"uml.ttl.x", b"x"),
+                         T(b"uml.ttl", tree(r, [F(r, b"y", b"y")]))])
+    return b.commit(models=put(r, b.models, T(b"procurement", proc))), "models/procurement/uml.ttl"
+
+
+def _dup_root_models(b):  # models (BAD uml.ttl) then models (as on main) in the root tree
+    r = b.repo
+    rt = tree(r, [e for e in ents(r, b.root) if e[1] != b"models"] + [T(b"models", b.models_bad),
+                                                                         T(b"models", b.models)])
+    return b.commit(root=rt), "models"
+
+
+DUPS = {"link-and-tree": _dup_link_and_tree, "blobs-bad-then-good": _dup_blobs(lambda b: b.bad, lambda b: b.good),
+        "blobs-good-then-bad": _dup_blobs(lambda b: b.good, lambda b: b.bad), "not-adjacent": _dup_not_adjacent,
+        "root-models-twice": _dup_root_models}
+
+
+@pytest.mark.parametrize("name", DUPS)
+def test_same_name_twice_is_a_path_collision_in_the_snapshot_and_malformed_on_the_pr_head(repo, name):
+    b = Base(repo, git(repo, "rev-parse", "main"))
+    c, file = DUPS[name](b)
+    for inert in (True, False):
+        with pytest.raises(AisepError) as e:
+            with gitio.snapshot(str(repo), c, inert_links=inert):
+                pass
+        assert e.value.code == "PARSE_FAILED" and e.value.details["reason"] == "path-collision", e.value.details
+    with pytest.raises(AisepError) as e:
+        gitio.check_tree_shape(str(repo), c)
+    assert as_raised(e) == refusal(file, "duplicate-name")
+    p = _cli(repo, "--pr-head", c, "--target", b.c)
+    assert p.returncode == 1 and _problems(p) == [malformed(c, file, "duplicate-name")], p.stdout
+
+
+def test_same_name_twice_two_step_and_after_the_merge(repo):
+    """PR1 brings only the link w and tree w of modules/ (rc=0 before, and every later read of main refused); a PR head
+    whose models/procurement holds BAD then GOOD uml.ttl, merged the way git merge-tree (ort) merges it, keeps both
+    entries in M (git show M:<path> gives BAD, a checkout GOOD): --post-merge was rc=0 before."""
     b = Base(repo, git(repo, "rev-parse", "main"))
     md = put(repo, b.modules, L(repo, b"w", "../models/procurement"))
     md = tree(repo, ents(repo, md) + [T(b"w", tree(repo, [F(repo, b"uml.ttl", b.good)]))])
-    c = b.commit(models=b.models_bad, modules=md)
-    gitio.check_tree_shape(str(repo), c)
-    with pytest.raises(AisepError) as e:
-        with gitio.snapshot(str(repo), c):
-            pass
-    assert e.value.details == {"file": "modules/w", "reason": "path-collision", "collidesWith": "modules/w"}
-    assert mergecheck._malformed(str(repo), c) == []
+    h1 = b.commit(modules=md, msg="PR1")
+    p1 = _cli(repo, "--pr-head", h1, "--target", b.c)
+    assert p1.returncode == 1 and _problems(p1) == [malformed(h1, "modules/w", "duplicate-name")]
+    h, file = DUPS["blobs-bad-then-good"](b)
+    m_tree = git(repo, "merge-tree", "--write-tree", b.c, h)
+    kept = [x for x in git(repo, "ls-tree", f"{m_tree}:models/procurement").splitlines() if x.endswith("\tuml.ttl")]
+    assert len(kept) == 2, kept  # merge-tree keeps both entries
+    m = git(repo, "commit-tree", m_tree, "-p", b.c, "-p", h, "-m", "merge")
+    assert _run(repo, "show", f"{m}:{UML}") == b.bad
+    p = _cli(repo, "--pr-head", h, "--post-merge", m, "--t-used", b.c)
+    assert p.returncode == 1 and _problems(p) == [malformed(h, file, "duplicate-name"),
+                                                  malformed(m, file, "duplicate-name")], p.stdout
 
 
 def test_root_names_outside_the_three_dirs_are_not_checked(repo):
-    """Only the root's order is checked: a root entry named "zz/x" or "." (git fsck: fullPathname, hasDot) is no path
-    ls-tree -- models modules vendor lists, so it is never written to the snapshot."""
+    """Of the root tree only the order and models, modules, vendor twice are checked: a root entry named "zz/x" or "."
+    (git fsck: fullPathname, hasDot), or zz twice (duplicateEntries), is no path ls-tree -- models modules vendor
+    lists, so it is never written to the snapshot."""
     b = Base(repo, git(repo, "rev-parse", "main"))
-    c = b.commit(root=put(repo, b.root, F(repo, b"zz/x", b"x"), T(b".", tree(repo, [F(repo, b"y", b"y")]))))
+    rt = put(repo, b.root, F(repo, b"zz/x", b"x"), T(b".", tree(repo, [F(repo, b"y", b"y")])))
+    rt = tree(repo, ents(repo, rt) + [F(repo, b"zz", b"1"), F(repo, b"zz", b"2")])  # the same root name twice, too
+    c = b.commit(root=rt)
+    gitio.check_tree_shape(str(repo), c)
     with gitio.snapshot(str(repo), c) as (snap, files):
         assert "models/procurement/uml.ttl" in files and not os.path.exists(os.path.join(snap, "zz"))

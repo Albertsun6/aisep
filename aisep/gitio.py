@@ -434,12 +434,13 @@ def _fold(path):
 SNAPSHOT_DIRS = (b"models", b"modules", b"vendor")
 _MALFORMED = {"empty-name": ("名字为空的树项", "hasEmptyName"), "dot-name": ("名为 . 或 .. 的树项", "hasDot / hasDotdot"),
               "slash-in-name": ("名字里带 / 的树项", "fullPathname"),
+              "duplicate-name": ("与同一棵树里前面一项同名的树项", "duplicateEntries"),
               "unsorted": ("没按 git 的顺序排在前一项之后的树项", "treeNotSorted")}
 
 
 def _unordered(m1, n1, m2, n2):
     """git fsck's verify_ordered (fsck.c) for two neighbouring entries: a tree's name compares as if it ended in "/".
-    The same name twice (fsck's duplicateEntries) is not reported here: snapshot refuses it as a path-collision."""
+    The same name twice (fsck's duplicateEntries) is not reported here: check_tree_shape looks for it by name."""
     k = min(len(n1), len(n2))
     if n1[:k] != n2[:k]:
         return n1[:k] > n2[:k]
@@ -453,13 +454,16 @@ def _unordered(m1, n1, m2, n2):
 def check_tree_shape(repo, commit):
     """Refuse a tree no normal git commit writes, read off the raw tree objects as git fsck reads them (fsck.c
     fsck_tree): under models/ modules/ vendor/, an entry whose name is empty (hasEmptyName), . or .. (hasDot,
-    hasDotdot) or holds a / (fullPathname), and in those trees and the root tree, an entry not sorted after the one
-    before it (treeNotSorted, verify_ordered). PARSE_FAILED, details {file, reason: "malformed-tree", problem:
-    "empty-name" | "dot-name" | "slash-in-name" | "unsorted"} for the first such entry, trees walked depth first in
+    hasDotdot) or holds a / (fullPathname), an entry named like one before it in the same tree, next to it or not
+    (duplicateEntries; in the root tree only for models, modules, vendor), and in those trees and the root tree, an
+    entry not sorted after the one before it (treeNotSorted, verify_ordered). PARSE_FAILED, details {file, reason:
+    "malformed-tree", problem: "empty-name" | "dot-name" | "slash-in-name" | "duplicate-name" | "unsorted"} for the
+    first such entry, trees walked depth first in
     stored order (git ls-tree -r's order); file is the entry's path as ls-tree prints it. Such names let one tree
     entry land, through a link or a .. step, on another path of the snapshot (a model file overwritten by bytes not
     committed there), and an unsorted root hides models/ modules/ vendor/ from ls-tree's pathspec; a parent that is
-    not a tree only comes from a name holding a /. Same name twice is left to the path-collision check (snapshot).
+    not a tree only comes from a name holding a /. The same name twice is what git's index keeps one of (the last),
+    so git merge and checkout read other bytes than git show; snapshot refuses it as a path-collision first.
     Reads tree objects only, never a blob; the file system plays no part."""
     with subprocess.Popen([*GIT, "-C", repo, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as p:
@@ -479,9 +483,9 @@ def check_tree_shape(repo, commit):
             return out
 
         try:
-            stack = [(None, iter(entries(f"{commit}^{{tree}}")), None)]
+            stack = [(None, iter(entries(f"{commit}^{{tree}}")), None, set())]
             while stack:
-                path, it, prev = stack[-1]
+                path, it, prev, seen = stack[-1]
                 ent = next(it, None)
                 if ent is None:
                     stack.pop()
@@ -490,6 +494,8 @@ def check_tree_shape(repo, commit):
                 where = name if path is None else path + b"/" + name
                 problem = (None if path is None else "empty-name" if not name else "dot-name" if name in (b".", b"..")
                            else "slash-in-name" if b"/" in name else None)
+                if problem is None and name in seen and (path is not None or name in SNAPSHOT_DIRS):
+                    problem = "duplicate-name"
                 if problem is None and prev is not None and _unordered(*prev, mode, name):
                     problem = "unsorted"
                 if problem:
@@ -498,9 +504,10 @@ def check_tree_shape(repo, commit):
                                      "git 正常提交写不出这样的树，拒绝读取这个提交",
                                      hint="用 git 正常提交重建这棵树（检出后重新 git add、git commit），不要用 git 底层命令拼树",
                                      details={"file": file, "reason": "malformed-tree", "problem": problem})
-                stack[-1] = (path, it, (mode, name))
+                seen.add(name)
+                stack[-1] = (path, it, (mode, name), seen)
                 if stat.S_ISDIR(mode) and (path is not None or name in SNAPSHOT_DIRS):
-                    stack.append((where, iter(entries(oid)), None))
+                    stack.append((where, iter(entries(oid)), None, set()))
         finally:
             p.stdin.close()
 
