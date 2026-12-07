@@ -364,7 +364,8 @@ def _refuse_loops(member, dest):
     Where it is written is the directory of the name the running data filter gives it (CPython 3.12.16 normpaths a
     name holding '..', 3.12.13 keeps the name as committed), taken on disk (its realpath, among the members written so
     far): in a crafted tree (an entry named p/q, '.' or '..', next to a link p -> .) the name runs through a link and
-    the link lands elsewhere than its name says. On 3.12.16 these are the start and the text of its own
+    the link lands elsewhere than its name says (snapshot refuses such trees before extracting since check_tree_shape;
+    this check stays as the layer after it). On 3.12.16 these are the start and the text of its own
     _get_filtered_attrs (link_dir of the normpath'd name, normalized), and the outcome is as without this check
     (measured, messages included). 3.12.13 resolves the text as committed, through links already written, and let
     a0 -> sub/deep, b -> a0/../../../x through, written as ../../x; it is refused here. On ELOOP, where the link would
@@ -430,6 +431,80 @@ def _fold(path):
     return unicodedata.normalize("NFD", unicodedata.normalize("NFD", path).casefold())
 
 
+SNAPSHOT_DIRS = (b"models", b"modules", b"vendor")
+_MALFORMED = {"empty-name": ("名字为空的树项", "hasEmptyName"), "dot-name": ("名为 . 或 .. 的树项", "hasDot / hasDotdot"),
+              "slash-in-name": ("名字里带 / 的树项", "fullPathname"),
+              "unsorted": ("没按 git 的顺序排在前一项之后的树项", "treeNotSorted")}
+
+
+def _unordered(m1, n1, m2, n2):
+    """git fsck's verify_ordered (fsck.c) for two neighbouring entries: a tree's name compares as if it ended in "/".
+    The same name twice (fsck's duplicateEntries) is not reported here: snapshot refuses it as a path-collision."""
+    k = min(len(n1), len(n2))
+    if n1[:k] != n2[:k]:
+        return n1[:k] > n2[:k]
+    if len(n1) == len(n2):
+        return False
+    c1 = n1[k:k + 1] or (b"/" if stat.S_ISDIR(m1) else b"")
+    c2 = n2[k:k + 1] or (b"/" if stat.S_ISDIR(m2) else b"")
+    return not c1 < c2
+
+
+def check_tree_shape(repo, commit):
+    """Refuse a tree no normal git commit writes, read off the raw tree objects as git fsck reads them (fsck.c
+    fsck_tree): under models/ modules/ vendor/, an entry whose name is empty (hasEmptyName), . or .. (hasDot,
+    hasDotdot) or holds a / (fullPathname), and in those trees and the root tree, an entry not sorted after the one
+    before it (treeNotSorted, verify_ordered). PARSE_FAILED, details {file, reason: "malformed-tree", problem:
+    "empty-name" | "dot-name" | "slash-in-name" | "unsorted"} for the first such entry, trees walked depth first in
+    stored order (git ls-tree -r's order); file is the entry's path as ls-tree prints it. Such names let one tree
+    entry land, through a link or a .. step, on another path of the snapshot (a model file overwritten by bytes not
+    committed there), and an unsorted root hides models/ modules/ vendor/ from ls-tree's pathspec; a parent that is
+    not a tree only comes from a name holding a /. Same name twice is left to the path-collision check (snapshot).
+    Reads tree objects only, never a blob; the file system plays no part."""
+    with subprocess.Popen([*GIT, "-C", repo, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as p:
+        def entries(name):
+            p.stdin.write(name.encode() + b"\n")
+            p.stdin.flush()
+            head = p.stdout.readline().split()
+            if len(head) != 3 or head[1] != b"tree":
+                raise AisepError("INTERNAL", f"读不了提交 {commit[:7]} 的树对象 {name}", hint="补齐本仓库的对象（git fetch）后重试",
+                                 details={"commit": commit})
+            data, size, out, i = p.stdout.read(int(head[2]) + 1)[:-1], len(head[0]) // 2, [], 0
+            while i < len(data):
+                sp = data.index(b" ", i)
+                nul = data.index(b"\0", sp)
+                out.append((int(data[i:sp], 8), data[sp + 1:nul], data[nul + 1:nul + 1 + size].hex()))
+                i = nul + 1 + size
+            return out
+
+        try:
+            stack = [(None, iter(entries(f"{commit}^{{tree}}")), None)]
+            while stack:
+                path, it, prev = stack[-1]
+                ent = next(it, None)
+                if ent is None:
+                    stack.pop()
+                    continue
+                mode, name, oid = ent
+                where = name if path is None else path + b"/" + name
+                problem = (None if path is None else "empty-name" if not name else "dot-name" if name in (b".", b"..")
+                           else "slash-in-name" if b"/" in name else None)
+                if problem is None and prev is not None and _unordered(*prev, mode, name):
+                    problem = "unsorted"
+                if problem:
+                    file, (what, msgid) = os.fsdecode(where), _MALFORMED[problem]
+                    raise AisepError("PARSE_FAILED", f"提交 {commit[:7]} 的树里 {file} 是{what}（git fsck 报 {msgid}），"
+                                     "git 正常提交写不出这样的树，拒绝读取这个提交",
+                                     hint="用 git 正常提交重建这棵树（检出后重新 git add、git commit），不要用 git 底层命令拼树",
+                                     details={"file": file, "reason": "malformed-tree", "problem": problem})
+                stack[-1] = (path, it, (mode, name))
+                if stat.S_ISDIR(mode) and (path is not None or name in SNAPSHOT_DIRS):
+                    stack.append((where, iter(entries(oid)), None))
+        finally:
+            p.stdin.close()
+
+
 @contextlib.contextmanager
 def snapshot(repo, commit, inert_links=False):
     """Materialise models/ modules/ vendor/ of `commit` into a temp dir (deleted on exit). Yields (dir, model files
@@ -449,6 +524,11 @@ def snapshot(repo, commit, inert_links=False):
     folds with (Unicode's case pair stability policy: two characters of one version that are no case pair never
     become one later); codePoint is the first such code point of that path. The check does not look at the file system: every platform refuses
     alike under one unicodedata.unidata_version.
+    When neither is found, a tree no normal git commit writes (check_tree_shape: an entry named "", "." or "..", or
+    holding a "/", or not sorted) refuses the whole commit, still before any blob is read or written, in both modes:
+    PARSE_FAILED, details {file, reason: "malformed-tree", problem}; so does a tree git ls-tree itself cannot list (an
+    empty name). Before, such an entry could land on another path of the snapshot (a committed model file overwritten
+    through a link or a .. step) or crash the extraction.
     Every file is the blob's bytes as committed: no checkout or export attribute applies."""
     rc, out, err = git(repo, "ls-tree", "-z", "--name-only", commit, "--", "models", "modules", "vendor")
     if rc != 0:
@@ -462,6 +542,7 @@ def snapshot(repo, commit, inert_links=False):
     files = sorted(p for p in out.split("\0") if p.endswith(".ttl"))
     rc, out, err = git(repo, "ls-tree", "-r", "-t", "-z", commit, "--", *present, binary=True)
     if rc != 0:
+        check_tree_shape(repo, commit)  # git ls-tree dies on an empty name: refused as a malformed tree
         raise AisepError("INTERNAL", f"git ls-tree {commit[:7]} 失败：{err.decode(errors='replace').strip()}")
     entries = []
     for rec in out.split(b"\0"):
@@ -487,6 +568,7 @@ def snapshot(repo, commit, inert_links=False):
                              hint="把其中一条改名或删掉，去掉只差大小写或 Unicode 规范化的路径后再提交",
                              details={"file": path, "reason": "path-collision", "collidesWith": earlier})
         seen[key] = path
+    check_tree_shape(repo, commit)
     p = subprocess.run([*GIT, "-C", repo, "cat-file", "--batch"], capture_output=True,
                        input="".join(f"{oid}\n" for _, typ, oid, _ in entries if typ == "blob").encode())
     buf, pos, packed = p.stdout, 0, io.BytesIO()

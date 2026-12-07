@@ -673,6 +673,13 @@ def test_written_text_is_read_from_the_links_own_directory(tmp_path, monkeypatch
 
 
 # ---------------------------------------------------------------- crafted trees: a link's directory runs through a link
+# Since gitio.check_tree_shape, snapshot refuses every crafted tree below (a name holding '/' or named '.' or '..')
+# before extracting anything (PARSE_FAILED, reason "malformed-tree": test_crafted_trees_are_malformed_first). The
+# tests here switch that check off (behind_the_shape_check) to keep guarding the layer after it, _refuse_loops.
+
+def behind_the_shape_check(monkeypatch):
+    monkeypatch.setattr(gitio, "check_tree_shape", lambda repo, commit: None)
+
 
 def raw_tree(repo, entries):
     """A tree object as given (git hash-object --literally): names may hold '/' or be '.' or '..', which git's own
@@ -715,6 +722,7 @@ CRAFTED = {
 @pytest.mark.parametrize("mode", ["inert", "strict"])
 @pytest.mark.parametrize("shape", CRAFTED)
 def test_link_under_a_crafted_name_is_refused_from_where_it_is_written(repo, monkeypatch, shape, mode):
+    behind_the_shape_check(monkeypatch)
     top, extra, file = CRAFTED[shape]
     c = crafted(repo, top, extra)
     seen = old_filter(monkeypatch, {file})
@@ -726,7 +734,8 @@ def test_link_under_a_crafted_name_is_refused_from_where_it_is_written(repo, mon
 
 @pytest.mark.parametrize("mode", ["inert", "strict"])
 @pytest.mark.parametrize("shape", CRAFTED)
-def test_link_under_a_crafted_name_is_refused_on_this_python(repo, shape, mode):
+def test_link_under_a_crafted_name_is_refused_on_this_python(repo, monkeypatch, shape, mode):
+    behind_the_shape_check(monkeypatch)
     top, extra, file = CRAFTED[shape]
     c = crafted(repo, top, extra)
     with pytest.raises(AisepError) as e:
@@ -737,6 +746,7 @@ def test_link_under_a_crafted_name_is_refused_on_this_python(repo, shape, mode):
 @pytest.mark.parametrize("stand_in", [True, False])
 def test_link_under_a_crafted_name_landing_deeper_is_read(repo, monkeypatch, stand_in):
     """zp -> zs/deeper puts zp/q/zb two levels down: its text leaves from the name, not from where it is written."""
+    behind_the_shape_check(monkeypatch)
     c = crafted(repo, "vendor", [(DIR, "zs", [(DIR, "deeper", [("100644", "k", b"k\n")])]), (SYM, "zp", b"zs/deeper"),
                                  (DIR, "zp/q", [(SYM, "zb", b"../../../../x")])])
     seen = old_filter(monkeypatch, {"vendor/zp/q/zb"}) if stand_in else None
@@ -772,7 +782,8 @@ NAME_DOTDOT = {
 
 @pytest.mark.parametrize("shape,mode", [(s, m) for s in NAME_DOTDOT for m in ("inert", "strict")
                                         if not (s.endswith("models") and m == "inert")])  # inert: links to themselves
-def test_link_under_a_name_with_dotdot_is_checked_from_where_it_is_written(repo, tmp_path, shape, mode):
+def test_link_under_a_name_with_dotdot_is_checked_from_where_it_is_written(repo, tmp_path, monkeypatch, shape, mode):
+    behind_the_shape_check(monkeypatch)
     top, extra, file, written, text = NAME_DOTDOT[shape]
     c = crafted(repo, top, extra)
     if filter_writes_normalized_name(tmp_path):  # 3.12.16 (CI): read, the link inside the snapshot
@@ -787,9 +798,10 @@ def test_link_under_a_name_with_dotdot_is_checked_from_where_it_is_written(repo,
 
 
 @pytest.mark.parametrize("mode", ["inert", "strict"])
-def test_link_into_a_loop_from_where_it_is_written_is_named_as_a_loop(repo, tmp_path, mode):
+def test_link_into_a_loop_from_where_it_is_written_is_named_as_a_loop(repo, tmp_path, monkeypatch, mode):
     """Written at vendor/zq/zb (3.12.16), its text runs into za -> za: a loop, not leaving, though from the name as
     committed (through zd -> .) the same text would leave. 3.12.13 refuses it as leaving itself, as before."""
+    behind_the_shape_check(monkeypatch)
     file = "vendor/zd/../zq/zb"
     c = crafted(repo, "vendor", [(SYM, "za", b"za"), (SYM, "zd", b"."),
                                  (DIR, "zd/..", [(DIR, "zq", [(SYM, "zb", b"../../vendor/za/y")])])])
@@ -802,11 +814,35 @@ def test_link_into_a_loop_from_where_it_is_written_is_named_as_a_loop(repo, tmp_
 
 @pytest.mark.parametrize("mode", ["inert", "strict"])
 @pytest.mark.parametrize("text", ["x", "../../../x"])  # the second leaves from zp/zb's name as committed
-def test_link_whose_own_name_runs_into_a_loop_is_refused_as_a_loop(repo, mode, text):
+def test_link_whose_own_name_runs_into_a_loop_is_refused_as_a_loop(repo, monkeypatch, mode, text):
     """zp -> zp, then a link named zp/zb: the data filter cannot place it (ELOOP), nor say where it would write it, so
     there is nowhere to check its text from and it is the loop, whatever the text (as without the check after it)."""
+    behind_the_shape_check(monkeypatch)
     c = crafted(repo, "vendor", [(SYM, "zp", b"zp"), (SYM, "zp/zb", text.encode())])
     with pytest.raises(AisepError) as e:
         gitio.snapshot(str(repo), c, inert_links=mode == "inert").__enter__()
     assert as_raised(e) == refused("vendor/zp/zb")
     assert e.value.message == f"提交 {c[:7]} 的 vendor/zp/zb {INERT_LOOP if mode == 'inert' else STRICT_LOOP}"
+
+
+# the first problem in stored order: crafted() appends after the tree's own entries, so zd after zp is unsorted
+CRAFTED_FIRST = {"slash-in-name": "slash-in-name", "dot-name": "dot-name", "dotdot-name": "unsorted",
+                 "slash-in-name-modules": "slash-in-name"}
+FIRST = {**{f"crafted-{k}": (top, extra, CRAFTED_FIRST[k]) for k, (top, extra, _) in CRAFTED.items()},
+         **{f"name-dotdot-{k}": (v[0], v[1], "slash-in-name") for k, v in NAME_DOTDOT.items()},
+         "loop-from-where-written": ("vendor", [(SYM, "za", b"za"), (SYM, "zd", b"."),
+                                                (DIR, "zd/..", [(DIR, "zq", [(SYM, "zb", b"../../vendor/za/y")])])],
+                                     "slash-in-name"),
+         "own-name-into-a-loop": ("vendor", [(SYM, "zp", b"zp"), (SYM, "zp/zb", b"x")], "slash-in-name")}
+
+
+@pytest.mark.parametrize("mode", ["inert", "strict"])
+@pytest.mark.parametrize("shape", FIRST)
+def test_crafted_trees_are_malformed_first(repo, shape, mode):
+    """Without behind_the_shape_check: the same crafted trees never reach the extraction (§3.3 malformed-tree)."""
+    top, extra, problem = FIRST[shape]
+    c = crafted(repo, top, extra)
+    with pytest.raises(AisepError) as e:
+        gitio.snapshot(str(repo), c, inert_links=mode == "inert").__enter__()
+    assert e.value.code == "PARSE_FAILED" and e.value.details["reason"] == "malformed-tree", e.value.details
+    assert e.value.details["problem"] == problem
