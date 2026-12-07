@@ -553,13 +553,14 @@ def put_links_deep(root, links):
 
 
 def old_filter(monkeypatch, names, answer="pass"):
-    """tarfile.data_filter answering for the members `names` as CPython 3.12.13 does for ESCAPES: let through with the
+    """tarfile.data_filter answering for the links `names` as CPython 3.12.13 does for ESCAPES: let through with the
     normpath'd text (what it writes), or (answer="eloop") fail with ELOOP as when the way runs into a loop. Every
-    other member goes to this Python's own filter. Returns the names it answered for, in order."""
+    other member goes to this Python's own filter, and so does the check's own question where a link that failed
+    would be written (asked as for a regular file). Returns the names it answered for, in order."""
     real, seen = tarfile.data_filter, []
 
     def fake(m, dest):
-        if m.name not in names:
+        if m.name not in names or not m.issym():
             return real(m, dest)
         seen.append(m.name)
         if answer == "eloop":
@@ -742,3 +743,68 @@ def test_link_under_a_crafted_name_landing_deeper_is_read(repo, monkeypatch, sta
     with gitio.snapshot(str(repo), c) as (snap, _):
         assert os.readlink(os.path.join(snap, "vendor/zs/deeper/q/zb")) == "../../../../x"
     assert seen in (None, ["vendor/zp/q/zb"])
+
+
+# ---------------------------------------------------------------- crafted names holding '..' after a link
+
+def filter_writes_normalized_name(tmp_path):
+    """Whether this Python's tarfile.data_filter writes a member named a/../b at b (its normpath) or as named."""
+    d = tmp_path / "filter-probe"
+    d.mkdir()
+    return tarfile.data_filter(member("a/../b", tarfile.REGTYPE), str(d)).name == "b"
+
+
+# (tree, entries appended, the member's name, where a filter that normpaths the name writes it, its text). Measured:
+# CPython 3.12.16's data filter writes the link at the normpath'd name, inside the snapshot, and the read goes on; the
+# check after it starts from there too. 3.12.13's writes it as named, through zd (-> . or ..), and refuses these itself
+# (the text leaves from there), as it did before that check.
+NAME_DOTDOT = {
+    "dot": ("vendor", [(SYM, "zd", b"."), (DIR, "zd/..", [(DIR, "zq", [(SYM, "zb", b"../../x")])])],
+            "vendor/zd/../zq/zb", "vendor/zq/zb", "../../x"),
+    "dotdot": ("vendor", [(DIR, "zs", [(SYM, "zd", b".."), (DIR, "zd/..", [(DIR, "zp", [(SYM, "zb", b"../../../x")])])])],
+               "vendor/zs/zd/../zp/zb", "vendor/zs/zp/zb", "../../../x"),
+    "dot-modules": ("modules", [(SYM, "zd", b"."), (DIR, "zd/..", [(DIR, "zq", [(SYM, "zb", b"../../x")])])],
+                    "modules/zd/../zq/zb", "modules/zq/zb", "../../x"),
+    "dotdot-models": ("models", [(DIR, "zs", [(SYM, "zd", b".."), (DIR, "zd/..", [(DIR, "zp", [(SYM, "zb", b"../../x")])])])],
+                      "models/zs/zd/../zp/zb", "models/zs/zp/zb", "../../x"),
+}
+
+
+@pytest.mark.parametrize("shape,mode", [(s, m) for s in NAME_DOTDOT for m in ("inert", "strict")
+                                        if not (s.endswith("models") and m == "inert")])  # inert: links to themselves
+def test_link_under_a_name_with_dotdot_is_checked_from_where_it_is_written(repo, tmp_path, shape, mode):
+    top, extra, file, written, text = NAME_DOTDOT[shape]
+    c = crafted(repo, top, extra)
+    if filter_writes_normalized_name(tmp_path):  # 3.12.16 (CI): read, the link inside the snapshot
+        with gitio.snapshot(str(repo), c, inert_links=mode == "inert") as (snap, _):
+            top_dir = os.path.realpath(snap)
+            assert os.readlink(os.path.join(snap, written)) == text
+            assert os.path.commonpath([os.path.realpath(os.path.join(snap, written)), top_dir]) == top_dir
+        return
+    with pytest.raises(AisepError) as e:  # 3.12.13 (local venv only): tarfile refuses it, as before the check
+        gitio.snapshot(str(repo), c, inert_links=mode == "inert").__enter__()
+    assert as_raised(e) == refused(file) and e.value.message == f"提交 {c[:7]} 的 {file} {OUTSIDE}"
+
+
+@pytest.mark.parametrize("mode", ["inert", "strict"])
+def test_link_into_a_loop_from_where_it_is_written_is_named_as_a_loop(repo, tmp_path, mode):
+    """Written at vendor/zq/zb (3.12.16), its text runs into za -> za: a loop, not leaving, though from the name as
+    committed (through zd -> .) the same text would leave. 3.12.13 refuses it as leaving itself, as before."""
+    file = "vendor/zd/../zq/zb"
+    c = crafted(repo, "vendor", [(SYM, "za", b"za"), (SYM, "zd", b"."),
+                                 (DIR, "zd/..", [(DIR, "zq", [(SYM, "zb", b"../../vendor/za/y")])])])
+    with pytest.raises(AisepError) as e:
+        gitio.snapshot(str(repo), c, inert_links=mode == "inert").__enter__()
+    loop = INERT_LOOP if mode == "inert" else STRICT_LOOP
+    assert as_raised(e) == refused(file)
+    assert e.value.message == f"提交 {c[:7]} 的 {file} {loop if filter_writes_normalized_name(tmp_path) else OUTSIDE}"
+
+
+@pytest.mark.parametrize("mode", ["inert", "strict"])
+def test_link_whose_own_name_runs_into_a_loop_is_refused_as_a_loop(repo, mode):
+    """zp -> zp, then a link named zp/zb: the data filter cannot place it (ELOOP), nor say where it would write it."""
+    c = crafted(repo, "vendor", [(SYM, "zp", b"zp"), (SYM, "zp/zb", b"x")])
+    with pytest.raises(AisepError) as e:
+        gitio.snapshot(str(repo), c, inert_links=mode == "inert").__enter__()
+    assert as_raised(e) == refused("vendor/zp/zb")
+    assert e.value.message == f"提交 {c[:7]} 的 vendor/zp/zb {INERT_LOOP if mode == 'inert' else STRICT_LOOP}"

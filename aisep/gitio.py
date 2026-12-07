@@ -360,30 +360,44 @@ def _refuse_loops(member, dest):
     _inert_model_links: tarfile's data filter, with two changes. A link it cannot resolve because the way runs into a
     loop of links written before it (ELOOP) is refused as _LinkLoop rather than escaping as a bare OSError. And a link
     it lets through, or fails on with ELOOP, is refused as leaving the snapshot (tarfile.LinkOutsideDestinationError)
-    when the text extraction writes (the normpath'd link text), taken from where the link's directory really is on
-    disk (its realpath, among the members written so far), leads out of it: the start and the text of CPython
-    3.12.16's _get_filtered_attrs (link_dir, normalized), so the refusal does not rest on how the running data filter
-    resolves the link (measured alike on 3.12.13 and 3.12.16). 3.12.13 resolves the text as committed, through links
-    already written, and let a0 -> sub/deep, b -> a0/../../../x through, written as ../../x; on ELOOP the leaving link
-    is named as leaving, as on 3.12.16. The start is taken from the disk, not from the member's name, because in a
-    crafted tree (an entry named p/q, '.' or '..', next to a link p -> .) the name runs through a link and the link
-    lands elsewhere than its name says. Links in the text itself are not followed: each is checked when written.
+    when the text extraction writes (the normpath'd link text), taken from where the link is written, leads out of it.
+    Where it is written is the directory of the name the running data filter gives it (CPython 3.12.16 normpaths a
+    name holding '..', 3.12.13 keeps the name as committed), taken on disk (its realpath, among the members written so
+    far): in a crafted tree (an entry named p/q, '.' or '..', next to a link p -> .) the name runs through a link and
+    the link lands elsewhere than its name says. On 3.12.16 these are the start and the text of its own
+    _get_filtered_attrs (link_dir of the normpath'd name, normalized), and the outcome is as without this check
+    (measured, messages included). 3.12.13 resolves the text as committed, through links already written, and let
+    a0 -> sub/deep, b -> a0/../../../x through, written as ../../x; it is refused here. On ELOOP, where the link would
+    be written is asked of the data filter as for a regular file (_written_name), and a link whose text leaves from
+    there is named as leaving. Links in the text itself are not followed: each is checked when written.
     Links under models/ keep their target here, so they can be the loop, or the refused link, too."""
     try:
         out = tarfile.data_filter(member, dest)
     except OSError as e:
         if member.issym() and e.errno == errno.ELOOP:
-            _refuse_outside(member, os.path.normpath(member.linkname), dest)
+            _refuse_outside(member, os.path.normpath(member.linkname), dest, _written_name(member, dest))
             raise _LinkLoop(member) from None
         raise
     if out.issym():
-        _refuse_outside(member, out.linkname, dest)
+        _refuse_outside(member, out.linkname, dest, out.name)
     return out
 
 
-def _refuse_outside(member, text, dest):
+def _written_name(member, dest):
+    """The name the running data filter would write the link `member` at, though it failed on the link's target:
+    asked of it for the member as a regular file (CPython 3.12.16 normpaths a name holding '..', 3.12.13 keeps it);
+    the name as committed when the way of the name itself runs into a loop."""
+    as_file = member.replace(linkname="", deep=False)
+    as_file.type = tarfile.REGTYPE
+    try:
+        return tarfile.data_filter(as_file, dest).name
+    except OSError:
+        return member.name
+
+
+def _refuse_outside(member, text, dest, name):
     top = os.path.realpath(dest)
-    start = os.path.realpath(os.path.join(top, os.path.dirname(member.name.rstrip("/" + os.sep))))
+    start = os.path.realpath(os.path.join(top, os.path.dirname(name.rstrip("/" + os.sep))))
     where = os.path.normpath(os.path.join(start, text))
     if os.path.commonpath([where, top]) != top:
         raise tarfile.LinkOutsideDestinationError(member, where)
