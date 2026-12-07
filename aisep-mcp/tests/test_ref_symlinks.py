@@ -204,9 +204,10 @@ def test_module_link_through_a_model_link_fails_closed(repo):
 
 def test_link_after_links_pointing_at_each_other_is_refused_as_a_loop(repo):
     """zloop-c points into zloop-a <-> zloop-b, all inside the snapshot and none under models/, and comes after both in
-    tree order, so it cannot be resolved either: the same refusal, file is zloop-c (not a link of the loop), and the
-    message names the loop rather than sending the reader to models/ alone. The loop alone, or a link sorting before
-    it, is not refused (the data filter resolves with missing parts allowed; §3.3)."""
+    tree order, so it cannot be resolved either: the same refusal, file is zloop-c (here not a link of the loop; usually
+    so, see LOOP_EXCEPTIONS below), and the message names the loop rather than sending the reader to models/ alone. The
+    loop alone, or a link sorting before it, is not refused (the data filter resolves with missing parts allowed; §3.3),
+    unless its way also runs through another loop link sorting before it (LOOPS, LOOP_EXCEPTIONS below)."""
     for name, to in (("zloop-a", "zloop-b"), ("zloop-b", "zloop-a"), ("zloop-c", "zloop-a")):
         os.symlink(to, repo / "vendor" / name)
     commit_all(repo, "links")
@@ -333,3 +334,188 @@ def test_approval_gate_still_refuses(template, tmp_path):
             headCommit=head, repo=str(t.root), now=NOW)
     assert as_raised(e) == refused("models/procurement/notes.md")
     assert t.rev("refs/heads/feat/x") == head
+
+
+# ---------------------------------------------------------------- links running into a loop of links, in both snapshots
+
+STRICT = dataclasses.replace(CFG, strict_links=True)
+INERT_LOOP = "是要经过成环的链接才到目标的链接（models/ 里的链接在快照里都指向自己；或排在它前面、指向自己或互相指向的链接），拒绝读取这个提交"
+STRICT_LOOP = "是要经过成环的链接才到目标的链接（排在它前面、指向自己或互相指向的链接），拒绝读取这个提交"
+
+# A link whose way runs into a loop written before it (tree order: models/ < modules/ < vendor/), and the refused file.
+# The strict snapshot (mergecheck, record_approval step 3) keeps the targets of links under models/, so the loop and
+# the refused link can be there too.
+INTO_LOOP = {
+    "self+into": ([("vendor/zself", "zself"), ("vendor/zz-into", "zself")], "vendor/zz-into"),
+    "mutual+into": ([("vendor/zloop-a", "zloop-b"), ("vendor/zloop-b", "zloop-a"), ("vendor/zloop-c", "zloop-a")],
+                    "vendor/zloop-c"),
+    "three+into": ([("vendor/zr-a", "zr-b"), ("vendor/zr-b", "zr-c"), ("vendor/zr-c", "zr-a"), ("vendor/zr-d", "zr-a")],
+                   "vendor/zr-d"),
+    "models-self+into": ([("models/procurement/zself", "zself"), ("models/procurement/zz-into", "zself")],
+                         "models/procurement/zz-into"),
+    "modules-into-models-self": ([("models/procurement/zself", "zself"), ("modules/zz-into", "../models/procurement/zself")],
+                                 "modules/zz-into"),
+    "into-file-through-loop": ([("vendor/zself", "zself"), ("vendor/zz-into", "zself/x.ttl")], "vendor/zz-into"),
+}
+
+
+def put_links(root, links):
+    for rel, to in links:
+        os.symlink(to, root / rel)
+
+
+def strict_step3(repo, c):
+    """record_approval step 3 as it loads the headCommit (approval.py), without recording anything."""
+    with tools.loaded(STRICT, repo=str(repo), ref=c, check=True):
+        pass
+
+
+@pytest.mark.parametrize("entry", ["approval-step3", "mergecheck-gate"])
+@pytest.mark.parametrize("shape", INTO_LOOP)
+def test_strict_link_into_a_loop_is_refused_as_path_outside_root(repo, shape, entry):
+    """Was a bare OSError (ELOOP) naming a link of the loop under the system temp dir: INTERNAL through MCP for
+    record_approval (the same server.call wrapper turns any other exception into INTERNAL, as
+    test_read_tools_answer_path_outside_root_not_internal shows it passes AisepError through)."""
+    links, file = INTO_LOOP[shape]
+    put_links(repo, links)
+    c = commit_all(repo, "links")
+    with pytest.raises(AisepError) as e:
+        strict_step3(repo, c) if entry == "approval-step3" else mergecheck._gate(str(repo), c)
+    assert as_raised(e) == refused(file)
+    assert e.value.message == f"提交 {c[:7]} 的 {file} {STRICT_LOOP}" and "在快照里都指向自己" not in e.value.message
+
+
+@pytest.mark.parametrize("shape", INTO_LOOP)
+def test_strict_link_into_a_loop_is_one_check_error(repo, shape):
+    git(repo, "switch", "-q", "-c", "feat")
+    links, file = INTO_LOOP[shape]
+    put_links(repo, links)
+    head = commit_all(repo, "links")
+    problems = mergecheck.merge_check(str(repo), head, "refs/heads/main", head_ref="feat", now=NOW)
+    assert [p["reason"] for p in problems] == ["check-error"], problems
+    assert problems[0]["message"].startswith("PATH_OUTSIDE_ROOT：提交 ") and problems[0]["message"].endswith(f" 的 {file} {STRICT_LOOP}")
+
+
+@pytest.mark.parametrize("shape", INTO_LOOP)
+def test_strict_link_into_a_loop_cli_exits_1_without_a_traceback(repo, shape):
+    git(repo, "switch", "-q", "-c", "feat")
+    links, file = INTO_LOOP[shape]
+    put_links(repo, links)
+    head = commit_all(repo, "links")
+    p = subprocess.run([sys.executable, "-P", os.path.join(str(repo), "tools", "pyrun.py"), "aisep.mergecheck", "--repo",
+                        str(repo), "--pr-head", head, "--head-ref", "feat", "--target", "refs/heads/main",
+                        "--now", "2026-11-20T12:00:00Z"], cwd=str(repo), capture_output=True, text=True)
+    assert p.returncode == 1 and "Traceback" not in p.stderr, p.stderr
+    problems = json.loads(p.stdout)["problems"]
+    assert [x["reason"] for x in problems] == ["check-error"]
+    assert problems[0]["message"].startswith("PATH_OUTSIDE_ROOT：提交 ") and problems[0]["message"].endswith(f" 的 {file} {STRICT_LOOP}")
+
+
+@pytest.mark.parametrize("shape", INTO_LOOP)
+def test_strict_link_into_a_loop_only_in_evidence_is_evidence_gate_failed(template, tmp_path, shape):
+    """As test_merge_check_evidence_gate_refusal_is_evidence_gate_failed, with the loop instead of a link out."""
+    t = Topo(template, tmp_path)
+    t.checkout("main")
+    links, file = INTO_LOOP[shape]
+    put_links(t.root, links)
+    t.commit_all("loop on main")
+    t.checkout("main", new="feat/x")
+    h = t.add_element("newThing", "新东西")
+    a, _, _ = t.approve("GateArchitecture", ["newThing"], evidence=h)
+    t.checkout("main")
+    t.git("rm", "-q", *[rel for rel, _ in links])
+    t.commit_all("drop the loop")
+    t.checkout("feat/x")
+    problems = mergecheck.merge_check(str(t.root), a, "refs/heads/main", head_ref="feat/x", now=NOW)
+    assert [p["reason"] for p in problems] == ["evidence-gate-failed"], problems
+    assert problems[0]["message"] == f"evidence {h[:7]} 跑不了 gate：提交 {h[:7]} 的 {file} {STRICT_LOOP}"
+
+
+@pytest.mark.parametrize("shape", INTO_LOOP)
+def test_strict_link_into_a_loop_post_merge_is_check_error(repo, shape):
+    """post_merge_verify on its slow path (T moved after the check) reads T and M as merge_check does."""
+    git(repo, "switch", "-q", "-c", "feat")
+    links, file = INTO_LOOP[shape]
+    put_links(repo, links)
+    h = commit_all(repo, "links")
+    git(repo, "switch", "-q", "main")
+    (repo / "models/procurement/zz-main.md").write_text("m")
+    t = commit_all(repo, "main moves")
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge", "feat")
+    m = git(repo, "rev-parse", "HEAD")
+    problems = mergecheck.post_merge_verify(str(repo), m, git(repo, "rev-parse", t + "~1"), h, head_ref="feat", now=NOW)
+    assert [p["reason"] for p in problems] == ["check-error"], problems
+    assert problems[0]["message"].endswith(f" 的 {file} {STRICT_LOOP}")
+
+
+# Loops alone, and links before or inside a loop: the data filter writes members in order and resolves with missing
+# parts allowed, so none of these is refused, in either snapshot.
+LOOPS = {
+    "self": [("za", "za")], "mutual": [("za", "zb"), ("zb", "za")],
+    "three": [("za", "zb"), ("zb", "zc"), ("zc", "za")], "three-rev": [("za", "zc"), ("zc", "zb"), ("zb", "za")],
+    "before": [("za", "zb"), ("zb", "zc"), ("zc", "zb")], "before-self": [("za", "zb"), ("zb", "zb")],
+    "middle": [("za", "zc"), ("zc", "za"), ("zb", "za")],
+}
+
+
+@pytest.mark.parametrize("shape", LOOPS)
+def test_loops_and_links_before_or_inside_them_are_read(repo, shape):
+    put_links(repo, [(f"vendor/{n}", to) for n, to in LOOPS[shape]])
+    c = commit_all(repo, "links")
+    with gitio.snapshot(str(repo), c, inert_links=True) as (snap, _):  # every link written as committed
+        assert {n: os.readlink(os.path.join(snap, "vendor", n)) for n, _ in LOOPS[shape]} == dict(LOOPS[shape])
+    assert tools.model_gate(CFG, repo=str(repo), ref="HEAD")["result"] == "PASS"
+
+
+@pytest.mark.parametrize("entry", ["approval-step3", "mergecheck-gate", "merge-check"])
+@pytest.mark.parametrize("shape", ["self", "mutual", "three"])
+def test_strict_loops_alone_are_read(repo, shape, entry):
+    git(repo, "switch", "-q", "-c", "feat")
+    put_links(repo, [(f"vendor/{n}", to) for n, to in LOOPS[shape]])
+    c = commit_all(repo, "links")
+    with gitio.snapshot(str(repo), c) as (snap, _):  # strict: every link written as committed
+        assert {n: os.readlink(os.path.join(snap, "vendor", n)) for n, _ in LOOPS[shape]} == dict(LOOPS[shape])
+    if entry == "approval-step3":
+        strict_step3(repo, c)
+    elif entry == "mergecheck-gate":
+        assert mergecheck._gate(str(repo), c)["result"] == "PASS"
+    else:
+        assert mergecheck.merge_check(str(repo), c, "refs/heads/main", head_ref="feat", now=NOW) == []
+
+
+# Refused although written before its own loop is complete, or itself part of a loop by its text: its way runs through
+# another loop link written before it first. The refused file is the later link. The two ".." shapes take a data filter
+# that resolves the link text as written (CPython 3.12.13, measured); from 3.12.14 tarfile resolves the
+# normpath'd text (za0/../zc2 as zc2), so there they are a plain loop and read (3.12.16, measured).
+LOOP_EXCEPTIONS = {
+    "after-self": ([("za", "za"), ("zb", "za")], "vendor/zb"),
+    "a0-b1-c2": ([("za0", "za0"), ("zb1", "za0/../zc2"), ("zc2", "zb1")], "vendor/zb1"),
+    "a0-b1": ([("za0", "za0"), ("zb1", "za0/../zb1")], "vendor/zb1"),
+}
+
+
+def filter_resolves_text_as_written(tmp_path):
+    """Whether this Python's tarfile.data_filter resolves a link through a0 in a0/../b1 (ELOOP), or its normpath (b1)."""
+    os.symlink("a0", tmp_path / "a0")
+    m = member("b1", tarfile.SYMTYPE, "a0/../b1")
+    try:
+        tarfile.data_filter(m, str(tmp_path))
+        return False
+    except OSError:
+        return True
+
+
+@pytest.mark.parametrize("mode", ["inert", "strict"])
+@pytest.mark.parametrize("shape", LOOP_EXCEPTIONS)
+def test_link_through_an_earlier_loop_is_refused_even_inside_its_own_loop(repo, tmp_path, shape, mode):
+    links, file = LOOP_EXCEPTIONS[shape]
+    put_links(repo, [(f"vendor/{n}", to) for n, to in links])
+    c = commit_all(repo, "links")
+    read = (lambda: tools.model_gate(CFG, repo=str(repo), ref=c)["result"]) if mode == "inert" else (lambda: strict_step3(repo, c))
+    if "/../" in dict(links).get("zb1", "") and not filter_resolves_text_as_written(tmp_path):
+        assert read() == ("PASS" if mode == "inert" else None)  # a plain loop zb1 -> zc2 (or zb1 -> zb1): read
+        return
+    with pytest.raises(AisepError) as e:
+        read()
+    assert as_raised(e) == refused(file)
+    assert e.value.message == f"提交 {c[:7]} 的 {file} {INERT_LOOP if mode == 'inert' else STRICT_LOOP}"
