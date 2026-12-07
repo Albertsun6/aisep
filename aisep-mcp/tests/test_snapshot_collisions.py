@@ -286,13 +286,16 @@ def test_mergecheck_cli_is_one_check_error_without_a_traceback(repo, shape):
 
 
 def test_mergecheck_cli_v11_merge_result_drops_the_duplicate(repo):
-    """The other side of MERGED: M's tree has one `d`, so M is read; H's own duplicate is never read by mergecheck."""
+    """The other side of MERGED: M's tree has one `d`, so M is read without a path-collision; H's own duplicate is never
+    read through a snapshot by mergecheck, but its tree-shape check on H (§5.9 check 12) refuses it as malformed-tree
+    (problem "duplicate-name"), since git's index keeps only one of the two (test_snapshot_treeshape)."""
     h, _, _ = collide(repo, "v11")
     git(repo, "update-ref", "refs/heads/feat", h)
     with mergecheck._merged(str(repo), git(repo, "rev-parse", "main"), h) as m:
         assert tree_paths(repo, m).count("vendor/d") == 1
     p = _cli(repo, h)
     assert "Traceback" not in p.stderr and "path-collision" not in p.stdout, p.stderr
+    assert [(x["reason"], x["offendingCommit"]) for x in json.loads(p.stdout)["problems"]] == [("malformed-tree", h)]
 
 
 @pytest.mark.parametrize("shape", SIX)
