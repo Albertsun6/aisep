@@ -484,7 +484,9 @@ def test_strict_loops_alone_are_read(repo, shape, entry):
 
 
 # Refused although written before its own loop is complete, or itself part of a loop by its text: its way runs through
-# another loop link written before it first. The refused file is the later link.
+# another loop link written before it first. The refused file is the later link. The two ".." shapes take a data filter
+# that resolves the link text as written (CPython 3.12.13, as on a Mac here); from 3.12.14 tarfile resolves the
+# normpath'd text (za0/../zc2 as zc2), so there they are a plain loop and read (CI's 3.12.16).
 LOOP_EXCEPTIONS = {
     "after-self": ([("za", "za"), ("zb", "za")], "vendor/zb"),
     "a0-b1-c2": ([("za0", "za0"), ("zb1", "za0/../zc2"), ("zc2", "zb1")], "vendor/zb1"),
@@ -492,13 +494,28 @@ LOOP_EXCEPTIONS = {
 }
 
 
+def filter_resolves_text_as_written(tmp_path):
+    """Whether this Python's tarfile.data_filter resolves a link through a0 in a0/../b1 (ELOOP), or its normpath (b1)."""
+    os.symlink("a0", tmp_path / "a0")
+    m = member("b1", tarfile.SYMTYPE, "a0/../b1")
+    try:
+        tarfile.data_filter(m, str(tmp_path))
+        return False
+    except OSError:
+        return True
+
+
 @pytest.mark.parametrize("mode", ["inert", "strict"])
 @pytest.mark.parametrize("shape", LOOP_EXCEPTIONS)
-def test_link_through_an_earlier_loop_is_refused_even_inside_its_own_loop(repo, shape, mode):
+def test_link_through_an_earlier_loop_is_refused_even_inside_its_own_loop(repo, tmp_path, shape, mode):
     links, file = LOOP_EXCEPTIONS[shape]
     put_links(repo, [(f"vendor/{n}", to) for n, to in links])
     c = commit_all(repo, "links")
+    read = (lambda: tools.model_gate(CFG, repo=str(repo), ref=c)["result"]) if mode == "inert" else (lambda: strict_step3(repo, c))
+    if "/../" in dict(links).get("zb1", "") and not filter_resolves_text_as_written(tmp_path):
+        assert read() == ("PASS" if mode == "inert" else None)  # a plain loop zb1 -> zc2 (or zb1 -> zb1): read
+        return
     with pytest.raises(AisepError) as e:
-        tools.model_gate(CFG, repo=str(repo), ref=c) if mode == "inert" else strict_step3(repo, c)
+        read()
     assert as_raised(e) == refused(file)
     assert e.value.message == f"提交 {c[:7]} 的 {file} {INERT_LOOP if mode == 'inert' else STRICT_LOOP}"

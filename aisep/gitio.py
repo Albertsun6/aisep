@@ -349,7 +349,7 @@ def _inert_model_links(member, dest):
     models/ (each of those now points at itself), or through a link pointing at itself or links pointing at each
     other, all written before it. The data filter writes members in order and resolves with missing parts allowed, so a
     loop alone, and a link written before the loop is complete, are not refused, unless its way also runs through
-    another loop link written before it (then refused as above)."""
+    another loop link written before it (then refused as above; see _LinkLoop for when that happens)."""
     if member.issym() and member.name.split("/")[0] == "models":
         member = member.replace(linkname=os.path.basename(member.name), deep=False)
     return _refuse_loops(member, dest)
@@ -373,7 +373,8 @@ class _LinkLoop(tarfile.FilterError):
     or (inert snapshot) a link under models/, which points at itself there. Outside models/ in the inert snapshot;
     anywhere in the strict one, where links under models/ keep their target. Usually not one of the loop's own links:
     a contrived exception is a0 -> a0, b1 -> a0/../c2, c2 -> b1, where b1 is refused though b1 and c2 point at each
-    other, because its way first runs through a0, written before it."""
+    other, because its way first runs through a0, written before it. That takes a data filter resolving the link text
+    as written (CPython 3.12.13); from 3.12.14 it resolves the normpath'd text (c2), and b1, c2 are a plain loop."""
 
     def __init__(self, tarinfo):
         self.tarinfo = tarinfo
