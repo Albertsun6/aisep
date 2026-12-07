@@ -17,7 +17,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.12.16"
           cache: pip
       - run: pip install -r requirements.txt
       - run: python tools/aisep.py gate
@@ -35,7 +35,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.12.16"
           cache: pip
       - run: pip install -r requirements.txt
       # tests/acceptance/test_diagram.py 要 elkjs：Node 钉版本，依赖按 tools/elk/package-lock.json（含 sha512）安装
@@ -70,7 +70,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.12.16"
           cache: pip
       - run: pip install -r requirements.txt
       # aisep-mcp/tests/test_views.py 出图要 elkjs（同 fixtures job，版本钉在 tools/elk/package-lock.json）
@@ -104,7 +104,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.12.16"
           cache: pip
       - run: pip install -r requirements.txt
       - run: |
@@ -166,7 +166,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.12.16"
           cache: pip
       - run: pip install -r requirements.txt
       - run: python -m pytest -q -n auto -p no:cacheprovider --durations=30 --junitxml=junit.xml aisep-mcp/tests/test_merge_check_negatives.py
@@ -214,7 +214,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.12.16"
           cache: pip
       - run: pip install -r requirements.txt
       - name: fetch the current target branch and the PR head
