@@ -394,11 +394,8 @@ def governance_record_approval(cfg, model, gate, decision, approvedBy, approves,
                 raise AisepError("AGENT_NOT_ALLOWED", f"{core.short(agent)} 不是已有的 arch:Stakeholder 或 prov:Agent",
                                  details={"rejectedFields": ["activity.agent"]})
             act_in = dict(act_in, agent=agent)
-        if not any(p[1] == "L0" for p in ctx.problems):
-            core.run_check(ctx)
-            core.l3(ctx)
-            core.l4(ctx)
-        gfind = tools._findings(ctx, tools.LAYERS)
+        # the whole repository, layout files included: the same function and scope as mergecheck's evidence gate
+        gfind = tools.gate_findings(ctx, root, head)
         gsum = tools._summary(gfind, time.time())
         gres = {"result": "FAIL" if gsum["violations"] else "PASS", "summary": {k: v for k, v in gsum.items() if k != "seconds"}}
         if decision == "Approved" and gres["result"] == "FAIL":

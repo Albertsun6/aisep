@@ -155,18 +155,25 @@ def model_gate(cfg, repo=None, ref=None, model=None):
     """G10: L0..L4 on one build. A FAIL is a normal result, not a tool error."""
     t0 = time.time()
     with loaded(cfg, repo, ref, model, check=True) as (ctx, source):
-        ok = not _l0_failed(ctx)
-        if ok:
-            core.run_check(ctx)
-            core.l3(ctx)
-            core.l4(ctx)
-        layouts = gitio.layout_files(source["repo"], source["commit"])
-        if model is not None:
-            layouts = [e for e in layouts if e["path"].startswith(f"models/{core.model_slug(model, ctx.roots)}/")]
-        layout.check(ctx, layouts, model_ok=ok)  # view layout files (ADR-032 point 6), rules layout-*
-        fs = _findings(ctx, LAYERS)
+        fs = gate_findings(ctx, source["repo"], source["commit"], model)
     summary = _summary(fs, t0)
     return {"result": "FAIL" if summary["violations"] else "PASS", "summary": summary, "findings": fs, "source": source}
+
+
+def gate_findings(ctx, repo, commit, model=None):
+    """The checks of model_gate on a context from loaded(..., check=True): L1-L4 unless L0 failed, then the view
+    layout files of `commit` (the worktree when None; only models/<slug>/ when `model` is given). Also the gate of
+    governance_record_approval step 3 (§5.9), so the recorded gate is the one model_gate and mergecheck compute."""
+    ok = not _l0_failed(ctx)
+    if ok:
+        core.run_check(ctx)
+        core.l3(ctx)
+        core.l4(ctx)
+    layouts = gitio.layout_files(repo, commit)
+    if model is not None:
+        layouts = [e for e in layouts if e["path"].startswith(f"models/{core.model_slug(model, ctx.roots)}/")]
+    layout.check(ctx, layouts, model_ok=ok)  # view layout files (ADR-032 point 6), rules layout-*
+    return _findings(ctx, LAYERS)
 
 
 # ---------------------------------------------------------------- §5.6
