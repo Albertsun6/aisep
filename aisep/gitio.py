@@ -7,7 +7,7 @@
   `read_file` (component-wise O_NOFOLLOW open from the worktree root; symlinks and non-regular files refused)
 - view layout files: `layout_files` (workspace or a commit's tree; content only of regular 100644 files)
 """
-import contextlib, errno, io, os, re, shutil, stat, subprocess, tarfile, tempfile
+import contextlib, errno, io, os, re, shutil, stat, subprocess, tarfile, tempfile, unicodedata
 
 from aisep.errors import AisepError
 
@@ -382,6 +382,14 @@ class _LinkLoop(tarfile.FilterError):
                          "(a link under models/, or links pointing at themselves or at each other)")
 
 
+def _fold(path):
+    """The key two paths share when a file system may take them for one: Unicode's canonical caseless match
+    (NFD(casefold(NFD(x))), D145), so case, NFC/NFD and the same name twice all collide, ß and ss too (full case
+    folding). On a disk that tells such paths apart (Linux, a case-sensitive APFS) this refuses more than that disk
+    needs: deliberately, so every platform judges a commit alike."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", path).casefold())
+
+
 @contextlib.contextmanager
 def snapshot(repo, commit, inert_links=False):
     """Materialise models/ modules/ vendor/ of `commit` into a temp dir (deleted on exit). Yields (dir, model files
@@ -390,6 +398,11 @@ def snapshot(repo, commit, inert_links=False):
     leaves it (the read tools; mergecheck and the approval gate keep the refusal, tools.Config.strict_links).
     A refused link is PATH_OUTSIDE_ROOT, details {file, reason: "link-outside-snapshot"} (§3.3), in both modes, and so
     is a link whose way runs into a loop of links written before it (_LinkLoop).
+    Two paths of the tree (trees included) with one _fold key (differing only in case or Unicode normalisation, or the
+    same name twice) refuse the whole commit before any blob is read or written, in both modes: PARSE_FAILED, details
+    {file: the later one in tree order, reason: "path-collision", collidesWith: the earlier one} (§3.3). A file system
+    that does not tell them apart (macOS by default) writes both to one place: extraction then fails, or the snapshot
+    holds bytes not committed at that path. The check does not look at the file system: every platform refuses alike.
     Every file is the blob's bytes as committed: no checkout or export attribute applies."""
     rc, out, err = git(repo, "ls-tree", "-z", "--name-only", commit, "--", "models", "modules", "vendor")
     if rc != 0:
@@ -409,6 +422,16 @@ def snapshot(repo, commit, inert_links=False):
         if rec:
             meta, path = rec.split(b"\t", 1)
             entries.append((*meta.decode().split(" "), os.fsdecode(path)))
+    seen = {}
+    for *_, path in entries:
+        key = _fold(path)
+        if key in seen:
+            earlier = seen[key]
+            raise AisepError("PARSE_FAILED", f"提交 {commit[:7]} 里 {path} 与 {earlier} 只差大小写或 Unicode 规范化（或完全同名），"
+                             "在不区分这些的文件系统上会落到同一处，拒绝读取这个提交",
+                             hint="把其中一条改名或删掉，去掉只差大小写或 Unicode 规范化的路径后再提交",
+                             details={"file": path, "reason": "path-collision", "collidesWith": earlier})
+        seen[key] = path
     p = subprocess.run([*GIT, "-C", repo, "cat-file", "--batch"], capture_output=True,
                        input="".join(f"{oid}\n" for _, typ, oid, _ in entries if typ == "blob").encode())
     buf, pos, packed = p.stdout, 0, io.BytesIO()
