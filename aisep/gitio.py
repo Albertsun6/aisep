@@ -437,7 +437,8 @@ def snapshot(repo, commit, inert_links=False):
             raise AisepError("PARSE_FAILED", f"提交 {commit[:7]} 里 {path} 含字符 {cp}，它在运行时 Python 的 Unicode 数据"
                              f"（{unicodedata.unidata_version}）里未分配，判断不了它会不会与别的路径只差大小写或 Unicode 规范化，"
                              "拒绝读取这个提交",
-                             hint=f"把这条路径改名、去掉 {cp} 后再提交，或换用 Unicode 数据里已有这个字符的 Python 运行服务",
+                             hint=f"把这条路径改名、去掉 {cp} 后再提交；它若是更新版本 Unicode 才分配的字符，"
+                             "也可以换用 Unicode 数据里已有它的 Python 运行服务",
                              details={"file": path, "reason": "path-unassigned-code-point", "codePoint": cp})
         key = _fold(path)
         if key in seen:

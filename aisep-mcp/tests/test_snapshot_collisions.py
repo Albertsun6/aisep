@@ -234,12 +234,17 @@ READ_TOOLS = {"model_validate": ("model_validate", {}), "model_findings": ("mode
 
 
 @pytest.mark.parametrize("tool,args", READ_TOOLS.values(), ids=READ_TOOLS)
-def test_the_other_ref_tools_answer_parse_failed(repo, tool, args):
-    c, file, earlier = collide(repo, "v9")
+@pytest.mark.parametrize("shape", ["v9", "garay-bad-first"])
+def test_the_other_ref_tools_answer_parse_failed(repo, shape, tool, args):
+    if shape in UNKNOWN:
+        c, want = unknown_commit(repo, shape), expect(shape)["details"]
+    else:
+        c, file, earlier = collide(repo, shape)
+        want = refusal(file, earlier)["details"]
     r = server.call(_cfg(repo), tool, {**args, "ref": c})
     jsonschema.validate(r.structured_content, server.TOOLS[tool][3])
     assert r.is_error and r.structured_content["error"]["code"] == "PARSE_FAILED", r.structured_content
-    assert r.structured_content["error"]["details"] == refusal(file, earlier)["details"]
+    assert r.structured_content["error"]["details"] == want
 
 
 @pytest.mark.parametrize("shape", SIX)
@@ -455,8 +460,8 @@ def test_snapshot_refuses_code_points_its_unicode_data_does_not_know(repo, shape
     d = want["details"]
     if d["reason"] == "path-unassigned-code-point":
         assert e.value.message == unassigned_message(c, d["file"], d["codePoint"])
-        assert e.value.hint == (f"把这条路径改名、去掉 {d['codePoint']} 后再提交，"
-                                "或换用 Unicode 数据里已有这个字符的 Python 运行服务")
+        assert e.value.hint == (f"把这条路径改名、去掉 {d['codePoint']} 后再提交；它若是更新版本 Unicode 才分配的字符，"
+                                "也可以换用 Unicode 数据里已有它的 Python 运行服务")
     else:
         assert e.value.message == message(c, d["file"], d["collidesWith"])
 
