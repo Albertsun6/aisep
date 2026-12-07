@@ -658,14 +658,15 @@ def _prepare(repo, pr_head, target_ref):
 def _malformed(repo, *commits):
     """gitio.check_tree_shape over commits (the PR head, the new head after a merge), one "malformed-tree" problem per
     malformed tree: read off the commit itself, so it does not hang on whether git merge rewrites the tree (it keeps
-    a subtree the merge does not touch, cache-tree)."""
+    a subtree the merge does not touch, cache-tree). A tree object it cannot read (missing, not a tree, not in git's
+    tree format) is a git-error, as when git merge itself fails on it (and the CLI then classifies nothing)."""
     out = []
     for c in dict.fromkeys(commits):
         try:
             gitio.check_tree_shape(repo, c)
         except AisepError as e:
             if e.details.get("reason") != "malformed-tree":
-                raise
+                raise _GitError(f"读不了 {c[:7]} 的树：{e}") from e
             out.append(_problem("malformed-tree", f"{c[:7]} 的树畸形（{e.details['problem']}）：{e}", commit=c))
     return out
 
@@ -760,6 +761,12 @@ def _target(repo, name):
     return gitio.resolve_main(repo, name)[0]
 
 
+def _dumps(obj):
+    """JSON for stdout that is valid UTF-8 whatever the locale: a lone surrogate (os.fsdecode of a non-UTF-8 byte in a
+    path) is written as its JSON escape (\\udcff), which json.loads reads back to the same string; nothing else changes."""
+    return json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m aisep.mergecheck", description="AISEP 合并时校验（§5.9）")
     ap.add_argument("--repo", default=".")
@@ -790,13 +797,13 @@ def main(argv=None):
         if not a.t_used:
             ap.error("--post-merge 需要 --t-used")
         problems = post_merge_verify(repo, a.post_merge, a.t_used, a.pr_head, head_ref=a.head_ref, now=now)
-        print(json.dumps({"newHead": a.post_merge, "problems": problems}, ensure_ascii=False, indent=2))
+        print(_dumps({"newHead": a.post_merge, "problems": problems}))
         return 1 if problems else 0
     target = _target(repo, a.target)
     try:
         t = _rev(repo, target)
     except _GitError as e:
-        print(json.dumps({"problems": _git_problem(e)}, ensure_ascii=False, indent=2))
+        print(_dumps({"problems": _git_problem(e)}))
         return 1
     problems = merge_check(repo, a.pr_head, t, head_ref=a.head_ref, now=now, remote=a.remote)
     try:
@@ -804,8 +811,7 @@ def main(argv=None):
         cls = None if problems and problems[0]["reason"] in ("git-error", "malformed-tree") else classify_pr(repo, a.pr_head, t)
     except AisepError:  # e.g. DIFF_BNODE_UNSUPPORTED: already reported in problems (merge_check fails closed)
         cls = None
-    print(json.dumps({"target": target, "T": t, "H": a.pr_head, "classification": cls,
-                      "problems": problems}, ensure_ascii=False, indent=2))
+    print(_dumps({"target": target, "T": t, "H": a.pr_head, "classification": cls, "problems": problems}))
     return 1 if problems else 0
 
 

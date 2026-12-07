@@ -464,10 +464,12 @@ def check_tree_shape(repo, commit):
     committed there), and an unsorted root hides models/ modules/ vendor/ from ls-tree's pathspec; a parent that is
     not a tree only comes from a name holding a /. The same name twice is what git's index keeps one of (the last),
     so git merge and checkout read other bytes than git show; snapshot refuses it as a path-collision first.
-    Reads tree objects only, never a blob; the file system plays no part."""
+    Reads tree objects only, never a blob; the file system plays no part. A tree object it cannot read (missing, not a
+    tree, or not in git's tree format as git's decode_tree_entry reads it: fsck's badTree) is INTERNAL, as git ls-tree
+    failing on it was before this check."""
     with subprocess.Popen([*GIT, "-C", repo, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as p:
-        def entries(name):
+        def entries(name, path):
             p.stdin.write(name.encode() + b"\n")
             p.stdin.flush()
             head = p.stdout.readline().split()
@@ -476,14 +478,19 @@ def check_tree_shape(repo, commit):
                                  details={"commit": commit})
             data, size, out, i = p.stdout.read(int(head[2]) + 1)[:-1], len(head[0]) // 2, [], 0
             while i < len(data):
-                sp = data.index(b" ", i)
-                nul = data.index(b"\0", sp)
+                # git's decode_tree_entry: octal mode digits, a space, the name, a NUL, then exactly one object id
+                sp = data.find(b" ", i)
+                nul = data.find(b"\0", sp + 1) if sp > i else -1
+                if nul < 0 or data[i:sp].strip(b"01234567") or nul + 1 + size > len(data):
+                    raise AisepError("INTERNAL", f"读不了提交 {commit[:7]} 的树对象 {name}"
+                                     f"（{'根树' if path is None else os.fsdecode(path)}）：不是 git 的树格式（git fsck 报 badTree）",
+                                     details={"commit": commit})
                 out.append((int(data[i:sp], 8), data[sp + 1:nul], data[nul + 1:nul + 1 + size].hex()))
                 i = nul + 1 + size
             return out
 
         try:
-            stack = [(None, iter(entries(f"{commit}^{{tree}}")), None, set())]
+            stack = [(None, iter(entries(f"{commit}^{{tree}}", None)), None, set())]
             while stack:
                 path, it, prev, seen = stack[-1]
                 ent = next(it, None)
@@ -507,7 +514,7 @@ def check_tree_shape(repo, commit):
                 seen.add(name)
                 stack[-1] = (path, it, (mode, name), seen)
                 if stat.S_ISDIR(mode) and (path is not None or name in SNAPSHOT_DIRS):
-                    stack.append((where, iter(entries(oid)), None, set()))
+                    stack.append((where, iter(entries(oid, where)), None, set()))
         finally:
             p.stdin.close()
 
@@ -533,9 +540,11 @@ def snapshot(repo, commit, inert_links=False):
     alike under one unicodedata.unidata_version.
     When neither is found, a tree no normal git commit writes (check_tree_shape: an entry named "", "." or "..", or
     holding a "/", or not sorted) refuses the whole commit, still before any blob is read or written, in both modes:
-    PARSE_FAILED, details {file, reason: "malformed-tree", problem}; so does a tree git ls-tree itself cannot list (an
-    empty name). Before, such an entry could land on another path of the snapshot (a committed model file overwritten
-    through a link or a .. step) or crash the extraction.
+    PARSE_FAILED, details {file, reason: "malformed-tree", problem}; so does a tree git ls-tree -r itself cannot list for
+    an empty name under models/ modules/ vendor/ (an empty name of the root tree fails the first ls-tree:
+    REF_NOT_FOUND, as before; a tree object not in git's format stays INTERNAL). Before, such an entry could land on
+    another path of the snapshot (a committed model file overwritten through a link or a .. step) or crash the
+    extraction.
     Every file is the blob's bytes as committed: no checkout or export attribute applies."""
     rc, out, err = git(repo, "ls-tree", "-z", "--name-only", commit, "--", "models", "modules", "vendor")
     if rc != 0:

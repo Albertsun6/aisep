@@ -528,17 +528,24 @@ def test_root_entry_after_the_tree_it_names_is_unsorted(repo):
     assert as_raised(e) == refusal("models/x", "unsorted")
 
 
-def test_a_missing_tree_object_is_internal_not_malformed(repo):
-    """A tree the object store does not hold is not a malformed tree: INTERNAL, and mergecheck raises it rather than
-    recording a problem (the CLI's own handling of an internal error, as before)."""
+@pytest.mark.parametrize("kind", ["missing", "a-blob"])
+def test_a_missing_tree_object_is_internal_not_malformed(repo, kind):
+    """A tree the object store does not hold (or an entry of mode 40000 naming a blob) is not a malformed tree:
+    INTERNAL; mergecheck records it as a git-error (as when git merge fails on it, before this check), so the CLI
+    classifies nothing and prints no traceback."""
     b = Base(repo, git(repo, "rev-parse", "main"))
-    c = b.commit(models="1" * 40)
+    oid = "1" * 40 if kind == "missing" else blob(repo, b"not a tree")
+    c = b.commit(models=put(repo, b.models, T(b"zodd", oid)))
     with pytest.raises(AisepError) as e:
         gitio.check_tree_shape(str(repo), c)
     assert e.value.code == "INTERNAL" and e.value.details == {"commit": c}
-    with pytest.raises(AisepError) as e:
+    assert e.value.message == f"读不了提交 {c[:7]} 的树对象 {oid}"
+    with pytest.raises(mergecheck._GitError) as g:
         mergecheck._malformed(str(repo), c)
-    assert e.value.code == "INTERNAL"
+    assert str(g.value) == f"读不了 {c[:7]} 的树：{e.value}"
+    p = _cli(repo, "--pr-head", c, "--target", b.c)
+    assert p.returncode == 1 and _problems(p) == [{"reason": "git-error", "message": f"git 命令失败，按失败处理：{g.value}"}]
+    assert json.loads(p.stdout)["classification"] is None
 
 
 # ---------------------------------------------------------------- what is not refused
@@ -658,3 +665,165 @@ def test_root_names_outside_the_three_dirs_are_not_checked(repo):
     gitio.check_tree_shape(str(repo), c)
     with gitio.snapshot(str(repo), c) as (snap, files):
         assert "models/procurement/uml.ttl" in files and not os.path.exists(os.path.join(snap, "zz"))
+
+
+# ---------------------------------------------------------------- tree objects git cannot read, non-UTF-8 names
+
+CORRUPT = {"garbage": b"garbage", "mode-not-octal": b"10x644 x\0" + b"\1" * 20, "no-nul": b"100644 x",
+           "short-oid": b"100644 x\0" + b"\1" * 5, "empty-mode": b" x\0" + b"\1" * 20,
+           "mode-0o": b"0o644 x\0" + b"\1" * 20, "mode-plus": b"+100644 x\0" + b"\1" * 20,
+           "good-then-garbage": b"100644 a\0" + b"\1" * 20 + b"zz"}
+
+
+def _corrupt(repo, kind):
+    return _run(repo, "hash-object", "--literally", "-t", "tree", "-w", "--stdin", data=CORRUPT[kind]).decode().strip()
+
+
+@pytest.mark.parametrize("kind", CORRUPT)
+def test_a_tree_object_not_in_git_format_is_internal_not_a_traceback(repo, kind):
+    """A tree object git's own parser (decode_tree_entry) refuses (git fsck: badTree; hash-object --literally writes
+    one): before, git ls-tree failed and the read tools said INTERNAL, mergecheck a git-error. check_tree_shape keeps
+    that (INTERNAL; mergecheck: git-error, the CLI classifies nothing), never a bare ValueError or a traceback, also
+    after the merge (parents [T, H], the path that returned [] at once before this check)."""
+    b = Base(repo, git(repo, "rev-parse", "main"))
+    bad = _corrupt(repo, kind)
+    c = b.commit(modules=put(repo, b.modules, T(b"zbad", bad)))
+    want = f"读不了提交 {c[:7]} 的树对象 {bad}（modules/zbad）：不是 git 的树格式（git fsck 报 badTree）"
+    with pytest.raises(AisepError) as e:
+        gitio.check_tree_shape(str(repo), c)
+    assert (e.value.code, e.value.details, e.value.message) == ("INTERNAL", {"commit": c}, want)
+    for inert in (True, False):
+        with pytest.raises(AisepError) as e:
+            with gitio.snapshot(str(repo), c, inert_links=inert):
+                pass
+        assert e.value.code == "INTERNAL", e.value
+    r = server.call(_cfg(repo), "model_gate", {"ref": c})
+    assert r.is_error and r.structured_content["error"]["code"] == "INTERNAL", r.structured_content
+    git_error = {"reason": "git-error", "message": f"git 命令失败，按失败处理：读不了 {c[:7]} 的树：{want}"}
+    p = _cli(repo, "--pr-head", c, "--target", b.c)
+    assert p.returncode == 1 and _problems(p) == [git_error] and json.loads(p.stdout)["classification"] is None
+    m = git(repo, "commit-tree", f"{c}^{{tree}}", "-p", b.c, "-p", c, "-m", "merge")
+    p = _cli(repo, "--pr-head", c, "--post-merge", m, "--t-used", b.c)
+    assert p.returncode == 1 and _problems(p) == [git_error], p.stdout
+
+
+def test_a_root_tree_not_in_git_format(repo):
+    """The root tree itself: the snapshot's first git ls-tree fails (REF_NOT_FOUND, as before); mergecheck reads the
+    PR head's root first, a git-error naming the root tree."""
+    b = Base(repo, git(repo, "rev-parse", "main"))
+    c = git(repo, "commit-tree", _corrupt(repo, "garbage"), "-p", b.c, "-m", "corrupt root")
+    with pytest.raises(AisepError) as e:
+        with gitio.snapshot(str(repo), c):
+            pass
+    assert e.value.code == "REF_NOT_FOUND"
+    p = _cli(repo, "--pr-head", c, "--target", b.c)
+    want = f"读不了提交 {c[:7]} 的树对象 {c}^{{tree}}（根树）：不是 git 的树格式（git fsck 报 badTree）"
+    assert p.returncode == 1 and _problems(p) == [
+        {"reason": "git-error", "message": f"git 命令失败，按失败处理：读不了 {c[:7]} 的树：{want}"}]
+
+
+@pytest.mark.parametrize("where", ["models-blob", "deep-tree"])
+def test_an_empty_name_anywhere_in_the_three_dirs(repo, where):
+    """git ls-tree -r dies on an empty name under models/ modules/ vendor/ at any depth: refused as empty-name."""
+    b = Base(repo, git(repo, "rev-parse", "main"))
+    if where == "models-blob":
+        c, file = b.commit(models=put(repo, b.models, F(repo, b"", b"x"))), "models/"
+    else:
+        proc = put(repo, b.proc, T(b"q", tree(repo, [T(b"", tree(repo, [F(repo, b"x", b"x")]))])))
+        c, file = b.commit(models=put(repo, b.models, T(b"procurement", proc))), "models/procurement/q/"
+    with pytest.raises(AisepError) as e:
+        with gitio.snapshot(str(repo), c):
+            pass
+    assert as_raised(e) == refusal(file, "empty-name")
+    p = _cli(repo, "--pr-head", c, "--target", b.c)
+    assert p.returncode == 1 and _problems(p) == [malformed(c, file, "empty-name")]
+
+
+@pytest.mark.parametrize("kind", ["blob", "tree"])
+def test_an_empty_name_in_the_root_is_not_this_check(repo, kind):
+    """Root names are not checked: an entry named "" of the root makes the snapshot's first git ls-tree fail
+    (REF_NOT_FOUND, as before) and mergecheck's git merge fail (git-error, as before); both fail closed."""
+    b = Base(repo, git(repo, "rev-parse", "main"))
+    e0 = F(repo, b"", b"x") if kind == "blob" else T(b"", tree(repo, [F(repo, b"x", b"x")]))
+    c = b.commit(root=put(repo, b.root, e0))
+    gitio.check_tree_shape(str(repo), c)
+    for inert in (True, False):
+        with pytest.raises(AisepError) as e:
+            with gitio.snapshot(str(repo), c, inert_links=inert):
+                pass
+        assert e.value.code == "REF_NOT_FOUND"
+    r = server.call(_cfg(repo), "model_gate", {"ref": c})
+    assert r.is_error and r.structured_content["error"]["code"] == "REF_NOT_FOUND", r.structured_content
+    p = _cli(repo, "--pr-head", c, "--target", b.c)
+    assert p.returncode == 1 and [x["reason"] for x in _problems(p)] == ["git-error"]
+
+
+@pytest.mark.parametrize("decision", ["Approved", "Rejected"])
+@pytest.mark.parametrize("where", ["head", "parent"])
+@pytest.mark.parametrize("name", ["empty-name", "not-git-format"])
+def test_record_approval_trees_git_cannot_list(template, tmp_path, name, where, decision):
+    """An empty name of vendor/ and a tree object not in git's format. Brought by headCommit itself, step 1's git
+    diff-tree (mergecheck._effective_content) reads it and fails first: a mergecheck._GitError (INTERNAL through
+    server.call's wrapper), as before this check. Brought by its parent and left alone by headCommit, step 1 does not
+    read it and step 3's snapshot refuses: empty-name (INTERNAL before), INTERNAL. Nothing is recorded either way."""
+    t = Topo(template, tmp_path)
+    t.checkout("main", new="feat/x")
+    b = Base(t.root, t.add_element("newThing", "新东西"))
+    h = SHAPES["empty-name"](b)[0] if name == "empty-name" else b.commit(
+        modules=put(t.root, b.modules, T(b"zbad", _corrupt(t.root, "garbage"))))
+    if where == "parent":
+        b1 = Base(t.root, h)
+        h = b1.commit(models=put(t.root, b1.models, T(b"procurement", put(t.root, b1.proc, F(t.root, b"zz.md", b"z")))),
+                      parent=h)
+    t.git("update-ref", "refs/heads/feat/x", h)
+    n, refs = t.git("rev-list", "--all", "--count"), t.git("for-each-ref")
+    want = (mergecheck._GitError if where == "head" else AisepError)
+    with pytest.raises(want) as e:
+        approval.governance_record_approval(
+            tools.Config(allow_roots=(str(t.tmp),)), model="procurement", gate="GateArchitecture", decision=decision,
+            approvedBy=M + "chiefArchitect", approves=[M + "newThing"], branch="feat/x", headCommit=h,
+            repo=str(t.root), now=NOW)
+    if where == "head":
+        assert "git diff-tree" in str(e.value)
+    elif name == "empty-name":
+        assert as_raised(e) == refusal("vendor/", "empty-name")
+    else:
+        assert e.value.code == "INTERNAL"
+    assert (t.git("rev-list", "--all", "--count"), t.git("for-each-ref")) == (n, refs)
+
+
+def _cli_bytes(repo, io, *args):
+    env = dict(os.environ, PYTHONIOENCODING=io)
+    return subprocess.run([sys.executable, "-P", os.path.join(str(repo), "tools", "pyrun.py"), "aisep.mergecheck",
+                           "--repo", str(repo), "--head-ref", "feat", "--now", "2026-11-20T12:00:00Z", *args],
+                          cwd=str(repo), capture_output=True, env=env)
+
+
+@pytest.mark.parametrize("io", ["utf-8:strict", "utf-8:surrogateescape"])
+def test_a_non_utf8_name_prints_valid_utf8(repo, io):
+    """A name holding byte 0xff (os.fsdecode: U+DCFF) in a problem message: the CLI's stdout is valid UTF-8 whatever
+    the stream's error handler (strict raised UnicodeEncodeError, a traceback; surrogateescape wrote the raw byte),
+    the JSON escape \\udcff, which json.loads reads back to the same path; on the PR head, after the merge, and a
+    target whose snapshot is refused (an unsorted pair of empty trees: git worktree add checks out no file of that
+    name, which APFS would refuse; a checkout that fails on such a name raises in _git's text decoding of git's stderr,
+    as before this PR), and a --target naming the byte (git rev-parse cannot resolve it: the git-error quotes it)."""
+    b = Base(repo, git(repo, "rev-parse", "main"))
+    md = put(repo, b.modules, L(repo, b"w\xff", "../models/procurement"), F(repo, b"w\xff/uml.ttl", b.good))
+    h = b.commit(models=b.models_bad, modules=md)
+    file = "modules/w\udcff/uml.ttl"
+    p2 = tree(repo, ents(repo, b.proc) + [T(b"zz-\xffb", tree(repo, [])), T(b"zz-\xffa", tree(repo, []))], sort=False)
+    t2 = b.commit(models=put(repo, b.models, T(b"procurement", p2)))
+    back = git(repo, "commit-tree", b.root, "-p", t2, "-m", "back to main's tree")
+    m = git(repo, "commit-tree", f"{h}^{{tree}}", "-p", b.c, "-p", h, "-m", "merge")
+    for args, want in ((("--pr-head", h, "--target", b.c), [malformed(h, file, "slash-in-name")]),
+                       (("--pr-head", back, "--target", t2), [{"reason": "check-error", "message": "PARSE_FAILED："
+                         + message(t2, "models/procurement/zz-\udcffa", "unsorted")}]),
+                       (("--pr-head", h, "--post-merge", m, "--t-used", b.c),
+                        [malformed(h, file, "slash-in-name"), malformed(m, file, "slash-in-name")]),
+                      (("--pr-head", h, "--target", "refs/heads/\udcff"), ["git-error"])):  # a target git cannot resolve
+        p = _cli_bytes(repo, io, *args)
+        assert b"Traceback" not in p.stderr, p.stderr.decode(errors="replace")
+        out = p.stdout.decode("utf-8")  # strict: raises on the raw byte
+        got = json.loads(out)["problems"]
+        assert p.returncode == 1 and (got if isinstance(want[0], dict) else [x["reason"] for x in got]) == want, out
+        assert "\\udcff" in out
