@@ -119,8 +119,9 @@ def _clean(w, tip, rel):
     """Raise unless W equals its tip; returns the bytes of rel (None: absent), the same on disk and in the tip.
     git status alone is not enough: it does not see changes behind skip-worktree / assume-unchanged, nor ignored files.
     First the workspace file sets under models/ must be known in full, else PARSE_FAILED unlistable (§3.3): the .ttl
-    set, then the layout files, as model_render_view and gate list them, so the first refusal is theirs, word for word.
-    git status exits 0 on a directory it cannot open and only warns; paths outside models/ are not checked."""
+    set, then the layout files, in the order model_render_view and gate list them, so when they refuse an unlistable
+    set too the refusal is the same word for word (model_render_view parses the .ttl files before it lists the layout
+    files). git status exits 0 on a directory it cannot open and only warns; paths outside models/ are not checked."""
     gitio.model_files(w)
     gitio._workspace_files(w, gitio._layout_path)
     paths = _status(w)

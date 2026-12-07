@@ -1165,6 +1165,35 @@ def test_if_match_unsafe_is_refused_without_saying_what_the_file_is_now(feat, ta
         assert ok(feat, ifMatch=sha(text(ONE)))["commit"] == rev(feat)
 
 
+@needs_permissions
+@pytest.mark.parametrize("hidden", ["ignored", "trustctime-false"])
+def test_a_target_without_read_permission_git_status_does_not_see_is_unreadable(feat, hidden):
+    """The target itself mode 000 where git status does not see it (an ignored target; a committed one with
+    core.trustctime false and index stat data that still match): PARSE_FAILED unreadable, not INTERNAL; nothing
+    written."""
+    if hidden == "ignored":
+        with open(os.path.join(feat, ".gitignore"), "a") as f:
+            f.write("*.layout.json\n")
+        commit_all(feat, "ignore")
+        put(feat, REL, text(ONE))
+    else:
+        git(feat, "config", "core.trustctime", "false")
+        put(feat, REL, text(ONE))
+        past = os.stat(os.path.join(feat, REL)).st_mtime - 10  # older than the index: not racily clean
+        os.utime(os.path.join(feat, REL), (past, past))
+        commit_all(feat, "layout")
+    before = state(feat)
+    os.chmod(os.path.join(feat, REL), 0)
+    try:
+        seen = git(feat, "status", "--porcelain", "-uall")  # the intermediate value: git status sees nothing
+        e = err(feat, ifMatch=sha(text(ONE)))
+    finally:
+        os.chmod(os.path.join(feat, REL), 0o644)
+    assert seen == "" and state(feat) == before
+    assert (e["code"], e["hint"]) == ("PARSE_FAILED", "恢复权限后重试")
+    assert e["details"] == {"file": REL, "reason": "unreadable", "error": "EACCES"}
+
+
 def _read_fails(monkeypatch, site, exc):
     """gitio.read_file of REL raises exc when _disk calls it from `site` (not replaced as a whole: write_files and the
     file-set listing read through the real one); returns the list of hits."""
@@ -1181,8 +1210,10 @@ def _read_fails(monkeypatch, site, exc):
 
 @pytest.mark.parametrize("exc, name, remedy", [(PermissionError(13, "Permission denied"), "EACCES", "恢复权限后重试"),
                                                (OSError(5, "I/O"), "EIO", "检查这个路径后重试"),
+                                               (OSError(24, "Too many open files"), "EMFILE",
+                                                "打开的文件数到了上限，调高打开文件数上限（如 ulimit -n）后重试"),
                                                (OSError("no errno"), "OSError", "检查这个路径后重试")],
-                         ids=["EACCES", "EIO", "no-errno"])
+                         ids=["EACCES", "EIO", "EMFILE", "no-errno"])
 def test_an_unreadable_target_is_parse_failed_not_internal(feat, monkeypatch, exc, name, remedy):
     """_disk: an OSError other than FileNotFoundError (e.g. permissions changed after the file set was listed) ->
     PARSE_FAILED {file, reason: "unreadable", error: errno name, else the exception class}, the hint the remedy for
@@ -1198,8 +1229,8 @@ def test_an_unreadable_target_is_parse_failed_not_internal(feat, monkeypatch, ex
 @needs_permissions
 @pytest.mark.parametrize("tracked", [True, False], ids=["committed", "untracked"])
 def test_a_target_without_read_permission_is_a_change_git_status_sees(feat, tracked):
-    """The target itself mode 000, with the right ifMatch: git status reports it (changed, or untracked) before it is
-    read, so DIRTY_WORKTREE, not unreadable (that one is for a file that becomes unreadable after the listing)."""
+    """The target itself mode 000, with the right ifMatch, and git status sees it (untracked; committed, its ctime
+    changed so git rereads it and cannot): DIRTY_WORKTREE before it is read."""
     put(feat, REL, text(ONE))
     if tracked:
         commit_all(feat, "layout")
