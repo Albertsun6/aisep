@@ -521,7 +521,7 @@ def test_link_through_an_earlier_loop_is_refused_even_inside_its_own_loop(repo, 
     assert e.value.message == f"提交 {c[:7]} 的 {file} {INERT_LOOP if mode == 'inert' else STRICT_LOOP}"
 
 
-# ---------------------------------------------------------------- links leaving by the text written, whatever the Python
+# ---------------------------------------------------------------- links leaving by the text written, whichever filter
 
 OUTSIDE = "是指向快照外的链接，拒绝读取这个提交"
 
@@ -669,3 +669,76 @@ def test_written_text_is_read_from_the_links_own_directory(tmp_path, monkeypatch
             gitio._refuse_loops(m, str(tmp_path))
     else:
         assert gitio._refuse_loops(m, str(tmp_path)).linkname == os.path.normpath(linkname)
+
+
+# ---------------------------------------------------------------- crafted trees: a link's directory runs through a link
+
+def raw_tree(repo, entries):
+    """A tree object as given (git hash-object --literally): names may hold '/' or be '.' or '..', which git's own
+    commands refuse to write but a crafted commit can carry. entries: (mode, name, payload) in stored order; payload is
+    bytes (a blob), a list (a subtree) or an object id."""
+    raw = b""
+    for mode, name, payload in entries:
+        oid = (raw_tree(repo, payload) if isinstance(payload, list) else payload if isinstance(payload, str) else
+               subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=payload,
+                              capture_output=True, check=True).stdout.decode().strip())
+        raw += f"{mode} {name}".encode() + b"\0" + bytes.fromhex(oid)
+    return subprocess.run(["git", "-C", str(repo), "hash-object", "-t", "tree", "-w", "--literally", "--stdin"],
+                          input=raw, capture_output=True, check=True).stdout.decode().strip()
+
+
+def crafted(repo, top, extra):
+    """A commit on HEAD whose tree `top` (vendor or modules) is HEAD's with the entries `extra` appended."""
+    def entries(spec):
+        return [(m.lstrip("0"), n, o) for m, _, o, n in
+                (line.replace("\t", " ").split(" ", 3) for line in git(repo, "ls-tree", spec).splitlines())]
+    root = [(m, n, raw_tree(repo, entries(f"HEAD:{top}") + extra) if n == top else o) for m, n, o in entries("HEAD")]
+    return git(repo, "commit-tree", raw_tree(repo, root), "-p", "HEAD", "-m", "crafted")
+
+
+SYM, DIR = "120000", "40000"
+DEEP3 = [(SYM, "a0", b"s/t/u"), (SYM, "zb", b"a0/../../../../x")]  # written as ../../../x
+DEEP2 = [(SYM, "a0", b"s/t"), (SYM, "zb", b"a0/../../../x")]  # written as ../../x
+# (tree, entries appended to it in this order, the refused file). zp -> . puts what is named under zp/ one level up:
+# read from the link's name, zb stays inside; from where it is written, it leaves. Measured: CPython 3.12.13's data
+# filter, resolving the text as committed through a0, lets zb through; 3.12.16's refuses it, and old_filter stands in.
+CRAFTED = {
+    "slash-in-name": ("vendor", [(SYM, "zp", b"."), (DIR, "zp/q", DEEP3)], "vendor/zp/q/zb"),
+    "dot-name": ("vendor", [(SYM, "zp", b"."), (DIR, ".", [(DIR, "zp", DEEP2)])], "vendor/./zp/zb"),
+    "dotdot-name": ("vendor", [(SYM, "zp", b"."), (DIR, "zd", [(DIR, "..", [(DIR, "zp", DEEP2)])])],
+                    "vendor/zd/../zp/zb"),
+    "slash-in-name-modules": ("modules", [(SYM, "zp", b"."), (DIR, "zp/q", DEEP3)], "modules/zp/q/zb"),
+}
+
+
+@pytest.mark.parametrize("mode", ["inert", "strict"])
+@pytest.mark.parametrize("shape", CRAFTED)
+def test_link_under_a_crafted_name_is_refused_from_where_it_is_written(repo, monkeypatch, shape, mode):
+    top, extra, file = CRAFTED[shape]
+    c = crafted(repo, top, extra)
+    seen = old_filter(monkeypatch, {file})
+    with pytest.raises(AisepError) as e:
+        gitio.snapshot(str(repo), c, inert_links=mode == "inert").__enter__()
+    assert seen == [file]  # the data filter let it through: refused by the check after it
+    assert as_raised(e) == refused(file) and e.value.message == f"提交 {c[:7]} 的 {file} {OUTSIDE}"
+
+
+@pytest.mark.parametrize("mode", ["inert", "strict"])
+@pytest.mark.parametrize("shape", CRAFTED)
+def test_link_under_a_crafted_name_is_refused_on_this_python(repo, shape, mode):
+    top, extra, file = CRAFTED[shape]
+    c = crafted(repo, top, extra)
+    with pytest.raises(AisepError) as e:
+        gitio.snapshot(str(repo), c, inert_links=mode == "inert").__enter__()
+    assert as_raised(e) == refused(file) and e.value.message == f"提交 {c[:7]} 的 {file} {OUTSIDE}"
+
+
+@pytest.mark.parametrize("stand_in", [True, False])
+def test_link_under_a_crafted_name_landing_deeper_is_read(repo, monkeypatch, stand_in):
+    """zp -> zs/deeper puts zp/q/zb two levels down: its text leaves from the name, not from where it is written."""
+    c = crafted(repo, "vendor", [(DIR, "zs", [(DIR, "deeper", [("100644", "k", b"k\n")])]), (SYM, "zp", b"zs/deeper"),
+                                 (DIR, "zp/q", [(SYM, "zb", b"../../../../x")])])
+    seen = old_filter(monkeypatch, {"vendor/zp/q/zb"}) if stand_in else None
+    with gitio.snapshot(str(repo), c) as (snap, _):
+        assert os.readlink(os.path.join(snap, "vendor/zs/deeper/q/zb")) == "../../../../x"
+    assert seen in (None, ["vendor/zp/q/zb"])
