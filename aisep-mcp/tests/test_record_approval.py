@@ -672,4 +672,130 @@ def test_T43_two_branches_each_one_file_merge_clean(t):
     assert os.path.isfile(t.path(ra_["approval"]["file"])) and os.path.isfile(t.path(rb["approval"]["file"]))
 
 
+# ================================================================== step 3 = model_gate, layout files included
+# ADR-019 2026-12-07 补记（批准第 3 步补布局校验）: step 3 runs tools.gate_findings, the checks of model_gate, on the
+# whole repository like mergecheck's evidence gate (model_gate without `model`). Before, it skipped layout.check:
+# a layout file that is a link or not JSON left Approved writing its record with gate PASS when no other check reported
+# a Violation.
+
+VIEWS = "models/procurement/views/"
+DECL = VIEWS + "procurement-platform-containers.layout.json"  # its view .ttl is in the fixture
+UNDECL = VIEWS + "a.layout.json"  # no a.ttl: a layout file without a view
+OTHER = "models/other/views/a.layout.json"  # outside the approved model: still in the whole-repository gate
+
+
+def _layout_text(view_path):
+    """A layout file in normal form, no boxes, for the view the path `view_path` names."""
+    from aisep import layout
+    return layout.dumps({"format": layout.FORMAT, "view": layout.view_for_path(view_path), "nodes": {}}).decode("ascii")
+
+
+def _put_layout(t, rel, kind):
+    """kind: symlink (to ../uml.ttl), not-json, bad-format (JSON, not aisep-layout/1), executable (a valid file, mode
+    100755), wrong-view (a valid file naming another path's view), valid."""
+    if kind == "symlink":
+        os.makedirs(os.path.dirname(t.path(rel)), exist_ok=True)
+        os.symlink("../uml.ttl", t.path(rel))
+        return
+    t.write(rel, "not json\n" if kind == "not-json" else '{"format": "x"}\n' if kind == "bad-format" else
+            _layout_text(UNDECL if kind == "wrong-view" else rel))
+    if kind == "executable":
+        os.chmod(t.path(rel), 0o755)
+
+
+def _strict_gate(t, h):
+    import dataclasses
+    return T.model_gate(dataclasses.replace(cfg(t), strict_links=True), repo=str(t.root), ref=h)
+
+
+def _no_seconds(g):
+    return {"result": g["result"], "summary": {k: v for k, v in g["summary"].items() if k != "seconds"}}
+
+
+BAD_LAYOUTS = [  # (files and kinds, the Violation rules model_gate reports)
+    ([(DECL, "symlink")], ["layout-file-mode"]),
+    ([(UNDECL, "symlink")], ["layout-file-mode"]),
+    ([(DECL, "not-json")], ["layout-json"]),
+    ([(UNDECL, "not-json")], ["layout-json"]),
+    ([(DECL, "bad-format")], ["layout-format"]),
+    ([(VIEWS + "X.layout.json", "not-json")], ["layout-view"]),  # the path names no view: checked first
+    ([(DECL, "executable")], ["layout-file-mode"]),
+    ([(DECL, "wrong-view")], ["layout-view"]),
+    ([(OTHER, "not-json")], ["layout-json"]),
+    ([(DECL, "symlink"), (UNDECL, "not-json")], ["layout-file-mode", "layout-json"]),
+]
+BAD_IDS = ["decl-symlink", "undecl-symlink", "decl-not-json", "undecl-not-json", "decl-bad-format", "upper-stem",
+           "decl-executable", "decl-wrong-view", "other-model-not-json", "decl-symlink+undecl-not-json"]
+
+
+@pytest.mark.parametrize("decision", ["Approved", "Rejected"])
+@pytest.mark.parametrize("files,rules", BAD_LAYOUTS, ids=BAD_IDS)
+def test_step3_layout_violation_is_gate_fail(t, files, rules, decision):
+    feature(t)
+    for rel, kind in files:
+        _put_layout(t, rel, kind)
+    h = t.commit_all("bad layout file")
+    mg = _strict_gate(t, h)
+    viol = [f for f in mg["findings"] if f["severity"] == "Violation"]
+    assert mg["result"] == "FAIL" and sorted(f["rule"] for f in viol) == rules, viol
+    n = commits(t)
+    if decision == "Approved":
+        e = ra_err("GATE_FAILED", t, head=h)
+        assert commits(t) == n
+        assert e.details["findings"] == viol
+    else:
+        r = ra(t, decision="Rejected", head=h)
+        assert int(commits(t)) == int(n) + 1
+        assert r["gate"] == _no_seconds(mg)
+
+
+@pytest.mark.parametrize("files", [[(DECL, "valid")], [(UNDECL, "valid")], [(DECL, "valid"), (UNDECL, "valid")]],
+                         ids=["decl-valid", "undecl-valid", "both-valid"])
+def test_step3_valid_layout_passes_with_model_gate_summary(t, files):
+    feature(t)
+    for rel, kind in files:
+        _put_layout(t, rel, kind)
+    h = t.commit_all("valid layout file")
+    mg = _strict_gate(t, h)
+    # the layout check ran and reported its Warnings (layout-incomplete for a declared view, layout-orphan otherwise)
+    assert mg["result"] == "PASS" and any(f["rule"].startswith("layout-") for f in mg["findings"]), mg["findings"]
+    n = commits(t)
+    r = ra(t, head=h)
+    assert int(commits(t)) == int(n) + 1 and r["duplicate"] is False
+    assert r["gate"] == _no_seconds(mg)
+
+
+@pytest.mark.parametrize("committed", ["bad", "good"])
+def test_step3_layout_is_read_from_head_not_the_worktree(t, committed):
+    """Step 3 checks the layout files of headCommit (like model_gate(ref)), not the files on disk: a bad layout
+    committed and then fixed on disk still fails; a good one committed and then broken on disk (uncommitted) passes.
+    The dirty check of step 7 does not look at layout files (test_adr032_dirty_check_ignores_non_ttl)."""
+    feature(t)
+    _put_layout(t, DECL, "not-json" if committed == "bad" else "valid")
+    h = t.commit_all("layout file")
+    if committed == "bad":
+        os.remove(t.path(DECL))
+    else:
+        _put_layout(t, UNDECL, "symlink")
+    n = commits(t)
+    if committed == "bad":
+        ra_err("GATE_FAILED", t, head=h)
+        assert commits(t) == n
+    else:
+        r = ra(t, head=h)
+        assert int(commits(t)) == int(n) + 1 and r["gate"] == _no_seconds(_strict_gate(t, h))
+
+
+def test_step3_replay_on_bad_layout_head_is_gate_failed_not_duplicate(t):
+    """A record already on the branch for a head whose layout file is a link (written before this check, or by hand):
+    the replay stops at step 3 with GATE_FAILED; it no longer returns that record as a duplicate."""
+    feature(t)
+    _put_layout(t, DECL, "symlink")
+    h = t.commit_all("layout link")
+    t.approve("GateArchitecture", ["newThing"], evidence=h)
+    n = commits(t)
+    ra_err("GATE_FAILED", t, head=h)
+    assert commits(t) == n
+
+
 wrap_module(globals())

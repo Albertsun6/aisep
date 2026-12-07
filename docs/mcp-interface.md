@@ -706,7 +706,7 @@
    - 这一步在无锁状态下先做一遍，是为了在跑 5 秒的 gate 之前尽早拒绝；**真正生效的是第 7 步锁内的复验和提交后核对**。第 1 步到第 7 步之间代理照样可以用自己的 `git commit` 提交（它不碰 `aisep-write.lock`），只做第 1 步会让批准提交叠在一个没人看过的代码提交上（R2-1、R2-13，评审实测）。
    - **主线提交的批准**（R2-15、U4①）：headCommit 的有效内容提交是 mainRef 的祖先或等于它（下称主线提交）时，**只允许 `gate = GateRelease`**，其他关口 → `INVALID_ARGUMENT`（`details.reason: "mainline-head-gate-not-release"`）。理由：非发布关口批准的是分支上待合入的改动；对主线上的旧提交补批，会把对旧内容的批准套到主线当前同 IRI 的元素上（第三轮 P）。反过来，`gate = GateRelease` 时 headCommit 本身必须是 mainRef 的祖先或等于它（不按有效内容提交放宽，evidence 就是被发布的 R），否则 `INVALID_ARGUMENT`（`details.reason: "release-head-not-on-main"`）。主线提交上带 `activity` → `INVALID_ARGUMENT`，`details.rejectedFields: ["activity"]`：此时 baseCommit 就是 headCommit，活动的差异为空；发布不是 AI 活动。
 2. **evidence** = headCommit（§6.6 的 L1 规则天然满足）。
-3. **gate**：在 headCommit 的快照（§3.3）上跑完整 gate。`decision=Approved` 而 FAIL → `GATE_FAILED`，附违规（Q6=A，第②项）。`Rejected` 不要求 PASS。gate 摘要随结果返回。
+3. **gate**：在 headCommit 的快照（§3.3）上跑完整 gate：与 `model_gate`（§5.4）同一函数（`aisep/tools.py` 的 `gate_findings`）、同一范围，即不带 `model` 的整个仓库，含 headCommit 里全部 `models/*/views/*.layout.json` 的布局校验（规则 `layout-*`，ADR-032 第 6 款；布局文件按提交的树读，不看磁盘），与合并时校验对 evidence 跑的 gate（检查项 3）相同。`decision=Approved` 而 FAIL → `GATE_FAILED`，附违规（Q6=A，第②项）。`Rejected` 不要求 PASS。gate 摘要随结果返回，与同一提交上 `model_gate` 的 `result`、`summary` 相同（摘要不含 `seconds`）。ADR-019 2026-12-07 补记（批准第 3 步补布局校验）之前这一步不跑布局校验：布局校验报 Violation（如布局文件是符号链接、内容不是 JSON）而其余检查没有 Violation 时，`Approved` 照样落下记录、返回 gate PASS（合并时检查项 3 的 `evidence-gate-failed` 挡住合并）；其余检查已有 Violation 时，改前改后都是 `GATE_FAILED`。
 4. **去重**：
    - 已有活动的 `(sessionRef, headCommit, branch)` 都相同 → 复用该活动，不新建；branch 不同则新建（否则活动的 `aisep:branch` 是旧分支，合并时检查项 4 拒绝；第四轮复查）。
    - 已有记录的 `(gate, decision, approvedBy, approves 集合, evidence)` 相同 → 不写、不提交，返回那条记录，`duplicate: true`。evidence 来自调用方给的 headCommit，所以"提交成功但响应丢失"后的重放能命中，不会写第二条。
@@ -762,7 +762,7 @@ CI 设为受保护分支的必需检查，PR 每次更新都跑；合并前由�
    - evidence 必须是 40 位十六进制 commit；`sha256:` 形式 → 拒绝（第三轮 C：它无法做 `evidence..H` 的祖先判断，不能经合并进受保护分支）。
    - `prov:generatedAtTime` 晚于检查执行时（CI 运行时，或合并前重算时）的当前 UTC 时间加 5 分钟 → 拒绝（第三轮 C，防倒填为"未来时间"抢占最新；核对轮 6）。不与提交的 committer 时间比：它由提交者本地设置，可以伪造。
    - `approves` 中每个 IRI 必须在 evidence 快照的源图中存在，否则拒绝（核对轮 2：先批准一个还不存在的 IRI、之后再创建它，会让新内容未经评审就显示为 Approved）。
-   - `decision = Approved` 的记录：在 evidence 快照上跑 `model_gate`（与第 3 步同一函数、同一快照口径 §3.3），FAIL → 拒绝，报出记录 IRI 与违规；Rejected 不查。同一 evidence 的结果可缓存（第四轮 R4-4：第 3 步只拦经 MCP 的写入，手写记录可以批准一个 gate 不通过的版本，主线随后修好无关违规，合并结果 gate 就通过了）。
+   - `decision = Approved` 的记录：在 evidence 快照上跑 `model_gate`（与第 3 步同一函数 `gate_findings`、同一范围与快照口径 §3.3），FAIL → 拒绝，报出记录 IRI 与违规；Rejected 不查。同一 evidence 的结果可缓存（第四轮 R4-4：第 3 步只拦经 MCP 的写入，手写记录可以批准一个 gate 不通过的版本，主线随后修好无关违规，合并结果 gate 就通过了）。
    - evidence 必须是 H 的祖先；`evidence..H` 跑批准提交判据。范围只含分支这一侧的提交，不含合并时产生的合并提交本身。批准后把主分支合进本分支（含网页上的 Resolve conflicts，它把整个目标分支合进 PR 分支），范围里会出现合并提交，同样被拒，要求在新的提交上重新过关口：以合并后的提交为 evidence 的新记录按第 2 项取代旧记录后可以通过（合并提交不在新记录的 `evidence..H` 内；第四轮 G4-3）。
    - evidence 的有效内容提交（第 1 步）是 T 的祖先或等于 T（主线提交）→ 只能是 `GateRelease`、不带 `aisep:activity`（U4①；核对轮 4）。新增的 `GateRelease` 记录：evidence 必须是 T 的祖先或等于 T，且只能出现在批准专用 PR 里（第三轮 O）。
 4. **新增活动核对**（第三轮 Q）：本 PR 新增的每条 `aisep:AgentActivity`，重算 `merge-base(aisep:headCommit, T)`（多个 → 拒绝）必须等于其 `aisep:baseCommit`，`aisep:branch` 必须等于 PR 源分支名（`pull_request.head.ref`）。只核对被第 2 项选出的记录经 `aisep:activity` 引用的活动；只被已取代记录引用的活动不重算 baseCommit，`aisep:branch` 仍须相等（第四轮 G4-6：批准后另一个 PR 把本分支的祖先提交合进主线，重算值会变，活动文件又不能改，只能在新提交上重批）。
