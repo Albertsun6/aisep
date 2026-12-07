@@ -643,6 +643,26 @@ def test_T26_dirty_link_kind_change_still_refused(t, change):
     assert approval._dirty(str(t.root), h) == {"files": [LINK]}
 
 
+@pytest.mark.parametrize("w_kind", ["empty-dir", "fifo"])
+def test_T26_dirty_not_regular_both_sides_still_kind_only(t, w_kind):
+    """Deliberately not done (only links get the target comparison): HEAD's .ttl is a gitlink and W's is a directory
+    or a FIFO; both read as "not-regular" and still count as equal, even when git status shows T (the FIFO)."""
+    from aisep import approval, gitio
+    feature(t)
+    c = t.rev()
+    rel = "models/procurement/g.ttl"
+    t.git("update-index", "--add", "--cacheinfo", f"160000,{c},{rel}")
+    t.git("commit", "-q", "-m", "a gitlink .ttl")
+    h = t.rev()
+    if w_kind == "empty-dir":
+        os.makedirs(t.path(rel), exist_ok=True)
+    else:
+        os.mkfifo(t.path(rel))
+    assert gitio.commit_files(str(t.root), h)[rel] == "not-regular"
+    assert t.git("status", "--porcelain", "--", "models/") == ("" if w_kind == "empty-dir" else f"T {rel}")
+    assert approval._dirty(str(t.root), h) is None
+
+
 @pytest.mark.parametrize("fault,reason", [("vanished", {"reason": "vanished"}),
                                           ("eio", {"reason": "unreadable", "errno": "EIO"}),
                                           ("einval", {"reason": "unreadable", "errno": "EINVAL"})])
