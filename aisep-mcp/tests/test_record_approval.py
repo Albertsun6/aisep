@@ -717,13 +717,14 @@ BAD_LAYOUTS = [  # (files and kinds, the Violation rules model_gate reports)
     ([(DECL, "not-json")], ["layout-json"]),
     ([(UNDECL, "not-json")], ["layout-json"]),
     ([(DECL, "bad-format")], ["layout-format"]),
+    ([(VIEWS + "X.layout.json", "not-json")], ["layout-view"]),  # the path names no view: checked first
     ([(DECL, "executable")], ["layout-file-mode"]),
     ([(DECL, "wrong-view")], ["layout-view"]),
     ([(OTHER, "not-json")], ["layout-json"]),
     ([(DECL, "symlink"), (UNDECL, "not-json")], ["layout-file-mode", "layout-json"]),
 ]
-BAD_IDS = ["decl-symlink", "undecl-symlink", "decl-not-json", "undecl-not-json", "decl-bad-format", "decl-executable",
-           "decl-wrong-view", "other-model-not-json", "decl-symlink+undecl-not-json"]
+BAD_IDS = ["decl-symlink", "undecl-symlink", "decl-not-json", "undecl-not-json", "decl-bad-format", "upper-stem",
+           "decl-executable", "decl-wrong-view", "other-model-not-json", "decl-symlink+undecl-not-json"]
 
 
 @pytest.mark.parametrize("decision", ["Approved", "Rejected"])
