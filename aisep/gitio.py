@@ -344,13 +344,22 @@ def read_file(root, relpath):
 def _inert_model_links(member, dest):
     """extractall filter: a symlink under models/ is written as a link to itself, whatever its committed target, so
     read_file answers UnsafeFile("symlink") as in the workspace and anything else that opens it gets ELOOP. Every
-    other check is tarfile's data filter, unchanged: links outside models/ that leave the snapshot are still refused,
-    and so are those it cannot resolve because the way runs into a loop (ELOOP, raised as _LinkLoop): through a link
-    under models/ (each of those now points at itself), or through a link pointing at itself or links pointing at each
+    other check is _refuse_loops, unchanged: links outside models/ that leave the snapshot are still refused, and so
+    are those it cannot resolve because the way runs into a loop (ELOOP, raised as _LinkLoop): through a link under
+    models/ (each of those now points at itself), or through a link pointing at itself or links pointing at each
     other, all written before it. The data filter writes members in order and resolves with missing parts allowed, so a
-    loop alone, and a link written before the loop is complete, are not refused."""
+    loop alone, and a link written before the loop is complete, are not refused, unless its way also runs through
+    another loop link written before it (then refused as above)."""
     if member.issym() and member.name.split("/")[0] == "models":
         member = member.replace(linkname=os.path.basename(member.name), deep=False)
+    return _refuse_loops(member, dest)
+
+
+def _refuse_loops(member, dest):
+    """extractall filter of the strict snapshot (mergecheck, the approval gate), and the last step of
+    _inert_model_links: tarfile's data filter, unchanged, except that a link it cannot resolve because the way runs
+    into a loop of links written before it (ELOOP) is refused as _LinkLoop rather than escaping as a bare OSError.
+    Links under models/ keep their target here, so they can be the loop, or the refused link, too."""
     try:
         return tarfile.data_filter(member, dest)
     except OSError as e:
@@ -360,8 +369,11 @@ def _inert_model_links(member, dest):
 
 
 class _LinkLoop(tarfile.FilterError):
-    """A link outside models/ whose way runs into a loop written before it: a link under models/ (pointing at itself in
-    the snapshot), a link pointing at itself, or links pointing at each other. The loop's own links are not this."""
+    """A link whose way runs into a loop written before it: a link pointing at itself, links pointing at each other,
+    or (inert snapshot) a link under models/, which points at itself there. Outside models/ in the inert snapshot;
+    anywhere in the strict one, where links under models/ keep their target. Usually not one of the loop's own links:
+    a contrived exception is a0 -> a0, b1 -> a0/../c2, c2 -> b1, where b1 is refused though b1 and c2 point at each
+    other, because its way first runs through a0, written before it."""
 
     def __init__(self, tarinfo):
         self.tarinfo = tarinfo
@@ -375,7 +387,8 @@ def snapshot(repo, commit, inert_links=False):
     relative to dir). A commit without modules/ or vendor/ cannot be checked with its own metamodel. inert_links:
     symlinks under models/ lose their target instead of making the data filter refuse the whole commit when one
     leaves it (the read tools; mergecheck and the approval gate keep the refusal, tools.Config.strict_links).
-    A refused link is PATH_OUTSIDE_ROOT, details {file, reason: "link-outside-snapshot"} (§3.3).
+    A refused link is PATH_OUTSIDE_ROOT, details {file, reason: "link-outside-snapshot"} (§3.3), in both modes, and so
+    is a link whose way runs into a loop of links written before it (_LinkLoop).
     Every file is the blob's bytes as committed: no checkout or export attribute applies."""
     rc, out, err = git(repo, "ls-tree", "-z", "--name-only", commit, "--", "models", "modules", "vendor")
     if rc != 0:
@@ -426,10 +439,11 @@ def snapshot(repo, commit, inert_links=False):
     try:
         with tarfile.open(fileobj=packed) as tar:
             try:
-                tar.extractall(tmp, filter=_inert_model_links if inert_links else "data")
+                tar.extractall(tmp, filter=_inert_model_links if inert_links else _refuse_loops)
             except tarfile.FilterError as e:  # refused as before; the answer is a structured error, not INTERNAL
-                what = ("要经过成环的链接才到目标的链接（models/ 里的链接在快照里都指向自己；或排在它前面、指向自己或互相指向的链接）"
-                        if isinstance(e, _LinkLoop) else "指向快照外的链接")
+                what = ("指向快照外的链接" if not isinstance(e, _LinkLoop) else
+                        "要经过成环的链接才到目标的链接（models/ 里的链接在快照里都指向自己；或排在它前面、指向自己或互相指向的链接）"
+                        if inert_links else "要经过成环的链接才到目标的链接（排在它前面、指向自己或互相指向的链接）")
                 raise AisepError("PATH_OUTSIDE_ROOT", f"提交 {commit[:7]} 的 {e.tarinfo.name} 是{what}，拒绝读取这个提交",
                                  hint="把这个链接换成普通文件或删掉后再提交",
                                  details={"file": e.tarinfo.name, "reason": "link-outside-snapshot"}) from None
