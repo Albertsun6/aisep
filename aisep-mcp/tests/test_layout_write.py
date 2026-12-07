@@ -1248,7 +1248,7 @@ def test_a_target_without_read_permission_is_a_change_git_status_sees(feat, case
         m = os.stat(p).st_mtime_ns
         os.utime(os.path.join(feat, ".git", "index"), ns=(m, m))
     if case == "ctime-later-second":  # git compares whole seconds (git 2.54.0, Apple Git-157): wait for the next one
-        time.sleep(os.stat(p).st_ctime_ns // 10**9 + 1.05 - time.time())
+        time.sleep(max(0.0, os.stat(p).st_ctime_ns // 10**9 + 1.05 - time.time()))  # already past it: no wait
     os.chmod(p, 0)
     try:
         e = err(feat, ifMatch=sha(text(ONE)))
