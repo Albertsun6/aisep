@@ -344,10 +344,10 @@ def read_file(root, relpath):
 def _inert_model_links(member, dest):
     """extractall filter: a symlink under models/ is written as a link to itself, whatever its committed target, so
     read_file answers UnsafeFile("symlink") as in the workspace and anything else that opens it gets ELOOP. Every
-    other check is _refuse_loops, unchanged: links outside models/ that leave the snapshot are still refused, and so
-    are those it cannot resolve because the way runs into a loop (ELOOP, raised as _LinkLoop): through a link under
-    models/ (each of those now points at itself), or through a link pointing at itself or links pointing at each
-    other, all written before it. The data filter writes members in order and resolves with missing parts allowed, so a
+    other check is _refuse_loops, unchanged: links outside models/ that leave the snapshot are still refused (by
+    tarfile's own check or the one after it, see _refuse_loops), and so are those it cannot resolve because the way
+    runs into a loop (ELOOP, raised as _LinkLoop): through a link under models/ (each of those now points at itself),
+    or through a link pointing at itself or links pointing at each other, all written before it. The data filter writes members in order and resolves with missing parts allowed, so a
     loop alone, and a link written before the loop is complete, are not refused, unless its way also runs through
     another loop link written before it (then refused as above; see _LinkLoop for when that happens)."""
     if member.issym() and member.name.split("/")[0] == "models":
@@ -357,15 +357,53 @@ def _inert_model_links(member, dest):
 
 def _refuse_loops(member, dest):
     """extractall filter of the strict snapshot (mergecheck, the approval gate), and the last step of
-    _inert_model_links: tarfile's data filter, unchanged, except that a link it cannot resolve because the way runs
-    into a loop of links written before it (ELOOP) is refused as _LinkLoop rather than escaping as a bare OSError.
+    _inert_model_links: tarfile's data filter, with two changes. A link it cannot resolve because the way runs into a
+    loop of links written before it (ELOOP) is refused as _LinkLoop rather than escaping as a bare OSError. And a link
+    it lets through, or fails on with ELOOP, is refused as leaving the snapshot (tarfile.LinkOutsideDestinationError)
+    when the text extraction writes (the normpath'd link text), taken from where the link is written, leads out of it.
+    Where it is written is the directory of the name the running data filter gives it (CPython 3.12.16 normpaths a
+    name holding '..', 3.12.13 keeps the name as committed), taken on disk (its realpath, among the members written so
+    far): in a crafted tree (an entry named p/q, '.' or '..', next to a link p -> .) the name runs through a link and
+    the link lands elsewhere than its name says. On 3.12.16 these are the start and the text of its own
+    _get_filtered_attrs (link_dir of the normpath'd name, normalized), and the outcome is as without this check
+    (measured, messages included). 3.12.13 resolves the text as committed, through links already written, and let
+    a0 -> sub/deep, b -> a0/../../../x through, written as ../../x; it is refused here. On ELOOP, where the link would
+    be written is asked of the data filter as for a regular file (_written_name), and a link whose text leaves from
+    there is named as leaving; one whose name itself runs into a loop has no such place and stays the loop. Links in
+    the text itself are not followed: each is checked when written.
     Links under models/ keep their target here, so they can be the loop, or the refused link, too."""
     try:
-        return tarfile.data_filter(member, dest)
+        out = tarfile.data_filter(member, dest)
     except OSError as e:
         if member.issym() and e.errno == errno.ELOOP:
+            name = _written_name(member, dest)
+            if name is not None:
+                _refuse_outside(member, os.path.normpath(member.linkname), dest, name)
             raise _LinkLoop(member) from None
         raise
+    if out.issym():
+        _refuse_outside(member, out.linkname, dest, out.name)
+    return out
+
+
+def _written_name(member, dest):
+    """The name the running data filter would write the link `member` at, though it failed on the link's target:
+    asked of it for the member as a regular file (CPython 3.12.16 normpaths a name holding '..', 3.12.13 keeps it).
+    None when the way of the name itself runs into a loop: the link has no place to be checked from."""
+    as_file = member.replace(linkname="", deep=False)
+    as_file.type = tarfile.REGTYPE
+    try:
+        return tarfile.data_filter(as_file, dest).name
+    except OSError:
+        return None
+
+
+def _refuse_outside(member, text, dest, name):
+    top = os.path.realpath(dest)
+    start = os.path.realpath(os.path.join(top, os.path.dirname(name.rstrip("/" + os.sep))))
+    where = os.path.normpath(os.path.join(start, text))
+    if os.path.commonpath([where, top]) != top:
+        raise tarfile.LinkOutsideDestinationError(member, where)
 
 
 class _LinkLoop(tarfile.FilterError):
@@ -398,8 +436,9 @@ def snapshot(repo, commit, inert_links=False):
     relative to dir). A commit without modules/ or vendor/ cannot be checked with its own metamodel. inert_links:
     symlinks under models/ lose their target instead of making the data filter refuse the whole commit when one
     leaves it (the read tools; mergecheck and the approval gate keep the refusal, tools.Config.strict_links).
-    A refused link is PATH_OUTSIDE_ROOT, details {file, reason: "link-outside-snapshot"} (§3.3), in both modes, and so
-    is a link whose way runs into a loop of links written before it (_LinkLoop).
+    A refused link is PATH_OUTSIDE_ROOT, details {file, reason: "link-outside-snapshot"} (§3.3), in both modes and
+    whether tarfile's own check or the one after it refuses it (a link leaving the snapshot as written, _refuse_loops),
+    and so is a link whose way runs into a loop of links written before it (_LinkLoop).
     Two paths of the tree (trees included) with one _fold key (differing only in case or Unicode normalisation, or the
     same name twice) refuse the whole commit before any blob is read or written, in both modes: PARSE_FAILED, details
     {file: the later one in tree order, reason: "path-collision", collidesWith: the earlier one} (§3.3). A file system

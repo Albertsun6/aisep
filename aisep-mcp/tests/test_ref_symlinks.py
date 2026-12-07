@@ -2,7 +2,7 @@
 is never followed and never turns the whole read into INTERNAL; the answer is the workspace one. Links that leave the
 snapshot from modules/ or vendor/ are still refused, and so is every such link for mergecheck and the approval gate:
 refused with PATH_OUTSIDE_ROOT ({file, reason: "link-outside-snapshot"}), never INTERNAL or a traceback."""
-import dataclasses, json, os, subprocess, sys, tarfile
+import dataclasses, errno, json, os, subprocess, sys, tarfile
 from datetime import datetime, timezone
 
 import jsonschema
@@ -519,3 +519,294 @@ def test_link_through_an_earlier_loop_is_refused_even_inside_its_own_loop(repo, 
         read()
     assert as_raised(e) == refused(file)
     assert e.value.message == f"提交 {c[:7]} 的 {file} {INERT_LOOP if mode == 'inert' else STRICT_LOOP}"
+
+
+# ---------------------------------------------------------------- links leaving by the text written, whichever filter
+
+OUTSIDE = "是指向快照外的链接，拒绝读取这个提交"
+
+# (links in tree order, the refused file). The helper link a0 is written first; a data filter resolving the committed
+# text through it (CPython 3.12.13, measured) lands inside the snapshot, while the text written (its normpath) leaves.
+# From 3.12.14 tarfile resolves the normpath'd text and refuses these itself, so old_filter stands in for 3.12.13.
+ESCAPES = {
+    "vendor": ([("vendor/a0", "sub/deep"), ("vendor/b", "a0/../../../x")], "vendor/b"),
+    "modules-manifest": ([("modules/zesc/a0", "sub/deep"), ("modules/zesc/metamodel.ttl", "a0/../../../../x.ttl")],
+                         "modules/zesc/metamodel.ttl"),
+    "models": ([("models/procurement/a0", "sub/deep"), ("models/procurement/b.ttl", "a0/../../../../x.ttl")],
+               "models/procurement/b.ttl"),
+    "cross-modules-vendor": ([("modules/a0", "sub/deep"), ("vendor/b", "../modules/a0/../../../x")], "vendor/b"),
+    "parent-of-root": ([("vendor/a0", "sub/deep"), ("vendor/b", "a0/../../..")], "vendor/b"),  # written as ../..
+}
+# Read on 3.12.16 (measured) and so under old_filter too: the text written stays inside the snapshot.
+INSIDE = {
+    "boundary": ([("vendor/a0", "sub/deep"), ("vendor/b", "a0/../../x")], "vendor/b", "../x"),
+    "one-level": ([("vendor/a0", "sub"), ("vendor/b", "a0/../../x")], "vendor/b", "../x"),
+    "root-itself": ([("vendor/b", "..")], "vendor/b", ".."),
+    "dotdot-name": ([("vendor/b", "../..x")], "vendor/b", "../..x"),
+}
+
+
+def put_links_deep(root, links):
+    for rel, to in links:
+        os.makedirs((root / rel).parent, exist_ok=True)
+        os.symlink(to, root / rel)
+
+
+def old_filter(monkeypatch, names, answer="pass"):
+    """tarfile.data_filter answering for the links `names` as CPython 3.12.13 does for ESCAPES: let through with the
+    normpath'd text (what it writes), or (answer="eloop") fail with ELOOP as when the way runs into a loop. Every
+    other member goes to this Python's own filter, and so does the check's own question where a link that failed
+    would be written (asked as for a regular file). Returns the names it answered for, in order."""
+    real, seen = tarfile.data_filter, []
+
+    def fake(m, dest):
+        if m.name not in names or not m.issym():
+            return real(m, dest)
+        seen.append(m.name)
+        if answer == "eloop":
+            raise OSError(errno.ELOOP, "Too many levels of symbolic links", m.name)
+        return m.replace(linkname=os.path.normpath(m.linkname), deep=False)
+    monkeypatch.setattr(tarfile, "data_filter", fake)
+    return seen
+
+
+@pytest.mark.parametrize("mode", ["inert", "strict"])
+@pytest.mark.parametrize("shape", ESCAPES)
+def test_link_leaving_by_its_written_text_is_refused_though_the_data_filter_lets_it_through(repo, monkeypatch, shape,
+                                                                                           mode):
+    links, file = ESCAPES[shape]
+    put_links_deep(repo, links)
+    c = commit_all(repo, "links")
+    seen = old_filter(monkeypatch, {file})
+    if mode == "inert" and file.startswith("models/"):  # written as a link to itself: nothing to refuse
+        with gitio.snapshot(str(repo), c, inert_links=True) as (snap, _):
+            assert os.readlink(os.path.join(snap, file)) == os.path.basename(file)
+        assert seen == [file]
+        return
+    with pytest.raises(AisepError) as e:
+        gitio.snapshot(str(repo), c, inert_links=mode == "inert").__enter__()
+    assert seen == [file]  # the data filter let it through: refused by the check after it
+    assert as_raised(e) == refused(file) and e.value.message == f"提交 {c[:7]} 的 {file} {OUTSIDE}"
+
+
+@pytest.mark.parametrize("entry", ["read-tool", "approval-step3", "mergecheck-gate"])
+@pytest.mark.parametrize("shape", ["vendor", "modules-manifest"])
+def test_link_leaving_by_its_written_text_is_refused_by_every_entry(repo, monkeypatch, shape, entry):
+    links, file = ESCAPES[shape]
+    put_links_deep(repo, links)
+    c = commit_all(repo, "links")
+    seen = old_filter(monkeypatch, {file})
+    with pytest.raises(AisepError) as e:
+        if entry == "read-tool":
+            tools.model_gate(CFG, repo=str(repo), ref=c)
+        else:
+            strict_step3(repo, c) if entry == "approval-step3" else mergecheck._gate(str(repo), c)
+    assert seen and as_raised(e) == refused(file)
+
+
+@pytest.mark.parametrize("mode", ["inert", "strict"])
+@pytest.mark.parametrize("shape", ESCAPES)
+def test_link_leaving_by_its_written_text_is_refused_on_this_python(repo, shape, mode):
+    """No stand-in: whichever filter refuses first (3.12.16: tarfile's; 3.12.13: the check after it), the answer is
+    the same. Tree order swapped too (helper z-prefixed, written after the link; cross-modules-vendor keeps it first,
+    modules/ sorting before vendor/)."""
+    for order in ("helper-first", "helper-last"):
+        links, file = ESCAPES[shape]
+        if order == "helper-last":
+            links = [(rel.replace("/a0", "/za0"), to.replace("a0/", "za0/")) for rel, to in links]
+        put_links_deep(repo, links)
+        c = commit_all(repo, f"links {order}")
+        if mode == "inert" and file.startswith("models/"):
+            with gitio.snapshot(str(repo), c, inert_links=True) as (snap, _):
+                assert os.readlink(os.path.join(snap, file)) == os.path.basename(file)
+        else:
+            with pytest.raises(AisepError) as e:
+                gitio.snapshot(str(repo), c, inert_links=mode == "inert").__enter__()
+            assert as_raised(e) == refused(file) and e.value.message == f"提交 {c[:7]} 的 {file} {OUTSIDE}"
+        git(repo, "rm", "-q", *[rel for rel, _ in links])
+        commit_all(repo, f"drop {order}")
+
+
+@pytest.mark.parametrize("mode", ["inert", "strict"])
+@pytest.mark.parametrize("shape", INSIDE)
+def test_link_whose_written_text_stays_inside_is_read(repo, monkeypatch, shape, mode):
+    links, file, written = INSIDE[shape]
+    put_links_deep(repo, links)
+    c = commit_all(repo, "links")
+    seen = old_filter(monkeypatch, {file})
+    with gitio.snapshot(str(repo), c, inert_links=mode == "inert") as (snap, _):
+        assert os.readlink(os.path.join(snap, file)) == written
+    assert seen == [file]  # reached the check after the data filter, which let it be
+
+
+def test_link_leaving_through_a_loop_is_named_as_leaving(repo, monkeypatch):
+    """A data filter that fails with ELOOP on the way (3.12.13 through za -> za) must not hide that the text written
+    leaves the snapshot: named as leaving, as 3.12.16 does. An ELOOP whose text stays inside is still the loop."""
+    put_links(repo, [("vendor/za", "za"), ("vendor/zb", "za/../../../x"), ("vendor/zc", "za/../zz")])
+    c = commit_all(repo, "links")
+    seen = old_filter(monkeypatch, {"vendor/zb"}, answer="eloop")
+    with pytest.raises(AisepError) as e:
+        gitio.snapshot(str(repo), c).__enter__()
+    assert seen == ["vendor/zb"] and as_raised(e) == refused("vendor/zb")
+    assert e.value.message == f"提交 {c[:7]} 的 vendor/zb {OUTSIDE}"
+    git(repo, "rm", "-q", "vendor/zb")
+    c = commit_all(repo, "drop zb")
+    seen = old_filter(monkeypatch, {"vendor/zc"}, answer="eloop")
+    with pytest.raises(AisepError) as e:
+        gitio.snapshot(str(repo), c).__enter__()
+    assert seen == ["vendor/zc"] and e.value.message == f"提交 {c[:7]} 的 vendor/zc {STRICT_LOOP}"
+
+
+@pytest.mark.parametrize("name,linkname,leaves", [
+    ("b", "..", True), ("b", "x", False), ("b", "", False),  # a link at the top: its directory is the root
+    ("vendor/b/", "../../x", True), ("vendor/b/", "../x", False),  # written at vendor/b, trailing / dropped
+    ("vendor/b", "./../x", False), ("vendor/b", "a0//../../../x", True),
+])
+def test_written_text_is_read_from_the_links_own_directory(tmp_path, monkeypatch, name, linkname, leaves):
+    old_filter(monkeypatch, {name})
+    m = member(name, tarfile.SYMTYPE, linkname)
+    if leaves:
+        with pytest.raises(tarfile.LinkOutsideDestinationError):
+            gitio._refuse_loops(m, str(tmp_path))
+    else:
+        assert gitio._refuse_loops(m, str(tmp_path)).linkname == os.path.normpath(linkname)
+
+
+# ---------------------------------------------------------------- crafted trees: a link's directory runs through a link
+
+def raw_tree(repo, entries):
+    """A tree object as given (git hash-object --literally): names may hold '/' or be '.' or '..', which git's own
+    commands refuse to write but a crafted commit can carry. entries: (mode, name, payload) in stored order; payload is
+    bytes (a blob), a list (a subtree) or an object id."""
+    raw = b""
+    for mode, name, payload in entries:
+        oid = (raw_tree(repo, payload) if isinstance(payload, list) else payload if isinstance(payload, str) else
+               subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=payload,
+                              capture_output=True, check=True).stdout.decode().strip())
+        raw += f"{mode} {name}".encode() + b"\0" + bytes.fromhex(oid)
+    return subprocess.run(["git", "-C", str(repo), "hash-object", "-t", "tree", "-w", "--literally", "--stdin"],
+                          input=raw, capture_output=True, check=True).stdout.decode().strip()
+
+
+def crafted(repo, top, extra):
+    """A commit on HEAD whose tree `top` (vendor or modules) is HEAD's with the entries `extra` appended."""
+    def entries(spec):
+        return [(m.lstrip("0"), n, o) for m, _, o, n in
+                (line.replace("\t", " ").split(" ", 3) for line in git(repo, "ls-tree", spec).splitlines())]
+    root = [(m, n, raw_tree(repo, entries(f"HEAD:{top}") + extra) if n == top else o) for m, n, o in entries("HEAD")]
+    return git(repo, "commit-tree", raw_tree(repo, root), "-p", "HEAD", "-m", "crafted")
+
+
+SYM, DIR = "120000", "40000"
+DEEP3 = [(SYM, "a0", b"s/t/u"), (SYM, "zb", b"a0/../../../../x")]  # written as ../../../x
+DEEP2 = [(SYM, "a0", b"s/t"), (SYM, "zb", b"a0/../../../x")]  # written as ../../x
+# (tree, entries appended to it in this order, the refused file). zp -> . puts what is named under zp/ one level up:
+# read from the link's name, zb stays inside; from where it is written, it leaves. Measured: CPython 3.12.13's data
+# filter, resolving the text as committed through a0, lets zb through; 3.12.16's refuses it, and old_filter stands in.
+CRAFTED = {
+    "slash-in-name": ("vendor", [(SYM, "zp", b"."), (DIR, "zp/q", DEEP3)], "vendor/zp/q/zb"),
+    "dot-name": ("vendor", [(SYM, "zp", b"."), (DIR, ".", [(DIR, "zp", DEEP2)])], "vendor/./zp/zb"),
+    "dotdot-name": ("vendor", [(SYM, "zp", b"."), (DIR, "zd", [(DIR, "..", [(DIR, "zp", DEEP2)])])],
+                    "vendor/zd/../zp/zb"),
+    "slash-in-name-modules": ("modules", [(SYM, "zp", b"."), (DIR, "zp/q", DEEP3)], "modules/zp/q/zb"),
+}
+
+
+@pytest.mark.parametrize("mode", ["inert", "strict"])
+@pytest.mark.parametrize("shape", CRAFTED)
+def test_link_under_a_crafted_name_is_refused_from_where_it_is_written(repo, monkeypatch, shape, mode):
+    top, extra, file = CRAFTED[shape]
+    c = crafted(repo, top, extra)
+    seen = old_filter(monkeypatch, {file})
+    with pytest.raises(AisepError) as e:
+        gitio.snapshot(str(repo), c, inert_links=mode == "inert").__enter__()
+    assert seen == [file]  # the data filter let it through: refused by the check after it
+    assert as_raised(e) == refused(file) and e.value.message == f"提交 {c[:7]} 的 {file} {OUTSIDE}"
+
+
+@pytest.mark.parametrize("mode", ["inert", "strict"])
+@pytest.mark.parametrize("shape", CRAFTED)
+def test_link_under_a_crafted_name_is_refused_on_this_python(repo, shape, mode):
+    top, extra, file = CRAFTED[shape]
+    c = crafted(repo, top, extra)
+    with pytest.raises(AisepError) as e:
+        gitio.snapshot(str(repo), c, inert_links=mode == "inert").__enter__()
+    assert as_raised(e) == refused(file) and e.value.message == f"提交 {c[:7]} 的 {file} {OUTSIDE}"
+
+
+@pytest.mark.parametrize("stand_in", [True, False])
+def test_link_under_a_crafted_name_landing_deeper_is_read(repo, monkeypatch, stand_in):
+    """zp -> zs/deeper puts zp/q/zb two levels down: its text leaves from the name, not from where it is written."""
+    c = crafted(repo, "vendor", [(DIR, "zs", [(DIR, "deeper", [("100644", "k", b"k\n")])]), (SYM, "zp", b"zs/deeper"),
+                                 (DIR, "zp/q", [(SYM, "zb", b"../../../../x")])])
+    seen = old_filter(monkeypatch, {"vendor/zp/q/zb"}) if stand_in else None
+    with gitio.snapshot(str(repo), c) as (snap, _):
+        assert os.readlink(os.path.join(snap, "vendor/zs/deeper/q/zb")) == "../../../../x"
+    assert seen in (None, ["vendor/zp/q/zb"])
+
+
+# ---------------------------------------------------------------- crafted names holding '..' after a link
+
+def filter_writes_normalized_name(tmp_path):
+    """Whether this Python's tarfile.data_filter writes a member named a/../b at b (its normpath) or as named."""
+    d = tmp_path / "filter-probe"
+    d.mkdir()
+    return tarfile.data_filter(member("a/../b", tarfile.REGTYPE), str(d)).name == "b"
+
+
+# (tree, entries appended, the member's name, where a filter that normpaths the name writes it, its text). Measured:
+# CPython 3.12.16's data filter writes the link at the normpath'd name, inside the snapshot, and the read goes on; the
+# check after it starts from there too. 3.12.13's writes it as named, through zd (-> . or ..), and refuses these itself
+# (the text leaves from there), as it did before that check.
+NAME_DOTDOT = {
+    "dot": ("vendor", [(SYM, "zd", b"."), (DIR, "zd/..", [(DIR, "zq", [(SYM, "zb", b"../../x")])])],
+            "vendor/zd/../zq/zb", "vendor/zq/zb", "../../x"),
+    "dotdot": ("vendor", [(DIR, "zs", [(SYM, "zd", b".."), (DIR, "zd/..", [(DIR, "zp", [(SYM, "zb", b"../../../x")])])])],
+               "vendor/zs/zd/../zp/zb", "vendor/zs/zp/zb", "../../../x"),
+    "dot-modules": ("modules", [(SYM, "zd", b"."), (DIR, "zd/..", [(DIR, "zq", [(SYM, "zb", b"../../x")])])],
+                    "modules/zd/../zq/zb", "modules/zq/zb", "../../x"),
+    "dotdot-models": ("models", [(DIR, "zs", [(SYM, "zd", b".."), (DIR, "zd/..", [(DIR, "zp", [(SYM, "zb", b"../../x")])])])],
+                      "models/zs/zd/../zp/zb", "models/zs/zp/zb", "../../x"),
+}
+
+
+@pytest.mark.parametrize("shape,mode", [(s, m) for s in NAME_DOTDOT for m in ("inert", "strict")
+                                        if not (s.endswith("models") and m == "inert")])  # inert: links to themselves
+def test_link_under_a_name_with_dotdot_is_checked_from_where_it_is_written(repo, tmp_path, shape, mode):
+    top, extra, file, written, text = NAME_DOTDOT[shape]
+    c = crafted(repo, top, extra)
+    if filter_writes_normalized_name(tmp_path):  # 3.12.16 (CI): read, the link inside the snapshot
+        with gitio.snapshot(str(repo), c, inert_links=mode == "inert") as (snap, _):
+            top_dir = os.path.realpath(snap)
+            assert os.readlink(os.path.join(snap, written)) == text
+            assert os.path.commonpath([os.path.realpath(os.path.join(snap, written)), top_dir]) == top_dir
+        return
+    with pytest.raises(AisepError) as e:  # 3.12.13 (local venv only): tarfile refuses it, as before the check
+        gitio.snapshot(str(repo), c, inert_links=mode == "inert").__enter__()
+    assert as_raised(e) == refused(file) and e.value.message == f"提交 {c[:7]} 的 {file} {OUTSIDE}"
+
+
+@pytest.mark.parametrize("mode", ["inert", "strict"])
+def test_link_into_a_loop_from_where_it_is_written_is_named_as_a_loop(repo, tmp_path, mode):
+    """Written at vendor/zq/zb (3.12.16), its text runs into za -> za: a loop, not leaving, though from the name as
+    committed (through zd -> .) the same text would leave. 3.12.13 refuses it as leaving itself, as before."""
+    file = "vendor/zd/../zq/zb"
+    c = crafted(repo, "vendor", [(SYM, "za", b"za"), (SYM, "zd", b"."),
+                                 (DIR, "zd/..", [(DIR, "zq", [(SYM, "zb", b"../../vendor/za/y")])])])
+    with pytest.raises(AisepError) as e:
+        gitio.snapshot(str(repo), c, inert_links=mode == "inert").__enter__()
+    loop = INERT_LOOP if mode == "inert" else STRICT_LOOP
+    assert as_raised(e) == refused(file)
+    assert e.value.message == f"提交 {c[:7]} 的 {file} {loop if filter_writes_normalized_name(tmp_path) else OUTSIDE}"
+
+
+@pytest.mark.parametrize("mode", ["inert", "strict"])
+@pytest.mark.parametrize("text", ["x", "../../../x"])  # the second leaves from zp/zb's name as committed
+def test_link_whose_own_name_runs_into_a_loop_is_refused_as_a_loop(repo, mode, text):
+    """zp -> zp, then a link named zp/zb: the data filter cannot place it (ELOOP), nor say where it would write it, so
+    there is nowhere to check its text from and it is the loop, whatever the text (as without the check after it)."""
+    c = crafted(repo, "vendor", [(SYM, "zp", b"zp"), (SYM, "zp/zb", text.encode())])
+    with pytest.raises(AisepError) as e:
+        gitio.snapshot(str(repo), c, inert_links=mode == "inert").__enter__()
+    assert as_raised(e) == refused("vendor/zp/zb")
+    assert e.value.message == f"提交 {c[:7]} 的 vendor/zp/zb {INERT_LOOP if mode == 'inert' else STRICT_LOOP}"
