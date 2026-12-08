@@ -110,8 +110,8 @@ HORIZ = {REQ: {"x": 0, "y": 8, "w": 168, "h": 54}, SPEC: {"x": 400, "y": 0, "w":
 # exact (x, y, text-anchor) of the label, as drawn when this test was written, in the declared view's ELK drawing with
 # the 80-character name (the corner above-right of a point on the line) and with the 32-character name (on one line,
 # across the aggregation's line: other relationships' lines are not avoided), with WRAP_CORNER (the corner above-left)
-# and with WRAP_SAME (a form as many lines as a narrower one is not tried: 48 characters wrapped to 3 x 168px would sit
-# nearer the line than wrapped to 4 x 168px, but the 3 x 168px wrap has as many lines as the 2 x 168px one before it)
+# and with WRAP_SAME (a form with as many lines as the narrower one before it is not tried: 48 characters wrapped to
+# 3 x 168px would sit nearer the line than the 168px wrap drawn, but has as many lines as the 2 x 168px wrap)
 WRAP_HAN = "规格具体化采购平台报价服务部署节点特化类型名称验收标准组织层需求聚合关系探针超长"
 WRAP_NAMES = {"32": WRAP_HAN[:32], "48": (WRAP_HAN * 2)[:48], "80": (WRAP_HAN * 3)[:80],
               "en": "ProcurementPlatformQuotationServiceDeploymentNodeSpecializationTypeName",
@@ -1098,6 +1098,15 @@ def main():
               f"<text> without <tspan>, its text the «name»",
               dg.tw(f"«{LONG_LABEL}»", 11) <= dg.NODE_W and len(t) == 0 and t.text == f"«{LONG_LABEL}»",
               f"children={len(t)} text={t.text}")
+        # forms of a 3000-character name in the narrowest canvas (560px, room 556 inside its 2px margins): wrapped to
+        # 168, 336 and 504px (wider ones would have a first line over 556 - 11), then one line; untried widths are
+        # what keeps a long name from costing seconds (wrapped to every multiple of 168px, about 13s)
+        forms = dg.line_label_forms(f"«{(WRAP_HAN * 75)[:3000]}»", 556)
+        claim("long line label forms in a 556px room: wrapped to at most 3 widths (each first line under 556px), then "
+              "the name on one line",
+              2 <= len(forms) <= 4 and forms[-1] == [f"«{(WRAP_HAN * 75)[:3000]}»"]
+              and all(dg.tw(f[0], 11) < 556 for f in forms[:-1]),
+              f"forms={len(forms)} lines={[len(f) for f in forms]} first_widths={[round(dg.tw(f[0], 11)) for f in forms]}")
         # long specializations in a narrow legend (ELK layout): each wraps in its column, the canvas grows to hold it
         els_ = [dict(e, specLabel=LEGEND_LONG[e["iri"]]) if e["iri"] in LEGEND_LONG else e for e in elements]
         root = ElementTree.fromstring(dg.render(title, sub, els_, long_rels(rels_)))

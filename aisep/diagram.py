@@ -294,13 +294,14 @@ def _legend_rows(texts, per_row):
     return [26 + 14 * (max(len(t) for t in texts[i:i + per_row]) - 1) for i in range(0, len(texts), per_row)]
 
 
-def line_label_forms(s):
+def line_label_forms(s, room):
     """The forms a line label s (.sub, 11px) may take, each a list of text lines: s wrapped like a box's label (wrap)
-    to NODE_W px, then to 2, 3, ... times that while s is wider (tw), each kept only with fewer lines than the one
-    before (a closing » left alone on a last line joins the line before, with the white space before it in s); last s
-    on one line. Just [[s]] when s is at most NODE_W wide."""
+    to NODE_W px, then to 2, 3, ... times that while s is wider (tw) and the width less 11 (a line breaks only when the
+    next character, at most 11px, would pass the width) is under room (px: a first line that wide could not fit), each
+    kept only with fewer lines than the one before (a closing » left alone on a last line joins the line before, with
+    the white space before it in s); last s on one line. Just [[s]] when s is at most NODE_W wide."""
     forms, k = [], 1
-    while tw(s, 11) > k * NODE_W:
+    while tw(s, 11) > k * NODE_W and k * NODE_W - 11 < room:
         lines = wrap(s, k * NODE_W, 11)
         if len(lines) > 1 and lines[-1] == "»":
             lines = lines[:-2] + [lines[-2] + s[len(s[:-1].rstrip()):]]
@@ -586,8 +587,9 @@ def render(title, sub, elements, rels, stored=None, meta=None):
                    f'd="{d}" class="{cls}"{mk}><title>{escape(tip)}</title></path>')
         if r.get("specLabel"):
             at = {n: (MARGIN + x, top + y_, w, h) for n, (x, y_, w, h) in box.items()}
-            lx, ly, anchor, tl = _line_label(pts, line_label_forms(f'«{r["specLabel"]}»'), list(at.values()),
-                                             [at[r["source"]], at[r["target"]]], (2, MARGIN + 36, width - 2, y))
+            forms = line_label_forms(f'«{r["specLabel"]}»', width - 4)
+            lx, ly, anchor, tl = _line_label(pts, forms, list(at.values()), [at[r["source"]], at[r["target"]]],
+                                             (2, MARGIN + 36, width - 2, y))
             body = escape(tl[0]) if len(tl) == 1 else "".join(
                 f'<tspan x="{f(lx)}" dy="{14 if k else 0}">{escape(s)}</tspan>' for k, s in enumerate(tl))
             out.append(f'<text x="{f(lx)}" y="{f(ly)}" text-anchor="{anchor}" class="sub" style="paint-order:stroke;'
