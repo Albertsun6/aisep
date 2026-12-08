@@ -25,7 +25,8 @@ edge, and a longer one beside a line near its left edge with a box right of the 
 (WRAP): in a narrow ELK drawing of two elements (32, 48, 80 Chinese characters, a long English name without spaces),
 above a horizontal stretch at the top of the drawing, beside a line near either edge, and with no room for any form:
 each drawn line inside the canvas below the title (MARGIN + 36) and above the legend, overlapping no element box and off
-its own line; the lines are the name cut in order; placed exactly where each construction puts them. Every layout-file
+its own line; the lines are the name cut in order (by width, not at spaces); placed exactly where each construction puts
+them, one of them across another relationship's line (only its own line is avoided). Every layout-file
 drawing (those before the long line labels, and 12 more stacked pairs) has the same bytes in python
 processes with different PYTHONHASHSEED. Expected element sets come from SPARQL run
 through `aisep.py query`, never from aisep/diagram.py. Each claim prints CONFIRMED / REFUTED with evidence;
@@ -105,9 +106,12 @@ HORIZ = {REQ: {"x": 0, "y": 8, "w": 168, "h": 54}, SPEC: {"x": 400, "y": 0, "w":
 # REQ and SPEC alone (layout None); HORIZ (a horizontal stretch at the top of the drawing: 6 lines above it would reach
 # the title, below it the legend); LEFT_WRAP (boxes 100px wide at the drawing's left, the line down their middle, the
 # criterion right of it); LONG (the line near the SVG's right edge); WRAP_SIDE (boxes side by side 92px apart: no room
-# for any form of a 300-character name). WRAP_LINES: number of lines of each name in the narrow drawing, and WRAP_AT the
-# exact (x, y, text-anchor) of the declared view's ELK drawing with the 80-character name (the corner above-right of a
-# point on the line), as drawn when this test was written
+# for any form of a 300-character name). WRAP_LINES: number of lines of each name in the narrow drawing. WRAP_AT: the
+# exact (x, y, text-anchor) of the label, as drawn when this test was written, in the declared view's ELK drawing with
+# the 80-character name (the corner above-right of a point on the line) and with the 32-character name (on one line,
+# across the aggregation's line: other relationships' lines are not avoided), with WRAP_CORNER (the corner above-left)
+# and with WRAP_SAME (a form as many lines as a narrower one is not tried: 48 characters wrapped to 3 x 168px would sit
+# nearer the line than wrapped to 4 x 168px, but the 3 x 168px wrap has as many lines as the 2 x 168px one before it)
 WRAP_HAN = "规格具体化采购平台报价服务部署节点特化类型名称验收标准组织层需求聚合关系探针超长"
 WRAP_NAMES = {"32": WRAP_HAN[:32], "48": (WRAP_HAN * 2)[:48], "80": (WRAP_HAN * 3)[:80],
               "en": "ProcurementPlatformQuotationServiceDeploymentNodeSpecializationTypeName",
@@ -117,8 +121,15 @@ WRAP_NAMES = {"32": WRAP_HAN[:32], "48": (WRAP_HAN * 2)[:48], "80": (WRAP_HAN * 
 LEFT_WRAP = {REQ: {"x": 0, "y": 0, "w": 100, "h": 54}, SPEC: {"x": 0, "y": 120, "w": 100, "h": 54},
              AC: {"x": 60, "y": 60, "w": 168, "h": 54}}
 WRAP_SIDE = {REQ: {"x": 0, "y": 0, "w": 168, "h": 54}, SPEC: {"x": 260, "y": 0, "w": 168, "h": 54}}
+WRAP_CORNER = {REQ: {"x": 300, "y": 200, "w": 168, "h": 54}, SPEC: {"x": 0, "y": 200, "w": 168, "h": 54},
+               AC: {"x": 300, "y": 140, "w": 168, "h": 54}}
+WRAP_SAME = {REQ: {"x": 300, "y": 200, "w": 168, "h": 54}, SPEC: {"x": 180, "y": 320, "w": 168, "h": 54},
+             AC: {"x": 600, "y": 140, "w": 168, "h": 54}}
 WRAP_LINES = {"narrow 32": 3, "narrow 48": 2, "narrow 80": 3, "narrow en": 3}
-WRAP_AT = ("330", "73", "start")
+WRAP_AT = {"declared view 80": (None, "80", ("330", "73", "start")),
+           "declared view 32": (None, "32", ("377", "161", "end")),
+           "corner 80": (WRAP_CORNER, "80", ("331", "209", "end")),
+           "same lines 48": (WRAP_SAME, "48", ("379", "387", "start"))}
 # label (x, y, text-anchor) of the constructions placed by the fallback's rings or the jog, as drawn when this test was
 # written: the rings stop at the first clear place in their fixed order (sides, then corners), so any change of that
 # order or of the 2px kept off the line moves them
@@ -329,16 +340,18 @@ def canvas(root):
 def text_lines(t):
     """The drawn lines of a line label <text> t: [(line text, its text box)], one line when t has no <tspan>, else one
     per <tspan> (its own x, baseline y moved down by its dy from the line before, starting at t's y; a <tspan>
-    without x or dy gets NaN there, so its box is inside nothing). Each box is estimated from the line's text width
-    (aisep.diagram.tw) at the .sub font size (11px): baseline y, ascent 11, descent 3; t's text-anchor middle / start /
-    end positions it on x."""
+    without x continues where the line before ends, one without dy stays on its baseline). Each box is estimated from
+    the line's text width (aisep.diagram.tw) at the .sub font size (11px): baseline y, ascent 11, descent 3; t's
+    text-anchor middle / start / end positions it on x."""
     sys.path.insert(0, ROOT)
     from aisep.diagram import tw
     x, y, out = float(t.get("x")), float(t.get("y")), []
-    for s, sx, dy in ([(sp.text, float(sp.get("x", "nan")), float(sp.get("dy", "nan"))) for sp in t]
-                      or [(t.text, x, 0.0)]):
+    for s, sx, dy in ([(sp.text, sp.get("x"), float(sp.get("dy", 0))) for sp in t] or [(t.text, t.get("x"), 0.0)]):
         y += dy
-        x0 = {"middle": sx - tw(s, 11) / 2, "end": sx - tw(s, 11)}.get(t.get("text-anchor"), sx)
+        if sx is None:
+            x0 = out[-1][1][2] if out else x
+        else:
+            x0 = {"middle": float(sx) - tw(s, 11) / 2, "end": float(sx) - tw(s, 11)}.get(t.get("text-anchor"), float(sx))
         out.append((s, (x0, y - 11, x0 + tw(s, 11), y + 3)))
     return out
 
@@ -1038,14 +1051,22 @@ def main():
         for key in ("16", "29", "comma", "spaces"):
             root, t, ls, pts, area = wrap_label(dg.render(title, sub, elements, long_rels(rels_, WRAP_NAMES[key]), LONG, {}))
             drawn[f"right edge {key}"] = ls
-        # the declared view's own ELK drawing (three elements) with 80 characters: placed at WRAP_AT
-        root, t, ls, pts, area = wrap_label(dg.render(title, sub, elements, long_rels(rels_, WRAP_NAMES["80"])))
-        drawn["declared view 80"] = ls
-        bad = wrap_problems(root, ls, pts, area)
-        got = (t.get("x"), t.get("y"), t.get("text-anchor"))
-        claim(f"long line label, the declared view's ELK drawing, 80 characters: inside the canvas, overlapping no element "
-              f"box, off its line, at exactly (x, y, text-anchor) = {WRAP_AT}",
-              got == WRAP_AT and not bad, f"route={pts} label={got} lines={len(ls)} problems={bad}")
+        spaces = [s for s, _ in drawn["right edge spaces"]]
+        claim("long line label with spaces: cut by width like a box's label, not at a space (lines as drawn when this "
+              "test was written)",
+              spaces == ["«Quotation Service Deploymen", "t Node Specialization Type N", "ame For Procurement»"], spaces)
+        # WRAP_AT: the declared view's own ELK drawing (three elements) with 80 and 32 characters, WRAP_CORNER, WRAP_SAME
+        for what, (st, key, want) in WRAP_AT.items():
+            root, t, ls, pts, area = wrap_label(dg.render(title, sub, elements, long_rels(rels_, WRAP_NAMES[key]), st, {}))
+            drawn[what] = ls
+            bad = wrap_problems(root, ls, pts, area)
+            got = (t.get("x"), t.get("y"), t.get("text-anchor"))
+            agg = path_pts(next(p for p in root if p.get("data-iri") == AGG))
+            across = min(poly_dist(bb, agg) for _, bb in ls) == 0
+            claim(f"long line label, {what} characters: inside the canvas, overlapping no element box, off its line, at "
+                  f"exactly (x, y, text-anchor) = {want}" + (", across the aggregation's line" if key == "32" else ""),
+                  got == want and not bad and (across or key != "32"),
+                  f"route={pts} label={got} lines={len(ls)} problems={bad} across_aggregation={across}")
         # every wrapped drawing: its lines are the «name» cut in order (only white space between them dropped), no line
         # is a closing » alone, none starts with a closing punctuation mark (wrap keeps those on the line before)
         cut = {}
