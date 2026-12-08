@@ -297,7 +297,8 @@ def _legend_rows(texts, per_row):
 def line_label_forms(s, room):
     """The forms a line label s (.sub, 11px) may take, each a list of text lines: s wrapped like a box's label (wrap)
     to NODE_W px, then to 2, 3, ... times that while s is wider (tw) and the width less 11 (a line breaks only when the
-    next character, at most 11px, would pass the width) is under room (px: a first line that wide could not fit), each
+    next character, at most 11px, would pass the width) is under room (px: a first line that wide could not fit, unless
+    wrap dropped white space where it ends, which may leave out a form whose lines would all fit), each
     kept only with fewer lines than the one before (a closing » left alone on a last line joins the line before, with
     the white space before it in s); last s on one line. Just [[s]] when s is at most NODE_W wide."""
     forms, k = [], 1

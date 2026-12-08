@@ -26,7 +26,9 @@ edge, and a longer one beside a line near its left edge with a box right of the 
 above a horizontal stretch at the top of the drawing, beside a line near either edge, and with no room for any form:
 each drawn line inside the canvas below the title (MARGIN + 36) and above the legend, overlapping no element box and off
 its own line; the lines are the name cut in order (by width, not at spaces); placed exactly where each construction puts
-them, one of them across another relationship's line (only its own line is avoided). Every layout-file
+them, one of them across another relationship's line (only its own line is avoided); a box at the canvas's top or
+bottom edge to the pixel stays, 0.5px past it moves; with no form clear of every element box but one clear of the two
+ends, drawn in several lines over the third box; names with & and < escaped (the SVG parses). Every layout-file
 drawing (those before the long line labels, and 12 more stacked pairs) has the same bytes in python
 processes with different PYTHONHASHSEED. Expected element sets come from SPARQL run
 through `aisep.py query`, never from aisep/diagram.py. Each claim prints CONFIRMED / REFUTED with evidence;
@@ -111,13 +113,24 @@ HORIZ = {REQ: {"x": 0, "y": 8, "w": 168, "h": 54}, SPEC: {"x": 400, "y": 0, "w":
 # the 80-character name (the corner above-right of a point on the line) and with the 32-character name (on one line,
 # across the aggregation's line: other relationships' lines are not avoided), with WRAP_CORNER (the corner above-left)
 # and with WRAP_SAME (a form with as many lines as the narrower one before it is not tried: 48 characters wrapped to
-# 3 x 168px would sit nearer the line than the 168px wrap drawn, but has as many lines as the 2 x 168px wrap)
+# 3 x 168px would sit nearer the line than the 168px wrap drawn, but has as many lines as the 2 x 168px wrap).
+# EDGE_AT(h): REQ and SPEC h px tall side by side 232px apart at the top, one horizontal stretch between their centres
+# (h / 2 below the graph's top), to put a label's box at the canvas's top or bottom edge to the pixel. WRAP_MIDDLE: no
+# form of the 300-character name clear of every element box, one clear of the two ends (REQ, SPEC), drawn over AC
 WRAP_HAN = "规格具体化采购平台报价服务部署节点特化类型名称验收标准组织层需求聚合关系探针超长"
 WRAP_NAMES = {"32": WRAP_HAN[:32], "48": (WRAP_HAN * 2)[:48], "80": (WRAP_HAN * 3)[:80],
               "en": "ProcurementPlatformQuotationServiceDeploymentNodeSpecializationTypeName",
               "40": WRAP_HAN, "16": WRAP_HAN[:16], "29": WRAP_HAN[:29], "29 space": WRAP_HAN[:29] + " ", "comma": WRAP_HAN[:14] + "，" + WRAP_HAN[14:30],
               "spaces": "Quotation Service Deployment Node Specialization Type Name For Procurement",
-              "300": (WRAP_HAN * 8)[:300]}
+              "300": (WRAP_HAN * 8)[:300], "64": (WRAP_HAN * 2)[:64]}
+
+
+def EDGE_AT(h):
+    return {REQ: {"x": 0, "y": 0, "w": 168, "h": h}, SPEC: {"x": 400, "y": 0, "w": 168, "h": h}}
+
+
+WRAP_MIDDLE = {REQ: {"x": 40, "y": 140, "w": 168, "h": 70}, SPEC: {"x": 240, "y": 240, "w": 168, "h": 140},
+               AC: {"x": 240, "y": 40, "w": 168, "h": 140}}
 LEFT_WRAP = {REQ: {"x": 0, "y": 0, "w": 100, "h": 54}, SPEC: {"x": 0, "y": 120, "w": 100, "h": 54},
              AC: {"x": 60, "y": 60, "w": 168, "h": 54}}
 WRAP_SIDE = {REQ: {"x": 0, "y": 0, "w": 168, "h": 54}, SPEC: {"x": 260, "y": 0, "w": 168, "h": 54}}
@@ -1067,6 +1080,60 @@ def main():
                   f"exactly (x, y, text-anchor) = {want}" + (", across the aggregation's line" if key == "32" else ""),
                   got == want and not bad and (across or key != "32"),
                   f"route={pts} label={got} lines={len(ls)} problems={bad} across_aggregation={across}")
+        # the canvas's top and bottom edge to the pixel (EDGE_AT). 64 characters make 5 lines (168px each): above the
+        # stretch (the last baseline 5px above it) their box would start 72px above it, at MARGIN + 35.5 with h 87 (so
+        # they go below it) and at MARGIN + 36 with h 88 (so they stay above it, touching the edge). 80 characters make
+        # 6 lines: below the stretch (the first baseline 16px below it) their box would end 89px below it, 0.5px lower
+        # than the legend's heading baseline - 12 with h 93 (so they go elsewhere) and on it with h 94 (so they stay)
+        edge = {}
+        for h, key in ((87, "64"), (88, "64"), (93, "80"), (94, "80")):
+            root, t, ls, pts, area = wrap_label(dg.render(
+                title, sub, two, [r for r in long_rels(rels_, WRAP_NAMES[key]) if r["iri"] == ELAB], EDGE_AT(h), {}))
+            drawn[f"edge {h} {key}"] = ls
+            lg = next(float(k.get("y")) for k in root if k.get("class") == "lg-h")
+            line = pts[0][1] if len(pts) == 2 and pts[0][1] == pts[1][1] else None
+            edge[h] = (line, area, lg, [b for _, b in ls], wrap_problems(root, ls, pts, area))
+        ev = {h: f"line_y={v[0]} area={v[1]} legend_heading={v[2]} lines={[tuple(b) for b in v[3]]} problems={v[4]}"
+              for h, v in edge.items()}
+        (y87, a87, _, b87, p87), (y88, a88, _, b88, p88) = edge[87], edge[88]
+        claim("long line label at the canvas's top edge (5 lines above a horizontal stretch): with the box's top at "
+              "MARGIN + 35.5 it goes below the stretch; at MARGIN + 36 it stays above it, its top exactly MARGIN + 36",
+              None not in (y87, y88) and a87[1] == a88[1] == 56 and y87 - 5 - 14 * 4 - 11 == a87[1] - 0.5
+              and len(b87) == 5 and b87[0][1] == y87 + 5 and not p87
+              and len(b88) == 5 and b88[0][1] == a88[1] and b88[-1][3] == y88 - 2 and not p88,
+              f"h87: {ev[87]}; h88: {ev[88]}")
+        (y93, _, l93, b93, p93), (y94, _, l94, b94, p94) = edge[93], edge[94]
+        claim("long line label at the canvas's bottom edge (6 lines below a horizontal stretch): with the box's bottom "
+              "0.5px below the legend's heading baseline - 12 it goes elsewhere; on it, it stays below the stretch, its "
+              "bottom exactly there",
+              None not in (y93, y94) and y93 + 16 + 14 * 5 + 3 == l93 - 12 + 0.5 and len(b93) != 6 and not p93
+              and len(b94) == 6 and b94[0][1] == y94 + 5 and b94[-1][3] == l94 - 12 and not p94,
+              f"h93: {ev[93]}; h94: {ev[94]}")
+        # WRAP_MIDDLE: no form has a place clear of every element box; the first pass that keeps clear of the two ends
+        # only puts the 300-character name in several lines over the criterion (as drawn when this test was written)
+        root, t, ls, pts, area = wrap_label(dg.render(title, sub, elements, long_rels(rels_, WRAP_NAMES["300"]),
+                                                      WRAP_MIDDLE, {}))
+        drawn["middle 300"] = ls
+        bad = wrap_problems(root, ls, pts, area)
+        got = (t.get("x"), t.get("y"), t.get("text-anchor"))
+        claim("long line label with no form clear of every element box but one clear of the two ends (300 characters, "
+              "WRAP_MIDDLE): drawn in 10 lines over the criterion only, inside the canvas, off its line, at exactly "
+              "(x, y, text-anchor) = ('284', '92', 'middle')",
+              len(ls) == 10 and got == ("284", "92", "middle") and bad
+              and {(side, n) for _, side, n in bad} == {("box", local_name(AC))},
+              f"route={pts} label={got} lines={len(ls)} problems={bad}")
+        # names with XML's special characters on a line label, wrapped (each <tspan>) and on one line: the SVG parses
+        # and the drawn text is the «name»
+        esc = {}
+        for key, nm in (("wrapped", "研发&测试<需求>" * 6), ("one line", "研发&测试<需求>")):
+            try:
+                root, t, ls, pts, area = wrap_label(dg.render(title, sub, elements, long_rels(rels_, nm), LONG, {}))
+                esc[key] = (len(t), "".join(s for s, _ in ls) == f"«{nm}»", [s for s, _ in ls])
+            except ElementTree.ParseError as e:
+                esc[key] = (None, False, f"ParseError: {e}")
+        claim("long line label with & and < in the name (beside a line near the right edge): the SVG parses; wrapped, "
+              "its <tspan> lines join to the «name»; on one line, one <text> without <tspan> whose text is the «name»",
+              (esc["wrapped"][0] or 0) > 1 and esc["wrapped"][1] and esc["one line"][0] == 0 and esc["one line"][1], esc)
         # every wrapped drawing: its lines are the «name» cut in order (only white space between them dropped), no line
         # is a closing » alone, none starts with a closing punctuation mark (wrap keeps those on the line before)
         cut = {}
