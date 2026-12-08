@@ -712,25 +712,36 @@ def _no_seconds(g):
     return {"result": g["result"], "summary": {k: v for k, v in g["summary"].items() if k != "seconds"}}
 
 
-BAD_LAYOUTS = [  # (files and kinds, the Violation rules model_gate reports)
-    ([(DECL, "symlink")], ["layout-file-mode"]),
-    ([(UNDECL, "symlink")], ["layout-file-mode"]),
-    ([(DECL, "not-json")], ["layout-json"]),
-    ([(UNDECL, "not-json")], ["layout-json"]),
-    ([(DECL, "bad-format")], ["layout-format"]),
-    ([(VIEWS + "X.layout.json", "not-json")], ["layout-view"]),  # the path names no view: checked first
-    ([(DECL, "executable")], ["layout-file-mode"]),
-    ([(DECL, "wrong-view")], ["layout-view"]),
-    ([(OTHER, "not-json")], ["layout-json"]),
-    ([(DECL, "symlink"), (UNDECL, "not-json")], ["layout-file-mode", "layout-json"]),
+def _gate_failed_message(h, count):
+    """The whole message of step 3's GATE_FAILED. The count comes only from the gate summary, which is not in
+    details (details carry the findings), so a finding dropped from the summary alone is seen only here."""
+    return f"{h[:7]} 上 gate FAIL（{count} 个违规），不能批准"
+
+
+BAD_LAYOUTS = [  # (files and kinds, the Violation rules model_gate reports, N in step 3's GATE_FAILED message)
+    # N is written out, not taken from a call: the feature branch has no Violation of its own and each bad file here
+    # reports exactly one Violation, so N is the number of bad files (1, or 2 in the last two rows)
+    ([(DECL, "symlink")], ["layout-file-mode"], 1),
+    ([(UNDECL, "symlink")], ["layout-file-mode"], 1),
+    ([(DECL, "not-json")], ["layout-json"], 1),
+    ([(UNDECL, "not-json")], ["layout-json"], 1),
+    ([(DECL, "bad-format")], ["layout-format"], 1),
+    ([(VIEWS + "X.layout.json", "not-json")], ["layout-view"], 1),  # the path names no view: checked first
+    ([(DECL, "executable")], ["layout-file-mode"], 1),
+    ([(DECL, "wrong-view")], ["layout-view"], 1),
+    ([(OTHER, "not-json")], ["layout-json"], 1),
+    ([(DECL, "symlink"), (UNDECL, "not-json")], ["layout-file-mode", "layout-json"], 2),
+    # two Violations of one rule: N counts Violations, not distinct rules
+    ([(DECL, "symlink"), (UNDECL, "symlink")], ["layout-file-mode", "layout-file-mode"], 2),
 ]
 BAD_IDS = ["decl-symlink", "undecl-symlink", "decl-not-json", "undecl-not-json", "decl-bad-format", "upper-stem",
-           "decl-executable", "decl-wrong-view", "other-model-not-json", "decl-symlink+undecl-not-json"]
+           "decl-executable", "decl-wrong-view", "other-model-not-json", "decl-symlink+undecl-not-json",
+           "decl+undecl-symlink"]
 
 
 @pytest.mark.parametrize("decision", ["Approved", "Rejected"])
-@pytest.mark.parametrize("files,rules", BAD_LAYOUTS, ids=BAD_IDS)
-def test_step3_layout_violation_is_gate_fail(t, files, rules, decision):
+@pytest.mark.parametrize("files,rules,count", BAD_LAYOUTS, ids=BAD_IDS)
+def test_step3_layout_violation_is_gate_fail(t, files, rules, count, decision):
     feature(t)
     for rel, kind in files:
         _put_layout(t, rel, kind)
@@ -743,6 +754,7 @@ def test_step3_layout_violation_is_gate_fail(t, files, rules, decision):
         e = ra_err("GATE_FAILED", t, head=h)
         assert commits(t) == n
         assert e.details["findings"] == viol
+        assert e.message == _gate_failed_message(h, count)
     else:
         r = ra(t, decision="Rejected", head=h)
         assert int(commits(t)) == int(n) + 1
@@ -779,8 +791,9 @@ def test_step3_layout_is_read_from_head_not_the_worktree(t, committed):
         _put_layout(t, UNDECL, "symlink")
     n = commits(t)
     if committed == "bad":
-        ra_err("GATE_FAILED", t, head=h)
+        e = ra_err("GATE_FAILED", t, head=h)
         assert commits(t) == n
+        assert e.message == _gate_failed_message(h, 1)  # the one bad file of headCommit, not the fixed one on disk
     else:
         r = ra(t, head=h)
         assert int(commits(t)) == int(n) + 1 and r["gate"] == _no_seconds(_strict_gate(t, h))
@@ -794,8 +807,9 @@ def test_step3_replay_on_bad_layout_head_is_gate_failed_not_duplicate(t):
     h = t.commit_all("layout link")
     t.approve("GateArchitecture", ["newThing"], evidence=h)
     n = commits(t)
-    ra_err("GATE_FAILED", t, head=h)
+    e = ra_err("GATE_FAILED", t, head=h)
     assert commits(t) == n
+    assert e.message == _gate_failed_message(h, 1)  # the link's layout-file-mode; the feature branch has no other
 
 
 # Another check already reports a Violation (ADR-019, the 补记 on step 3's layout check): the three calls were
@@ -836,6 +850,9 @@ def test_step3_other_violation_and_bad_layout_both_counted(t, other, kind, decis
         assert commits(t) == n
         assert sorted(((f["layer"], f["rule"]) for f in e.details["findings"]), key=repr) == want
         assert e.details["findings"] == viol
+        # 2 = the other check's Violation + the layout file's (the sum of by_layer in both rows), also model_gate's count
+        assert mg["summary"]["violations"] == 2
+        assert e.message == _gate_failed_message(h, 2)
 
 
 wrap_module(globals())
