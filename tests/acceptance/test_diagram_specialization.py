@@ -111,7 +111,7 @@ HORIZ = {REQ: {"x": 0, "y": 8, "w": 168, "h": 54}, SPEC: {"x": 400, "y": 0, "w":
 WRAP_HAN = "规格具体化采购平台报价服务部署节点特化类型名称验收标准组织层需求聚合关系探针超长"
 WRAP_NAMES = {"32": WRAP_HAN[:32], "48": (WRAP_HAN * 2)[:48], "80": (WRAP_HAN * 3)[:80],
               "en": "ProcurementPlatformQuotationServiceDeploymentNodeSpecializationTypeName",
-              "40": WRAP_HAN, "29": WRAP_HAN[:29], "comma": WRAP_HAN[:14] + "，" + WRAP_HAN[14:30],
+              "40": WRAP_HAN, "16": WRAP_HAN[:16], "29": WRAP_HAN[:29], "comma": WRAP_HAN[:14] + "，" + WRAP_HAN[14:30],
               "spaces": "Quotation Service Deployment Node Specialization Type Name For Procurement",
               "300": (WRAP_HAN * 8)[:300]}
 LEFT_WRAP = {REQ: {"x": 0, "y": 0, "w": 100, "h": 54}, SPEC: {"x": 0, "y": 120, "w": 100, "h": 54},
@@ -1035,7 +1035,7 @@ def main():
                 claim("long line label beside a line near the right edge: left of the down stretch's middle, ending 5px "
                       "left of it, its lines centred on the middle (the first baseline 7px higher per line beyond one)",
                       got == want and gaps == [14] * (len(ls) - 1), f"route={pts} label={got} want={want} gaps={gaps}")
-        for key in ("29", "comma", "spaces"):
+        for key in ("16", "29", "comma", "spaces"):
             root, t, ls, pts, area = wrap_label(dg.render(title, sub, elements, long_rels(rels_, WRAP_NAMES[key]), LONG, {}))
             drawn[f"right edge {key}"] = ls
         # the declared view's own ELK drawing (three elements) with 80 characters: placed at WRAP_AT
@@ -1055,9 +1055,10 @@ def main():
             cut[what] = (bool(re.fullmatch(r"\s*".join(map(re.escape, lines)), name)) and "»" not in lines
                          and not any(s[:1] in "，。、；：）」』！？,.;:)" for s in lines[1:]))
         claim(f"long line labels ({len(drawn)} drawings): the lines are the «name» cut in order, only white space at a "
-              f"cut dropped; no line is a closing » alone, none starts with a closing punctuation mark; the 29-character "
-              f"name, the one with 「，」 and the one with spaces are each wrapped",
-              all(cut.values()) and all(len(drawn[f"right edge {k}"]) > 1 for k in ("29", "comma", "spaces")),
+              f"cut dropped; no line is a closing » alone, none starts with a closing punctuation mark; beside the line near the "
+              f"right edge the 16-character name (just wider than an element box), the 29-character one, the one with "
+              f"「，」 and the one with spaces are each wrapped",
+              all(cut.values()) and all(len(drawn[f"right edge {k}"]) > 1 for k in ("16", "29", "comma", "spaces")),
               f"bad={[w for w, ok in cut.items() if not ok]} "
               f"lines={ {k: [s for s, _ in v] for k, v in drawn.items() if k.startswith('right edge')} }")
         # no room for any form (300 characters, boxes side by side 92px apart): one line beside the middle, where a
