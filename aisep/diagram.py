@@ -297,13 +297,13 @@ def _legend_rows(texts, per_row):
 def line_label_forms(s):
     """The forms a line label s (.sub, 11px) may take, each a list of text lines: s wrapped like a box's label (wrap)
     to NODE_W px, then to 2, 3, ... times that while s is wider (tw), each kept only with fewer lines than the one
-    before (a closing » left alone on a last line joins the line before); last s on one line. Just [[s]] when s is at
-    most NODE_W wide."""
+    before (a closing » left alone on a last line joins the line before, with the white space before it in s); last s
+    on one line. Just [[s]] when s is at most NODE_W wide."""
     forms, k = [], 1
     while tw(s, 11) > k * NODE_W:
         lines = wrap(s, k * NODE_W, 11)
         if len(lines) > 1 and lines[-1] == "»":
-            lines = lines[:-2] + [lines[-2] + "»"]
+            lines = lines[:-2] + [lines[-2] + s[len(s[:-1].rstrip()):]]
         if len(lines) > 1 and (not forms or len(lines) < len(forms[-1])):
             forms.append(lines)
         k += 1
