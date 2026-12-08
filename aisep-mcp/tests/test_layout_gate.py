@@ -237,17 +237,27 @@ def test_model_filter_applies_to_layout_files(repo):
     assert layout_findings(g) == []
 
 
-@pytest.mark.parametrize("raw,want,clean", [
-    (b"not json", [("Violation", "layout-json")], [("Violation", "layout-json")]),
-    (golden("containers-shuffled.input.json"), [("Warning", "layout-unnormalized")], [("Warning", "layout-unnormalized")]),
-    (layout_bytes(CONTAINERS, {P + "procurementPlatform": (0, 0, 300, 300), P + "noSuchElement": (500, 0, 10, 10)}), [],
-     [("Warning", "layout-container-key"), ("Warning", "layout-incomplete"), ("Warning", "layout-orphan")]),
-], ids=["not-json", "unnormalised", "view-checks-only"])
-def test_l0_failure_runs_the_file_checks_only(repo, raw, want, clean):
+@pytest.mark.parametrize("rel,raw,want,clean", [
+    (CREL, b"not json", [("Violation", "layout-json")], [("Violation", "layout-json")]),
+    (CREL, golden("containers-shuffled.input.json"), [("Warning", "layout-unnormalized")],
+     [("Warning", "layout-unnormalized")]),
+    (CREL, layout_bytes(CONTAINERS, {P + "procurementPlatform": (0, 0, 300, 300), P + "noSuchElement": (500, 0, 10, 10)}),
+     [], [("Warning", "layout-container-key"), ("Warning", "layout-incomplete"), ("Warning", "layout-orphan")]),
+    (CREL, layout_bytes(USAGE, {}), [("Violation", "layout-view")], [("Violation", "layout-view")]),
+    (CREL, layout_bytes(CONTAINERS, {}).replace(b"aisep-layout/1", b"aisep-layout/9"), [("Violation", "layout-format")],
+     [("Violation", "layout-format")]),
+    ("models/procurement/views/Upper.layout.json", layout_bytes(CONTAINERS, {}), [("Violation", "layout-view")],
+     [("Violation", "layout-view")]),
+    (CREL, None, [("Violation", "layout-file-mode")], [("Violation", "layout-file-mode")]),
+], ids=["not-json", "unnormalised", "view-checks-only", "wrong-view", "bad-format", "bad-path", "symlink"])
+def test_l0_failure_runs_the_file_checks_only(repo, rel, raw, want, clean):
     """A .ttl that cannot be parsed (L0): layout.check gets model_ok=False and still runs its file checks (path, mode,
     JSON, format, view IRI, normal form), so their findings count; the checks against the view (orphans, container keys,
-    incomplete, geometry) are skipped. `clean` is the same file without the L0 failure."""
-    put(repo, CREL, raw)
+    incomplete, geometry) are skipped. `clean` is the same file without the L0 failure. raw None: `rel` is a symlink."""
+    if raw is None:
+        os.symlink("../procurement.ttl", os.path.join(repo, rel))
+    else:
+        put(repo, rel, raw)
     g = T.model_gate(CFG, repo=str(repo))
     assert sorted((f["severity"], f["rule"]) for f in layout_findings(g)) == clean, layout_findings(g)
     put(repo, "models/procurement/legacy.ttl", "this is not turtle\n")
@@ -255,7 +265,8 @@ def test_l0_failure_runs_the_file_checks_only(repo, raw, want, clean):
     for g in (ws, ref):
         assert g["result"] == "FAIL" and [f["rule"] for f in g["findings"] if f["layer"] == "L0"] == [None]
         assert sorted((f["severity"], f["rule"]) for f in layout_findings(g)) == want, layout_findings(g)
-    assert rc == 1 and sorted(line.split(f" {CREL}:")[0] for line in out.splitlines() if "[layout-" in line) == [
+        assert all(f["file"] == rel for f in layout_findings(g)), layout_findings(g)
+    assert rc == 1 and sorted(line.split(f" {rel}:")[0] for line in out.splitlines() if "[layout-" in line) == [
         f"[{sev}] L1 [{rule}]" for sev, rule in want]
 
 
