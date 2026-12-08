@@ -720,7 +720,7 @@ def _gate_failed_message(h, count):
 
 BAD_LAYOUTS = [  # (files and kinds, the Violation rules model_gate reports, N in step 3's GATE_FAILED message)
     # N is written out, not taken from a call: the feature branch has no Violation of its own and each bad file here
-    # reports exactly one Violation, so N is the number of bad files (1, or 2 in the last row)
+    # reports exactly one Violation, so N is the number of bad files (1, or 2 in the last two rows)
     ([(DECL, "symlink")], ["layout-file-mode"], 1),
     ([(UNDECL, "symlink")], ["layout-file-mode"], 1),
     ([(DECL, "not-json")], ["layout-json"], 1),
@@ -731,9 +731,12 @@ BAD_LAYOUTS = [  # (files and kinds, the Violation rules model_gate reports, N i
     ([(DECL, "wrong-view")], ["layout-view"], 1),
     ([(OTHER, "not-json")], ["layout-json"], 1),
     ([(DECL, "symlink"), (UNDECL, "not-json")], ["layout-file-mode", "layout-json"], 2),
+    # two Violations of one rule: N counts Violations, not distinct rules
+    ([(DECL, "symlink"), (UNDECL, "symlink")], ["layout-file-mode", "layout-file-mode"], 2),
 ]
 BAD_IDS = ["decl-symlink", "undecl-symlink", "decl-not-json", "undecl-not-json", "decl-bad-format", "upper-stem",
-           "decl-executable", "decl-wrong-view", "other-model-not-json", "decl-symlink+undecl-not-json"]
+           "decl-executable", "decl-wrong-view", "other-model-not-json", "decl-symlink+undecl-not-json",
+           "decl+undecl-symlink"]
 
 
 @pytest.mark.parametrize("decision", ["Approved", "Rejected"])
