@@ -294,20 +294,39 @@ def _legend_rows(texts, per_row):
     return [26 + 14 * (max(len(t) for t in texts[i:i + per_row]) - 1) for i in range(0, len(texts), per_row)]
 
 
-def label_box(x, y, anchor, w):
-    """(x0, y0, x1, y1) of a line label's text estimated as drawn (.sub, 11px): width w (tw), ascent 11, descent 3
-    around baseline y, placed on x by its text-anchor."""
+def line_label_forms(s, room):
+    """The forms a line label s (.sub, 11px) may take, each a list of text lines: s wrapped like a box's label (wrap)
+    to NODE_W px, then to 2, 3, ... times that while s is wider (tw) and the width less 11 (a line breaks only when the
+    next character, at most 11px, would pass the width) is under room (px: a first line that wide could not fit, unless
+    wrap dropped white space where it ends, which may leave out a form whose lines would all fit), each
+    kept only with fewer lines than the one before (a closing » left alone on a last line joins the line before, with
+    the white space before it in s); last s on one line. Just [[s]] when s is at most NODE_W wide."""
+    forms, k = [], 1
+    while tw(s, 11) > k * NODE_W and k * NODE_W - 11 < room:
+        lines = wrap(s, k * NODE_W, 11)
+        if len(lines) > 1 and lines[-1] == "»":
+            lines = lines[:-2] + [lines[-2] + s[len(s[:-1].rstrip()):]]
+        if len(lines) > 1 and (not forms or len(lines) < len(forms[-1])):
+            forms.append(lines)
+        k += 1
+    return forms + [[s]]
+
+
+def label_box(x, y, anchor, w, n=1):
+    """(x0, y0, x1, y1) of a line label's n text lines estimated as drawn (.sub, 11px, a line every 14px): width w
+    (tw of the widest line), ascent 11 above the first baseline y, descent 3 below the last, placed on x by its
+    text-anchor."""
     x0 = x - w / 2 if anchor == "middle" else x - w if anchor == "end" else x
-    return x0, y - 11, x0 + w, y + 3
+    return x0, y - 11, x0 + w, y + 3 + 14 * (n - 1)
 
 
-def _sides(x, y, horiz, d=0):
-    """Label positions d px further out than beside (x, y) on a line: above then below a horizontal stretch, right
-    then left of a vertical one, then the other two, then the four corners (above / below, starting right of x or
-    ending left of it)."""
-    above, below = (x, y - 5 - d, "middle"), (x, y + 16 + d, "middle")
-    right, left = (x + 5 + d, y + 4, "start"), (x - 5 - d, y + 4, "end")
-    corners = [(x + 5, y - 5 - d, "start"), (x - 5, y - 5 - d, "end"), (x + 5, y + 16 + d, "start"),
+def _sides(x, y, horiz, d=0, h=0):
+    """First-baseline positions of a label h px taller than one line (14 per extra line), d px further out than
+    beside (x, y) on a line: above then below a horizontal stretch, right then left of a vertical one (centred on y),
+    then the other two, then the four corners (above / below, starting right of x or ending left of it)."""
+    above, below = (x, y - 5 - d - h, "middle"), (x, y + 16 + d, "middle")
+    right, left = (x + 5 + d, y + 4 - h / 2, "start"), (x - 5 - d, y + 4 - h / 2, "end")
+    corners = [(x + 5, y - 5 - d - h, "start"), (x - 5, y - 5 - d - h, "end"), (x + 5, y + 16 + d, "start"),
                (x - 5, y + 16 + d, "end")]
     return ([above, below, right, left] if horiz else [right, left, above, below]) + corners
 
@@ -319,17 +338,19 @@ def _gap(bb, pts):
                for a, b in (list(zip(pts, pts[1:])) or [(pts[0], pts[0])]))
 
 
-def _line_label(pts, text, boxes, ends, area):
-    """(x, y, text-anchor) of a relationship's «specialization» label text, placed the way graphviz / ELK place edge
+def _line_label(pts, forms, boxes, ends, area):
+    """(x, y, text-anchor, lines) of a relationship's «specialization» label, its text lines one of forms
+    (line_label_forms; y the first baseline, the box of all lines label_box), each form placed the way graphviz / ELK
+    place edge
     labels: candidate positions beside the polyline pts (its middle at half its length, then each segment's middle
     and eighths, nearest the middle along the line first; above then below a horizontal stretch, right then left of a
     vertical one), the first whose estimated text box (label_box) lies inside area (x0, y0, x1, y1: the canvas below
     the title and above the legend) and keeps 2 px (its halo) off pts and off boxes (every element's x, y, w, h), so
     the box as printed (one decimal) still misses them. When none is clear (no room between close boxes; a route
     between touching boxes collapsed to one point), rings of positions around those points (_sides), 4 px further out
-    each ring up to 400 px. Then the first of all those inside area clear of ends (the two end boxes); then beside the
-    middle."""
-    w = tw(text, 11)
+    each ring up to 400 px. Of the forms placed so, the one nearest its line (the first of those as near). When no
+    form has such a place, the same with the first of all those positions inside area clear of ends (the two end
+    boxes); then the last form (one line) beside the middle."""
     segs = [(a, b, abs(b[0] - a[0]) + abs(b[1] - a[1])) for a, b in zip(pts, pts[1:])] or [(pts[0], pts[0], 0)]
     half, run, along, mid = sum(n for _, _, n in segs) / 2, 0.0, [], None
     for i, (a, b, n) in enumerate(segs):
@@ -342,24 +363,28 @@ def _line_label(pts, text, boxes, ends, area):
                           a[1] + (b[1] - a[1]) * j / 8, horiz))
         run += n
     at = [mid] + [(x, y, h) for *_, x, y, h in sorted(along)]
-    cands = [c for p in at for c in _sides(*p)[:2]]
 
-    def every():
-        yield from cands
+    def every(up):
+        yield from (c for p in at for c in _sides(*p, h=up)[:2])
         for d in range(0, 401, 4):
             for p in at:
-                yield from _sides(*p, d)
+                yield from _sides(*p, d, up)
 
-    def clear(c, keep):
-        bb = label_box(c[0], c[1], c[2], w)
+    def clear(c, keep, w, n):
+        bb = label_box(c[0], c[1], c[2], w, n)
         return area[0] <= bb[0] and bb[2] <= area[2] and area[1] <= bb[1] and bb[3] <= area[3] and \
             _gap(bb, pts) > 3.9 and not any(bb[0] < x + bw + 2 and x - 2 < bb[2] and bb[1] < y + bh + 2
                                            and y - 2 < bb[3] for x, y, bw, bh in keep)
     for keep in (boxes, ends):
-        for c in every():
-            if clear(c, keep):
-                return c
-    return cands[0]
+        found = []
+        for lines in forms:
+            w, n = max(tw(s, 11) for s in lines), len(lines)
+            c = next((c for c in every(14 * (n - 1)) if clear(c, keep, w, n)), None)
+            if c:
+                found.append((_gap(label_box(c[0], c[1], c[2], w, n), pts), c + (lines,)))
+        if found:
+            return min(found, key=lambda g: g[0])[1]
+    return next(every(14 * (len(forms[-1]) - 1))) + (forms[-1],)
 
 
 # ------------------------------------------------------------------ layout (ELK, tools/elk)
@@ -563,10 +588,13 @@ def render(title, sub, elements, rels, stored=None, meta=None):
                    f'd="{d}" class="{cls}"{mk}><title>{escape(tip)}</title></path>')
         if r.get("specLabel"):
             at = {n: (MARGIN + x, top + y_, w, h) for n, (x, y_, w, h) in box.items()}
-            lx, ly, anchor = _line_label(pts, f'«{r["specLabel"]}»', list(at.values()),
-                                         [at[r["source"]], at[r["target"]]], (2, MARGIN + 36, width - 2, y))
+            forms = line_label_forms(f'«{r["specLabel"]}»', width - 4)
+            lx, ly, anchor, tl = _line_label(pts, forms, list(at.values()), [at[r["source"]], at[r["target"]]],
+                                             (2, MARGIN + 36, width - 2, y))
+            body = escape(tl[0]) if len(tl) == 1 else "".join(
+                f'<tspan x="{f(lx)}" dy="{14 if k else 0}">{escape(s)}</tspan>' for k, s in enumerate(tl))
             out.append(f'<text x="{f(lx)}" y="{f(ly)}" text-anchor="{anchor}" class="sub" style="paint-order:stroke;'
-                       f'stroke:var(--bg);stroke-width:3px;stroke-linejoin:round">«{escape(r["specLabel"])}»</text>')
+                       f'stroke:var(--bg);stroke-width:3px;stroke-linejoin:round">{body}</text>')
     for n in order:
         e = by[n]
         x, y0, w, h = MARGIN + box[n][0], top + box[n][1], box[n][2], box[n][3]

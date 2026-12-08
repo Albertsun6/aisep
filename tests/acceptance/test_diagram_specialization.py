@@ -21,7 +21,15 @@ apart with a short jog): the same, and the label is within 6px of the nearest fr
 exact place for all but the first two;
 the middle blocked by a third box: the exact place along the line; one clear horizontal stretch: above its middle;
 a long label beside a line near the SVG's right
-edge, and a longer one beside a line near its left edge with a box right of the line: inside the canvas. Every layout-file drawing (those and 12 more stacked pairs) has the same bytes in python
+edge, and a longer one beside a line near its left edge with a box right of the line: inside the canvas. Long line labels
+(WRAP): in a narrow ELK drawing of two elements (32, 48, 80 Chinese characters, a long English name without spaces),
+above a horizontal stretch at the top of the drawing, beside a line near either edge, and with no room for any form:
+each drawn line inside the canvas below the title (MARGIN + 36) and above the legend, overlapping no element box and off
+its own line; the lines are the name cut in order (by width, not at spaces); placed exactly where each construction puts
+them, one of them across another relationship's line (only its own line is avoided); a box at the canvas's top or
+bottom edge to the pixel stays, 0.5px past it moves; with no form clear of every element box but one clear of the two
+ends, drawn in several lines over the third box; names with & and < escaped (the SVG parses). Every layout-file
+drawing (those before the long line labels, and 12 more stacked pairs) has the same bytes in python
 processes with different PYTHONHASHSEED. Expected element sets come from SPARQL run
 through `aisep.py query`, never from aisep/diagram.py. Each claim prints CONFIRMED / REFUTED with evidence;
 exit 0 only if every claim is CONFIRMED.
@@ -95,6 +103,46 @@ LEFT_LABEL = "采购平台报价服务部署节点特化类型名称"
 LEGEND_LONG = {SPEC: "超长特化名称的探针服务器类", AC: "验收标准超长特化名称探针类"}
 # two boxes side by side 232px apart, vertical centres level: the route one horizontal stretch, its middle clear
 HORIZ = {REQ: {"x": 0, "y": 8, "w": 168, "h": 54}, SPEC: {"x": 400, "y": 0, "w": 168, "h": 70}}
+# long line labels: the names (WRAP_NAMES, cut from WRAP_HAN) and the stored layouts they are drawn with. A label wider
+# than an element box (NODE_W, 168px) may be wrapped into lines (aisep.diagram.line_label_forms): a narrow ELK drawing of
+# REQ and SPEC alone (layout None); HORIZ (a horizontal stretch at the top of the drawing: 6 lines above it would reach
+# the title, below it the legend); LEFT_WRAP (boxes 100px wide at the drawing's left, the line down their middle, the
+# criterion right of it); LONG (the line near the SVG's right edge); WRAP_SIDE (boxes side by side 92px apart: no room
+# for any form of a 300-character name). WRAP_LINES: number of lines of each name in the narrow drawing. WRAP_AT: the
+# exact (x, y, text-anchor) of the label, as drawn when this test was written, in the declared view's ELK drawing with
+# the 80-character name (the corner above-right of a point on the line) and with the 32-character name (on one line,
+# across the aggregation's line: other relationships' lines are not avoided), with WRAP_CORNER (the corner above-left)
+# and with WRAP_SAME (a form with as many lines as the narrower one before it is not tried: 48 characters wrapped to
+# 3 x 168px would sit nearer the line than the 168px wrap drawn, but has as many lines as the 2 x 168px wrap).
+# EDGE_AT(h): REQ and SPEC h px tall side by side 232px apart at the top, one horizontal stretch between their centres
+# (h / 2 below the graph's top), to put a label's box at the canvas's top or bottom edge to the pixel. WRAP_MIDDLE: no
+# form of the 300-character name clear of every element box, one clear of the two ends (REQ, SPEC), drawn over AC
+WRAP_HAN = "规格具体化采购平台报价服务部署节点特化类型名称验收标准组织层需求聚合关系探针超长"
+WRAP_NAMES = {"32": WRAP_HAN[:32], "48": (WRAP_HAN * 2)[:48], "80": (WRAP_HAN * 3)[:80],
+              "en": "ProcurementPlatformQuotationServiceDeploymentNodeSpecializationTypeName",
+              "40": WRAP_HAN, "16": WRAP_HAN[:16], "29": WRAP_HAN[:29], "29 space": WRAP_HAN[:29] + " ", "comma": WRAP_HAN[:14] + "，" + WRAP_HAN[14:30],
+              "spaces": "Quotation Service Deployment Node Specialization Type Name For Procurement",
+              "300": (WRAP_HAN * 8)[:300], "64": (WRAP_HAN * 2)[:64]}
+
+
+def EDGE_AT(h):
+    return {REQ: {"x": 0, "y": 0, "w": 168, "h": h}, SPEC: {"x": 400, "y": 0, "w": 168, "h": h}}
+
+
+WRAP_MIDDLE = {REQ: {"x": 40, "y": 140, "w": 168, "h": 70}, SPEC: {"x": 240, "y": 240, "w": 168, "h": 140},
+               AC: {"x": 240, "y": 40, "w": 168, "h": 140}}
+LEFT_WRAP = {REQ: {"x": 0, "y": 0, "w": 100, "h": 54}, SPEC: {"x": 0, "y": 120, "w": 100, "h": 54},
+             AC: {"x": 60, "y": 60, "w": 168, "h": 54}}
+WRAP_SIDE = {REQ: {"x": 0, "y": 0, "w": 168, "h": 54}, SPEC: {"x": 260, "y": 0, "w": 168, "h": 54}}
+WRAP_CORNER = {REQ: {"x": 300, "y": 200, "w": 168, "h": 54}, SPEC: {"x": 0, "y": 200, "w": 168, "h": 54},
+               AC: {"x": 300, "y": 140, "w": 168, "h": 54}}
+WRAP_SAME = {REQ: {"x": 300, "y": 200, "w": 168, "h": 54}, SPEC: {"x": 180, "y": 320, "w": 168, "h": 54},
+             AC: {"x": 600, "y": 140, "w": 168, "h": 54}}
+WRAP_LINES = {"narrow 32": 3, "narrow 48": 2, "narrow 80": 3, "narrow en": 3}
+WRAP_AT = {"declared view 80": (None, "80", ("330", "73", "start")),
+           "declared view 32": (None, "32", ("377", "161", "end")),
+           "corner 80": (WRAP_CORNER, "80", ("331", "209", "end")),
+           "same lines 48": (WRAP_SAME, "48", ("379", "387", "start"))}
 # label (x, y, text-anchor) of the constructions placed by the fallback's rings or the jog, as drawn when this test was
 # written: the rings stop at the first clear place in their fixed order (sides, then corners), so any change of that
 # order or of the 2px kept off the line moves them
@@ -302,28 +350,74 @@ def canvas(root):
     return 0, float(sub.get("y")) + 3, W, min(lg + [H])
 
 
-def line_labels(root, items):
-    """For each specialized relationship path, the «label» text right after it: (iri, text, text bbox, distance from
-    the bbox to the polyline, element boxes it or its 1.5px halo overlaps (any element, ends included), whether the
-    bbox lies inside canvas(root)). The bbox is estimated from the label's text width (aisep.diagram.tw) at the .sub
-    font size (11px): baseline y, ascent 11, descent 3; text-anchor middle / start / end positions it on x."""
+def text_lines(t):
+    """The drawn lines of a line label <text> t: [(line text, its text box)], one line when t has no <tspan>, else one
+    per <tspan> (its own x, baseline y moved down by its dy from the line before, starting at t's y; a <tspan>
+    without x continues where the line before ends, one without dy stays on its baseline). Each box is estimated from
+    the line's text width (aisep.diagram.tw) at the .sub font size (11px): baseline y, ascent 11, descent 3; t's
+    text-anchor middle / start / end positions it on x."""
     sys.path.insert(0, ROOT)
     from aisep.diagram import tw
+    x, y, out = float(t.get("x")), float(t.get("y")), []
+    for s, sx, dy in ([(sp.text, sp.get("x"), float(sp.get("dy", 0))) for sp in t] or [(t.text, t.get("x"), 0.0)]):
+        y += dy
+        if sx is None:
+            x0 = out[-1][1][2] if out else x
+        else:
+            x0 = {"middle": float(sx) - tw(s, 11) / 2, "end": float(sx) - tw(s, 11)}.get(t.get("text-anchor"), float(sx))
+        out.append((s, (x0, y - 11, x0 + tw(s, 11), y + 3)))
+    return out
+
+
+def line_labels(root, items):
+    """For each specialized relationship path, the «label» text right after it: (iri, text (its lines joined), text
+    bbox, distance from the bbox to the polyline, element boxes it or its 1.5px halo overlaps (any element, ends
+    included), whether the bbox lies inside canvas(root)). The bbox is the smallest box around the boxes of its lines
+    (text_lines)."""
     kids, out, cv = list(root), [], canvas(root)
     boxes = {i: box(e) for i, e in items.items() if e.get("data-kind") == "element"}
     for i, p in enumerate(kids):
         if p.get("data-kind") != "relationship" or not p.get("data-specialization"):
             continue
-        t = kids[i + 1]
-        x, y, w = float(t.get("x")), float(t.get("y")), tw(t.text, 11)
-        x0 = {"middle": x - w / 2, "end": x - w}.get(t.get("text-anchor"), x)
-        bb = (x0, y - 11, x0 + w, y + 3)
+        t, ls = kids[i + 1], text_lines(kids[i + 1])
+        bb = tuple(f(b[k] for _, b in ls) for k, f in enumerate((min, min, max, max)))
         hits = sorted(e for e, b in boxes.items()  # the text's halo (stroke 3px) counts: 1.5px around the box
                       if bb[0] - 1.5 < b[0] + b[2] and b[0] < bb[2] + 1.5 and bb[1] - 1.5 < b[1] + b[3]
                       and b[1] < bb[3] + 1.5)
         ins = cv[0] <= bb[0] and bb[2] <= cv[2] and cv[1] <= bb[1] and bb[3] <= cv[3]
-        out.append((p.get("data-iri"), t.text, bb, poly_dist(bb, path_pts(p)), hits, ins))
+        out.append((p.get("data-iri"), "".join(s for s, _ in ls), bb, poly_dist(bb, path_pts(p)), hits, ins))
     return out
+
+
+def wrap_label(svg):
+    """(root, the label <text> of ELAB, text_lines of it, ELAB's polyline, the label area: x 0 to the SVG's width,
+    y from MARGIN + 36 (the subtitle's baseline + 4) to the legend's top (its heading's baseline - ascent 11)) of a
+    drawing of the declared view."""
+    root = ElementTree.fromstring(svg)
+    kids = list(root)
+    p = next(k for k in kids if k.get("data-iri") == ELAB)
+    t = kids[kids.index(p) + 1]
+    W, H = (float(v) for v in root.get("viewBox").split()[2:])
+    sub = next(k for k in kids if k.tag == SVG + "text" and k.get("class") == "sub")
+    lg = [float(k.get("y")) - 11 for k in kids if k.get("class") == "lg-h"]
+    return root, t, text_lines(t), path_pts(p), (0, float(sub.get("y")) + 4, W, min(lg + [H]))
+
+
+def wrap_problems(root, ls, pts, area):
+    """What is wrong with label lines ls (text_lines) of a drawing: lines whose box leaves area (top, bottom, left,
+    right), overlaps an element box with its 1.5px halo, or is within OFF of the polyline pts."""
+    boxes = {local_name(e.get("data-iri")): box(e) for e in root.iter() if e.get("data-kind") == "element"}
+    bad = []
+    for s, bb in ls:
+        for side, out in (("top", not area[1] <= bb[1]), ("bottom", not bb[3] <= area[3]),
+                          ("left", not area[0] <= bb[0]), ("right", not bb[2] <= area[2])):
+            if out:
+                bad.append((s[:6], side, tuple(round(v, 1) for v in bb)))
+        bad += [(s[:6], "box", n) for n, b in boxes.items() if bb[0] - 1.5 < b[0] + b[2] and b[0] < bb[2] + 1.5
+                and bb[1] - 1.5 < b[1] + b[3] and b[1] < bb[3] + 1.5]
+        if not OFF < poly_dist(bb, pts):
+            bad.append((s[:6], "line", round(poly_dist(bb, pts), 1)))
+    return bad
 
 
 def nearest_clear(pts, w, boxes, area):
@@ -901,8 +995,8 @@ def main():
               and not ls[0][4] and OFF < ls[0][3] <= 5,
               f"route={pts} right_of_line_ends={round(right, 1)} canvas={cv} "
               f"label={[(tuple(round(v) for v in bb), round(d, 1), hits, ins) for _, _, bb, d, hits, ins in ls]}")
-        # the mirror at the canvas's left (LEFT): left of the down stretch the label would leave the SVG, right of it
-        # it would cover the criterion, so it goes elsewhere, inside the canvas
+        # the mirror at the canvas's left (LEFT): on one line, left of the down stretch the label would leave the SVG,
+        # right of it it would cover the criterion, so it goes elsewhere (wrapped, left of the line), inside the canvas
         a = dg.render(title, sub, elements, long_rels(rels_, LEFT_LABEL), LEFT, {})
         root = ElementTree.fromstring(a)
         items = {e.get("data-iri"): e for e in root.iter() if e.get("data-kind")}
@@ -912,12 +1006,174 @@ def main():
         right = (pts[0][0] + 5, pts[0][1], pts[0][0] + 5 + w, pts[-1][1])
         ac = box(items[AC])
         covers = right[0] < ac[0] + ac[2] and ac[0] < right[2] and right[1] < ac[1] + ac[3] and ac[1] < right[3]
-        claim("layout, long label at the canvas's left: left of the line it would leave the SVG, right of it cover the "
-              "criterion; it is drawn inside the canvas, overlapping no element box, off its line",
+        claim("layout, long label at the canvas's left: on one line, left of the line it would leave the SVG, right of "
+              "it cover the criterion; it is drawn inside the canvas, overlapping no element box, off its line",
               len(pts) == 2 and pts[0][0] == pts[1][0] and left < cv[0] and covers and len(ls) == 1 and ls[0][5]
               and not ls[0][4] and OFF < ls[0][3],
               f"route={pts} left_of_line_starts={round(left, 1)} right_covers_criterion={covers} canvas={cv} "
               f"label={[(tuple(round(v) for v in bb), round(d, 1), hits, ins) for _, _, bb, d, hits, ins in ls]}")
+        # long line labels (WRAP_*). A narrow ELK drawing of the requirement and the specification alone, the
+        # elaboration one vertical stretch between them: each name drawn in WRAP_LINES lines, inside the label area,
+        # overlapping no element box, off its line and at most 5px from it
+        two = [e for e in elements if e["iri"] in (REQ, SPEC)]
+        drawn = {}
+        for key in ("32", "48", "80", "en"):
+            root, t, ls, pts, area = wrap_label(dg.render(title, sub, two, [r for r in long_rels(rels_, WRAP_NAMES[key])
+                                                                            if r["iri"] == ELAB]))
+            drawn[f"narrow {key}"] = ls
+            bad = wrap_problems(root, ls, pts, area)
+            near = min(poly_dist(bb, pts) for _, bb in ls)
+            claim(f"long line label, narrow ELK drawing of two elements, {len(WRAP_NAMES[key])} characters "
+                  f"({'English, no space' if key == 'en' else 'Chinese'}): {WRAP_LINES[f'narrow {key}']} lines, each "
+                  f"inside the canvas below the title and above the legend, overlapping no element box, off its line and "
+                  f"at most 5px from it",
+                  len(ls) == WRAP_LINES[f"narrow {key}"] and not bad and near <= 5,
+                  f"width={area[2]} area={area} route={pts} lines={[(s, tuple(round(v, 1) for v in bb)) for s, bb in ls]}"
+                  f" problems={bad} nearest={round(near, 1)}")
+        # above a horizontal stretch at the top of the drawing (HORIZ): 6 lines above it would reach the title, below
+        # it the legend; with 80 characters and with 48 (4 lines, above the middle: the last baseline 5px above the
+        # line, the lines 14px apart); left of the line near the SVG's left edge (LEFT_WRAP); near its right edge (LONG:
+        # left of the down stretch's middle, ending 5px left of it, the lines centred on the middle)
+        for what, st, key in (("above a horizontal stretch at the top", HORIZ, "80"),
+                              ("above a horizontal stretch at the top", HORIZ, "48"),
+                              ("beside a line near the left edge", LEFT_WRAP, "40"),
+                              ("beside a line near the right edge", LONG, "40")):
+            root, t, ls, pts, area = wrap_label(dg.render(title, sub, elements, long_rels(rels_, WRAP_NAMES[key]), st, {}))
+            drawn[f"{what} {key}"] = ls
+            bad = wrap_problems(root, ls, pts, area)
+            claim(f"long line label {what}, {len(WRAP_NAMES[key])} characters: {len(ls)} lines, each inside the canvas "
+                  f"(top at or below MARGIN + 36, bottom at or above the legend's top, within the SVG's width), "
+                  f"overlapping no element box, off its line",
+                  len(ls) > 1 and not bad,
+                  f"area={area} route={pts} lines={[(s[:6], tuple(round(v, 1) for v in bb)) for s, bb in ls]} "
+                  f"problems={bad}")
+            got = (float(t.get("x")), float(t.get("y")), t.get("text-anchor"))
+            gaps = [round(b[1] - a[1], 3) for (_, a), (_, b) in zip(ls, ls[1:])]
+            if st is HORIZ and key == "48":
+                want = ((pts[0][0] + pts[1][0]) / 2, pts[0][1] - 5 - 14 * (len(ls) - 1), "middle") \
+                    if len(pts) == 2 and pts[0][1] == pts[1][1] else None
+                claim("long line label above a horizontal stretch: centred above its middle, the last line's baseline 5px "
+                      "above the line, each line 14px below the one before",
+                      got == want and gaps == [14] * (len(ls) - 1), f"route={pts} label={got} want={want} gaps={gaps}")
+            if st is LONG:
+                want = (pts[0][0] - 5, (pts[0][1] + pts[1][1]) / 2 + 4 - 7 * (len(ls) - 1), "end") \
+                    if len(pts) == 2 and pts[0][0] == pts[1][0] else None
+                claim("long line label beside a line near the right edge: left of the down stretch's middle, ending 5px "
+                      "left of it, its lines centred on the middle (the first baseline 7px higher per line beyond one)",
+                      got == want and gaps == [14] * (len(ls) - 1), f"route={pts} label={got} want={want} gaps={gaps}")
+        for key in ("16", "29", "29 space", "comma", "spaces"):
+            root, t, ls, pts, area = wrap_label(dg.render(title, sub, elements, long_rels(rels_, WRAP_NAMES[key]), LONG, {}))
+            drawn[f"right edge {key}"] = ls
+        spaces = [s for s, _ in drawn["right edge spaces"]]
+        claim("long line label with spaces: cut by width like a box's label, not at a space (lines as drawn when this "
+              "test was written)",
+              spaces == ["«Quotation Service Deploymen", "t Node Specialization Type N", "ame For Procurement»"], spaces)
+        # WRAP_AT: the declared view's own ELK drawing (three elements) with 80 and 32 characters, WRAP_CORNER, WRAP_SAME
+        for what, (st, key, want) in WRAP_AT.items():
+            root, t, ls, pts, area = wrap_label(dg.render(title, sub, elements, long_rels(rels_, WRAP_NAMES[key]), st, {}))
+            drawn[what] = ls
+            bad = wrap_problems(root, ls, pts, area)
+            got = (t.get("x"), t.get("y"), t.get("text-anchor"))
+            agg = path_pts(next(p for p in root if p.get("data-iri") == AGG))
+            across = min(poly_dist(bb, agg) for _, bb in ls) == 0
+            claim(f"long line label, {what} characters: inside the canvas, overlapping no element box, off its line, at "
+                  f"exactly (x, y, text-anchor) = {want}" + (", across the aggregation's line" if key == "32" else ""),
+                  got == want and not bad and (across or key != "32"),
+                  f"route={pts} label={got} lines={len(ls)} problems={bad} across_aggregation={across}")
+        # the canvas's top and bottom edge to the pixel (EDGE_AT). 64 characters make 5 lines (168px each): above the
+        # stretch (the last baseline 5px above it) their box would start 72px above it, at MARGIN + 35.5 with h 87 (so
+        # they go below it) and at MARGIN + 36 with h 88 (so they stay above it, touching the edge). 80 characters make
+        # 6 lines: below the stretch (the first baseline 16px below it) their box would end 89px below it, 0.5px lower
+        # than the legend's heading baseline - 12 with h 93 (so they go elsewhere) and on it with h 94 (so they stay)
+        edge = {}
+        for h, key in ((87, "64"), (88, "64"), (93, "80"), (94, "80")):
+            root, t, ls, pts, area = wrap_label(dg.render(
+                title, sub, two, [r for r in long_rels(rels_, WRAP_NAMES[key]) if r["iri"] == ELAB], EDGE_AT(h), {}))
+            drawn[f"edge {h} {key}"] = ls
+            lg = next(float(k.get("y")) for k in root if k.get("class") == "lg-h")
+            line = pts[0][1] if len(pts) == 2 and pts[0][1] == pts[1][1] else None
+            edge[h] = (line, area, lg, [b for _, b in ls], wrap_problems(root, ls, pts, area))
+        ev = {h: f"line_y={v[0]} area={v[1]} legend_heading={v[2]} lines={[tuple(b) for b in v[3]]} problems={v[4]}"
+              for h, v in edge.items()}
+        (y87, a87, _, b87, p87), (y88, a88, _, b88, p88) = edge[87], edge[88]
+        claim("long line label at the canvas's top edge (5 lines above a horizontal stretch): with the box's top at "
+              "MARGIN + 35.5 it goes below the stretch; at MARGIN + 36 it stays above it, its top exactly MARGIN + 36",
+              None not in (y87, y88) and a87[1] == a88[1] == 56 and y87 - 5 - 14 * 4 - 11 == a87[1] - 0.5
+              and len(b87) == 5 and b87[0][1] == y87 + 5 and not p87
+              and len(b88) == 5 and b88[0][1] == a88[1] and b88[-1][3] == y88 - 2 and not p88,
+              f"h87: {ev[87]}; h88: {ev[88]}")
+        (y93, _, l93, b93, p93), (y94, _, l94, b94, p94) = edge[93], edge[94]
+        claim("long line label at the canvas's bottom edge (6 lines below a horizontal stretch): with the box's bottom "
+              "0.5px below the legend's heading baseline - 12 it goes elsewhere; on it, it stays below the stretch, its "
+              "bottom exactly there",
+              None not in (y93, y94) and y93 + 16 + 14 * 5 + 3 == l93 - 12 + 0.5 and len(b93) != 6 and not p93
+              and len(b94) == 6 and b94[0][1] == y94 + 5 and b94[-1][3] == l94 - 12 and not p94,
+              f"h93: {ev[93]}; h94: {ev[94]}")
+        # WRAP_MIDDLE: no form has a place clear of every element box; the first pass that keeps clear of the two ends
+        # only puts the 300-character name in several lines over the criterion (as drawn when this test was written)
+        root, t, ls, pts, area = wrap_label(dg.render(title, sub, elements, long_rels(rels_, WRAP_NAMES["300"]),
+                                                      WRAP_MIDDLE, {}))
+        drawn["middle 300"] = ls
+        bad = wrap_problems(root, ls, pts, area)
+        got = (t.get("x"), t.get("y"), t.get("text-anchor"))
+        claim("long line label with no form clear of every element box but one clear of the two ends (300 characters, "
+              "WRAP_MIDDLE): drawn in 10 lines over the criterion only, inside the canvas, off its line, at exactly "
+              "(x, y, text-anchor) = ('284', '92', 'middle')",
+              len(ls) == 10 and got == ("284", "92", "middle") and bad
+              and {(side, n) for _, side, n in bad} == {("box", local_name(AC))},
+              f"route={pts} label={got} lines={len(ls)} problems={bad}")
+        # names with XML's special characters on a line label, wrapped (each <tspan>) and on one line: the SVG parses
+        # and the drawn text is the «name»
+        esc = {}
+        for key, nm in (("wrapped", "研发&测试<需求>" * 6), ("one line", "研发&测试<需求>")):
+            try:
+                root, t, ls, pts, area = wrap_label(dg.render(title, sub, elements, long_rels(rels_, nm), LONG, {}))
+                esc[key] = (len(t), "".join(s for s, _ in ls) == f"«{nm}»", [s for s, _ in ls])
+            except ElementTree.ParseError as e:
+                esc[key] = (None, False, f"ParseError: {e}")
+        claim("long line label with & and < in the name (beside a line near the right edge): the SVG parses; wrapped, "
+              "its <tspan> lines join to the «name»; on one line, one <text> without <tspan> whose text is the «name»",
+              (esc["wrapped"][0] or 0) > 1 and esc["wrapped"][1] and esc["one line"][0] == 0 and esc["one line"][1], esc)
+        # every wrapped drawing: its lines are the «name» cut in order (only white space between them dropped), no line
+        # is a closing » alone, none starts with a closing punctuation mark (wrap keeps those on the line before)
+        cut = {}
+        for what, ls in drawn.items():
+            name = next(f"«{v}»" for k, v in WRAP_NAMES.items() if what.endswith(" " + k))
+            lines = [s for s, _ in ls]
+            cut[what] = (bool(re.fullmatch(r"\s*".join(map(re.escape, lines)), name)) and "»" not in lines
+                         and not any(s[:1] in "，。、；：）」』！？,.;:)" for s in lines[1:]))
+        claim(f"long line labels ({len(drawn)} drawings): the lines are the «name» cut in order, only white space at a "
+              f"cut dropped; no line is a closing » alone, none starts with a closing punctuation mark; beside the line near the "
+              f"right edge the 16-character name (just wider than an element box), the 29-character one (with and "
+              f"without a space before »), the one with 「，」 and the one with spaces are each wrapped",
+              all(cut.values()) and all(len(drawn[f"right edge {k}"]) > 1
+                                        for k in ("16", "29", "29 space", "comma", "spaces")),
+              f"bad={[w for w, ok in cut.items() if not ok]} "
+              f"lines={ {k: [s for s, _ in v] for k, v in drawn.items() if k.startswith('right edge')} }")
+        # no room for any form (300 characters, boxes side by side 92px apart): one line beside the middle, where a
+        # label went before wrapping; a label at most NODE_W (168px) wide stays one <text> without <tspan>
+        root, t, ls, pts, area = wrap_label(dg.render(title, sub, elements, long_rels(rels_, WRAP_NAMES["300"]),
+                                                      WRAP_SIDE, {}))
+        mid = beside_mid(pts, dg.tw(f"«{WRAP_NAMES['300']}»", 11))
+        claim("long line label with no room for any form (300 characters, boxes side by side 92px apart): one line, "
+              "beside the line's middle",
+              len(ls) == 1 and tuple(round(v, 3) for v in ls[0][1]) == tuple(round(v, 3) for v in mid),
+              f"route={pts} label={[tuple(round(v, 1) for v in bb) for _, bb in ls]} "
+              f"beside_middle={tuple(round(v, 1) for v in mid)}")
+        root, t, ls, pts, area = wrap_label(dg.render(title, sub, elements, long_rels(rels_), LONG, {}))
+        claim(f"line label at most an element box wide (LONG_LABEL, {round(dg.tw(f'«{LONG_LABEL}»', 11))}px): one "
+              f"<text> without <tspan>, its text the «name»",
+              dg.tw(f"«{LONG_LABEL}»", 11) <= dg.NODE_W and len(t) == 0 and t.text == f"«{LONG_LABEL}»",
+              f"children={len(t)} text={t.text}")
+        # forms of a 3000-character name in the narrowest canvas (560px, room 556 inside its 2px margins): wrapped to
+        # 168, 336 and 504px (wider ones would have a first line over 556 - 11), then one line; untried widths are
+        # what keeps a long name from costing seconds (wrapped to every multiple of 168px, about 13s)
+        forms = dg.line_label_forms(f"«{(WRAP_HAN * 75)[:3000]}»", 556)
+        claim("long line label forms in a 556px room: wrapped to at most 3 widths (each first line under 556px), then "
+              "the name on one line",
+              2 <= len(forms) <= 4 and forms[-1] == [f"«{(WRAP_HAN * 75)[:3000]}»"]
+              and all(dg.tw(f[0], 11) < 556 for f in forms[:-1]),
+              f"forms={len(forms)} lines={[len(f) for f in forms]} first_widths={[round(dg.tw(f[0], 11)) for f in forms]}")
         # long specializations in a narrow legend (ELK layout): each wraps in its column, the canvas grows to hold it
         els_ = [dict(e, specLabel=LEGEND_LONG[e["iri"]]) if e["iri"] in LEGEND_LONG else e for e in elements]
         root = ElementTree.fromstring(dg.render(title, sub, els_, long_rels(rels_)))
