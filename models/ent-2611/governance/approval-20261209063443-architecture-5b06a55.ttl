@@ -1,0 +1,16 @@
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+@prefix skos:  <http://www.w3.org/2004/02/skos/core#> .
+@prefix prov:  <http://www.w3.org/ns/prov#> .
+@prefix arch:  <https://meta.linked.archi/core#> .
+@prefix aisep: <https://aisep.example/ont/aisep#> .
+@prefix :      <https://w3id.org/aioe/model/ent-2611/> .
+
+:approval-20261209063443-architecture-5b06a55 a aisep:ApprovalRecord ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "架构决策批准：报价审批上下文等 6 项"@zh ;
+    aisep:gate aisep:GateArchitecture ;
+    aisep:decision aisep:DecisionApproved ;
+    aisep:approvedBy <https://w3id.org/aioe/model/ent-2611/projectLead> ;
+    aisep:approves <https://w3id.org/aioe/model/ent-2611/appQuote> , <https://w3id.org/aioe/model/ent-2611/capQuote> , <https://w3id.org/aioe/model/ent-2611/roleEngLead> , <https://w3id.org/aioe/model/ent-2611/roleGovLead> , <https://w3id.org/aioe/model/ent-2611/roleOpsLead> , <https://w3id.org/aioe/model/ent-2611/wpQuote10> ;
+    aisep:evidence "5b06a55e8d86c529efc1b45cd3e33f8c5c890317" ;
+    prov:generatedAtTime "2026-12-09T06:34:43Z"^^xsd:dateTime .
