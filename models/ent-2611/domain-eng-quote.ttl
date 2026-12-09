@@ -3,6 +3,10 @@
 @prefix arch: <https://meta.linked.archi/core#> .
 @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
 @prefix am4: <https://meta.linked.archi/archimate4/onto#> .
+@prefix ddd: <https://aisep.example/ont/ddd#> .
+@prefix schema: <https://schema.org/> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 
 :specLevel a aisep:Specification ;
     arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
@@ -35,3 +39,84 @@
     arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
     arch:source :specLevel ;
     arch:target :acAt .
+
+:appQuote a ddd:BoundedContext ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "报价审批上下文"@zh ;
+    skos:definition "算一张报价要几级审批（apps/quote）。"@zh ;
+    ddd:contextType ddd:Application .
+
+:rel-appQuote-implements-capQuote a ddd:SubdomainImplementation ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    arch:source :appQuote ;
+    arch:target :capQuote .
+
+:rel-appQuote-realizes-specLevel a am4:Realization ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    arch:source :appQuote ;
+    arch:target :specLevel .
+
+:wpQuote10 a am4:WorkPackage ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "报价审批 1.0"@zh ;
+    skos:definition "投入上限：3 个关口 PR，点 3 次；另有 1 个回填小 PR，不点。"@zh .
+
+:rel-wpQuote10-realizes-appQuote a am4:Realization ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    arch:source :wpQuote10 ;
+    arch:target :appQuote .
+
+:codeQuote a aisep:CodeLocation ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "报价审批代码"@zh ;
+    schema:codeRepository <https://github.com/Albertsun6/aisep> ;
+    aisep:path "apps/quote/" .
+
+:rel-codeQuote-implements-appQuote a aisep:Implementation ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    arch:source :codeQuote ;
+    arch:target :appQuote .
+
+:tcOver a aisep:TestCase ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "超 10 万二级测试"@zh .
+
+:rel-tcOver-verifies-acOver a aisep:Verification ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    arch:source :tcOver ;
+    arch:target :acOver .
+
+:tcAt a aisep:TestCase ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "等于 10 万一级测试"@zh .
+
+:rel-tcAt-verifies-acAt a aisep:Verification ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    arch:source :tcAt ;
+    arch:target :acAt .
+
+:quote10 a aisep:Deployable ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "报价审批 1.0"@zh ;
+    aisep:packageUrl "pkg:github/Albertsun6/aisep@96c07884b9a9b8055ce10b558df2dcb356d2e25e#apps/quote" .
+
+:rel-quote10-realizes-appQuote a am4:Realization ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    arch:source :quote10 ;
+    arch:target :appQuote .
+
+:trOver1 a aisep:TestResult ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "tcOver 在 96c0788 上的结果"@zh ;
+    aisep:resultOf :tcOver ;
+    aisep:verdict aisep:VerdictPassed ;
+    aisep:testedCommit "96c07884b9a9b8055ce10b558df2dcb356d2e25e" ;
+    prov:generatedAtTime "2026-12-09T04:48:24Z"^^xsd:dateTime .
+
+:trAt1 a aisep:TestResult ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "tcAt 在 96c0788 上的结果"@zh ;
+    aisep:resultOf :tcAt ;
+    aisep:verdict aisep:VerdictPassed ;
+    aisep:testedCommit "96c07884b9a9b8055ce10b558df2dcb356d2e25e" ;
+    prov:generatedAtTime "2026-12-09T04:48:24Z"^^xsd:dateTime .
