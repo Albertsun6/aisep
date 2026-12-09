@@ -1,0 +1,7 @@
+# 样例企业 — 模型头。只有 arch:Model 声明是手写的（写入工具不写模型头）；元素与关系一律经写入工具写入。
+# 内容全是测试数据。
+@prefix skos:  <http://www.w3.org/2004/02/skos/core#> .
+@prefix arch:  <https://meta.linked.archi/core#> .
+
+<https://w3id.org/aioe/model/ent-2611/> a arch:Model ;
+    skos:prefLabel "样例企业"@zh ; skos:altLabel "Sample enterprise"@en .

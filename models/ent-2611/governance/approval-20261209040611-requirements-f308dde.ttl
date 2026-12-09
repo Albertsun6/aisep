@@ -1,0 +1,16 @@
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+@prefix skos:  <http://www.w3.org/2004/02/skos/core#> .
+@prefix prov:  <http://www.w3.org/ns/prov#> .
+@prefix arch:  <https://meta.linked.archi/core#> .
+@prefix aisep: <https://aisep.example/ont/aisep#> .
+@prefix :      <https://w3id.org/aioe/model/ent-2611/> .
+
+:approval-20261209040611-requirements-f308dde a aisep:ApprovalRecord ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "需求确认批准：100000 元是一级审批等 9 项"@zh ;
+    aisep:gate aisep:GateRequirements ;
+    aisep:decision aisep:DecisionApproved ;
+    aisep:approvedBy <https://w3id.org/aioe/model/ent-2611/projectLead> ;
+    aisep:approves <https://w3id.org/aioe/model/ent-2611/acAt> , <https://w3id.org/aioe/model/ent-2611/acManualReview> , <https://w3id.org/aioe/model/ent-2611/acOver> , <https://w3id.org/aioe/model/ent-2611/drvNoReview> , <https://w3id.org/aioe/model/ent-2611/goalControl> , <https://w3id.org/aioe/model/ent-2611/outLevel> , <https://w3id.org/aioe/model/ent-2611/reqReview> , <https://w3id.org/aioe/model/ent-2611/specLevel> , <https://w3id.org/aioe/model/ent-2611/specManualReview> ;
+    aisep:evidence "f308ddec5f4890b9dc0460ae5d43c973d9d8399e" ;
+    prov:generatedAtTime "2026-12-09T04:06:11Z"^^xsd:dateTime .

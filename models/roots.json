@@ -1,0 +1,8 @@
+{
+  "models": {
+    "ent-2611": {
+      "root": "https://w3id.org/aioe/model/",
+      "purpose": "样例企业：AISEP 1.0 真跑用的样例模型，只放测试数据"
+    }
+  }
+}

@@ -1,0 +1,37 @@
+@prefix : <https://w3id.org/aioe/model/ent-2611/> .
+@prefix aisep: <https://aisep.example/ont/aisep#> .
+@prefix arch: <https://meta.linked.archi/core#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix am4: <https://meta.linked.archi/archimate4/onto#> .
+
+:specLevel a aisep:Specification ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "对每张报价给出审批级别"@zh ;
+    skos:definition "对每张报价给出审批级别：金额超过需求 reqReview 写的授权额度为二级审批，等于及以下为一级审批。执行模式由实现它的应用读出。"@zh .
+
+:rel-reqReview-elaboratedBy-specLevel a aisep:Elaboration ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    arch:source :reqReview ;
+    arch:target :specLevel .
+
+:acOver a aisep:AcceptanceCriterion ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "100001 元是二级审批"@zh ;
+    aisep:priority aisep:Must ;
+    aisep:gherkin "Given 一张金额为 100001 元的报价单\nWhen 算审批级别\nThen 是二级" .
+
+:acAt a aisep:AcceptanceCriterion ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "100000 元是一级审批"@zh ;
+    aisep:priority aisep:Must ;
+    aisep:gherkin "Given 一张金额为 100000 元的报价单\nWhen 算审批级别\nThen 是一级" .
+
+:rel-specLevel-aggregates-acOver a am4:Aggregation ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    arch:source :specLevel ;
+    arch:target :acOver .
+
+:rel-specLevel-aggregates-acAt a am4:Aggregation ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    arch:source :specLevel ;
+    arch:target :acAt .
