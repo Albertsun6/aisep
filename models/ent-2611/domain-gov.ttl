@@ -1,0 +1,49 @@
+@prefix : <https://w3id.org/aioe/model/ent-2611/> .
+@prefix am4: <https://meta.linked.archi/archimate4/onto#> .
+@prefix arch: <https://meta.linked.archi/core#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix aisep: <https://aisep.example/ont/aisep#> .
+
+:drvNoReview a am4:Driver ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "大额报价没人复核"@zh .
+
+:goalControl a am4:Goal ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "大额报价有人复核"@zh .
+
+:outLevel a am4:Outcome ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "每张报价都知道要几级审批"@zh ;
+    skos:definition "每张报价一出来就知道要几级审批。成效指标：为了知道审批级别而去问人的次数；基准：每张都要问一次；目标值：0。改目标值要重批本成果。"@zh .
+
+:reqReview a am4:Requirement ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "超过授权额度的报价，发出前必须经二级审批"@zh ;
+    skos:definition "授权额度：100000 元（不含等于）。超过授权额度的报价，发出前必须经二级审批。"@zh ;
+    aisep:priority aisep:Should .
+
+:stkSales a am4:Stakeholder ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "销售部"@zh ;
+    skos:definition "这条需求的发起方。"@zh .
+
+:rel-drvNoReview-influences-goalControl a am4:Influence ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    arch:source :drvNoReview ;
+    arch:target :goalControl .
+
+:rel-outLevel-realizes-goalControl a am4:Realization ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    arch:source :outLevel ;
+    arch:target :goalControl .
+
+:rel-reqReview-realizes-outLevel a am4:Realization ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    arch:source :reqReview ;
+    arch:target :outLevel .
+
+:rel-stkSales-associatedWith-reqReview a am4:Association ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    arch:source :stkSales ;
+    arch:target :reqReview .

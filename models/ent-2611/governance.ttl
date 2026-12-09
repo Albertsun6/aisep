@@ -1,0 +1,7 @@
+@prefix : <https://w3id.org/aioe/model/ent-2611/> .
+@prefix arch: <https://meta.linked.archi/core#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+
+:projectLead a arch:Stakeholder ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "项目负责人"@zh .
