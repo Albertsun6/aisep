@@ -24,3 +24,23 @@
     arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
     arch:source :specManualReview ;
     arch:target :acManualReview .
+
+:asmt20261209 a am4:Assessment ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "2026-12-09 报价审批 1.0：为知道审批级别去问人的次数 0"@zh ;
+    skos:definition "数值：0 次（基准：每张都问一次；目标值以成果 outLevel 定义为准，为 0）。时间：2026-12-09。来源：项目负责人上线当天在本机部署（http://127.0.0.1:8780，提交 96c0788，部署标签 deploy/20261209T072444Z-local）上真用一次后报告。规格：specLevel。"@zh .
+
+:rel-asmt20261209-associatedWith-outLevel a am4:Association ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    arch:source :asmt20261209 ;
+    arch:target :outLevel .
+
+:rel-asmt20261209-associatedWith-specLevel a am4:Association ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    arch:source :asmt20261209 ;
+    arch:target :specLevel .
+
+:rel-asmt20261209-associatedWith-quote10 a am4:Association ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    arch:source :asmt20261209 ;
+    arch:target :quote10 .
