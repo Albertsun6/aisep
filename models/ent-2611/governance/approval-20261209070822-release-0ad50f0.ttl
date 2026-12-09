@@ -1,0 +1,16 @@
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+@prefix skos:  <http://www.w3.org/2004/02/skos/core#> .
+@prefix prov:  <http://www.w3.org/ns/prov#> .
+@prefix arch:  <https://meta.linked.archi/core#> .
+@prefix aisep: <https://aisep.example/ont/aisep#> .
+@prefix :      <https://w3id.org/aioe/model/ent-2611/> .
+
+:approval-20261209070822-release-0ad50f0 a aisep:ApprovalRecord ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "发布上线批准：报价审批 1.0"@zh ;
+    aisep:gate aisep:GateRelease ;
+    aisep:decision aisep:DecisionApproved ;
+    aisep:approvedBy <https://w3id.org/aioe/model/ent-2611/projectLead> ;
+    aisep:approves <https://w3id.org/aioe/model/ent-2611/quote10> ;
+    aisep:evidence "0ad50f03a3570030b72b04dcafa9d262af3feb42" ;
+    prov:generatedAtTime "2026-12-09T07:08:22Z"^^xsd:dateTime .
