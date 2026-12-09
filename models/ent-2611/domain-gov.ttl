@@ -3,6 +3,7 @@
 @prefix arch: <https://meta.linked.archi/core#> .
 @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
 @prefix aisep: <https://aisep.example/ont/aisep#> .
+@prefix ddd: <https://aisep.example/ont/ddd#> .
 
 :drvNoReview a am4:Driver ;
     arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
@@ -47,3 +48,23 @@
     arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
     arch:source :stkSales ;
     arch:target :reqReview .
+
+:roleGovLead a am4:Role ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "治理域负责人"@zh ;
+    skos:definition "负责目标、需求、能力与批准规则（治理域）。"@zh .
+
+:roleEngLead a am4:Role ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "工程域负责人"@zh ;
+    skos:definition "负责规格落成应用、代码、测试与发布单元（工程域）。"@zh .
+
+:roleOpsLead a am4:Role ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "运营域负责人"@zh ;
+    skos:definition "负责部署、运行、柔性规格执行与成效记录（运营域）。"@zh .
+
+:capQuote a ddd:Subdomain ;
+    arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
+    skos:prefLabel "报价审批"@zh ;
+    ddd:subdomainType ddd:Core .
