@@ -18,7 +18,7 @@
     arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
     skos:prefLabel "超额报价发出前有复核人的复核记录"@zh ;
     aisep:priority aisep:Should ;
-    aisep:gherkin "Given 一张金额为 100001 元的报价单\nWhen 发出\nThen 有复核人的复核记录" .
+    aisep:gherkin "Given 一张金额为 80001 元的报价单\nWhen 发出\nThen 有复核人的复核记录" .
 
 :rel-specManualReview-aggregates-acManualReview a am4:Aggregation ;
     arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
