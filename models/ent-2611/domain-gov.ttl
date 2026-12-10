@@ -21,7 +21,7 @@
 :reqReview a am4:Requirement ;
     arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
     skos:prefLabel "超过授权额度的报价，发出前必须经二级审批"@zh ;
-    skos:definition "授权额度：100000 元（不含等于）。超过授权额度的报价，发出前必须经二级审批。"@zh ;
+    skos:definition "授权额度：80000 元（不含等于）。超过授权额度的报价，发出前必须经二级审批。"@zh ;
     aisep:priority aisep:Should .
 
 :stkSales a am4:Stakeholder ;

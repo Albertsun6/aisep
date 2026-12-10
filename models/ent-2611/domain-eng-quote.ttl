@@ -20,15 +20,15 @@
 
 :acOver a aisep:AcceptanceCriterion ;
     arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
-    skos:prefLabel "100001 元是二级审批"@zh ;
+    skos:prefLabel "80001 元是二级审批"@zh ;
     aisep:priority aisep:Must ;
-    aisep:gherkin "Given 一张金额为 100001 元的报价单\nWhen 算审批级别\nThen 是二级" .
+    aisep:gherkin "Given 一张金额为 80001 元的报价单\nWhen 算审批级别\nThen 是二级" .
 
 :acAt a aisep:AcceptanceCriterion ;
     arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
-    skos:prefLabel "100000 元是一级审批"@zh ;
+    skos:prefLabel "80000 元是一级审批"@zh ;
     aisep:priority aisep:Must ;
-    aisep:gherkin "Given 一张金额为 100000 元的报价单\nWhen 算审批级别\nThen 是一级" .
+    aisep:gherkin "Given 一张金额为 80000 元的报价单\nWhen 算审批级别\nThen 是一级" .
 
 :rel-specLevel-aggregates-acOver a am4:Aggregation ;
     arch:inModel <https://w3id.org/aioe/model/ent-2611/> ;
