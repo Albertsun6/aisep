@@ -1,5 +1,5 @@
 """全生命周期骨架 A1–A7 与报价小应用 F4 的正反例（docs/lifecycle.md；一条命令：tools/lifecycle.py selftest）。
-反例共 52 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
+反例共 182 条，名字以 _bad 结尾（参数化的一个参数算一条；A2 按三条路算三条，同一条路的几种形态一起查）。
 模型夹具写在这里，不动 models/；仓库夹具都在 tmp_path 里。"""
 import copy, importlib.util, json, math, os, re, shutil, subprocess, sys, tomllib
 from datetime import datetime, timezone
@@ -228,13 +228,15 @@ def quote_copy(path, threshold="100000"):
 ARCH0 = [BASE + "bc0", BASE + "cap0"]
 
 
-def approve_requirements(repo, evidence, what=(BASE + "req0", BASE + "ac0"), gate="GateRequirements", decision="Approved", hour=10):
-    """样例人员的一条批准记录，另成一个提交。"""
-    (repo / "models" / "fx" / f"rec{hour}.ttl").write_text("".join(f"@prefix {k}: <{core.NS[k]}> .\n" for k in ("skos", "xsd", "prov", "arch", "aisep")) +
+def approve_requirements(repo, evidence, what=(BASE + "req0", BASE + "ac0"), gate="GateRequirements", decision="Approved", hour=10,
+                         name=None, by="lead"):
+    """样例人员的一条批准记录，另成一个提交。文件名和 IRI 缺省是 rec<hour>；同一时刻要第二条记录就另给 name。by 是批准人的本地名。"""
+    name = name or f"rec{hour}"
+    (repo / "models" / "fx" / f"{name}.ttl").write_text("".join(f"@prefix {k}: <{core.NS[k]}> .\n" for k in ("skos", "xsd", "prov", "arch", "aisep")) +
         f"""@prefix : <{BASE}> .
 :lead a arch:Stakeholder ; arch:inModel <{BASE}> ; skos:prefLabel "样例人员"@zh .
-:rec{hour} a aisep:ApprovalRecord ; arch:inModel <{BASE}> ; skos:prefLabel "样例批准"@zh ; aisep:gate aisep:{gate} ;
-    aisep:decision aisep:Decision{decision} ; aisep:approvedBy :lead ; aisep:approves {" , ".join(f"<{x}>" for x in what)} ;
+:{name} a aisep:ApprovalRecord ; arch:inModel <{BASE}> ; skos:prefLabel "样例批准"@zh ; aisep:gate aisep:{gate} ;
+    aisep:decision aisep:Decision{decision} ; aisep:approvedBy :{by} ; aisep:approves {" , ".join(f"<{x}>" for x in what)} ;
     aisep:evidence "{evidence}" ; prov:generatedAtTime "2026-11-30T{hour}:00:00Z"^^xsd:dateTime .
 """, encoding="utf-8")
     return commit_all(repo, "approve")
@@ -633,6 +635,666 @@ def test_a4_facts_after_approval_links_ok(tmp_path, monkeypatch):
     assert lifecycle.release_problems(str(repo), BASE + "r0") == []
 
 
+# 发布单元出发的第一条线归哪个关口（#294 写法 k，docs/lifecycle.md 第 8 节「批了没的口径」）：架构关口批过这个版本连出去的线，
+# 就一直归架构关口；从没批过的才归发布关口。各行的编号（S0、R1、V1、N1……）同 #294 的对照表和落地 PR 的正文。
+
+ALL = [""]  # 批准记录只列整个模型
+OTHER = core.MODEL_BASE + "lifecycle-other/"
+ASIDE = f':feedback1 a am4:Assessment ; arch:inModel <{BASE}> ; skos:prefLabel "反馈：十万太高"@zh .\n'  # 不在主链上的一处改动
+
+
+def rel_line(name, s, t, kind="am4:Realization"):
+    return f":{name} a {kind} ; arch:inModel <{BASE}> ; arch:source :{s} ; arch:target :{t} .\n"
+
+
+def version_line(name, purl):
+    return f':{name} a aisep:Deployable ; arch:inModel <{BASE}> ; skos:prefLabel "版本 {name}"@zh ; aisep:packageUrl "{purl}" .\n'
+
+
+class Versions:
+    """甲、乙两套走同一条路的链在一个仓库里：r0、r1 是各自的版本，x0、x1 是各自第一条线的目标（应用或数据对象）。
+    whole：目标应用按整个模型批，否则逐个批。每条批准记录占一个整点（10 点起），写了几条记在 n 里。"""
+
+    def __init__(self, path, route, whole=False):
+        self.repo, self.route, self.whole, self.hour, self.n = path, route, whole, 9, 0
+        init_repo(path)
+        (path / "x").write_text("x")
+        self.code = commit_all(path, "code")
+        (path / "models" / "fx").mkdir(parents=True)
+        self.m = path / "models" / "fx" / "m.ttl"
+        self.purl = f"pkg:github/example/repo@{self.code}#apps/quote"
+        self.text = fixture_model({"甲": (self.purl, ROUTES[route]), "乙": (self.purl, ROUTES[route])}, commit=self.code)
+        self.x0, self.x1 = (ROUTES[route][0][2] + i for i in "01")
+        self.first0 = rel_line(f"rel-r0-{self.x0}", "r0", self.x0)
+        assert self.text.count(self.first0) == 1
+
+    def put(self, text, msg="改模型"):
+        self.m.write_text(text, encoding="utf-8")
+        self.text = text
+        return commit_all(self.repo, msg)
+
+    def swap(self, old, new, msg="改连线"):
+        assert self.text.count(old) == 1, old
+        return self.put(self.text.replace(old, new), msg)
+
+    def approve(self, gate, what, ev, decision="Approved", hour=None, **kw):
+        """一条记录，what 是本地名（ALL 是整个模型）；hour 不给就占下一个整点。"""
+        if hour is None:
+            self.hour = hour = self.hour + 1
+        assert 10 <= hour <= 23, "时间写成两位的整点，一个仓库里最多 14 个"
+        self.n += 1
+        return approve_requirements(self.repo, ev, [BASE + x for x in what], gate=gate, decision=decision, hour=hour, **kw)
+
+    def twice(self, gate, what, ea, eb, decisions=("Approved", "Approved")):
+        """同一时刻的两条记录（IRI 不同），被批的提交分别是 ea、eb。"""
+        self.hour += 1
+        for ev, decision, name in zip((ea, eb), decisions, (None, f"rec{self.hour}b"), strict=True):
+            self.approve(gate, what, ev, decision=decision, hour=self.hour, name=name)
+
+    def reqs(self, *chains):
+        return ALL if self.whole else [n + i for i in chains for n in ("req", "ac")]
+
+    def arch(self, *chains):
+        return ALL if self.whole else [n + i for i in chains for n in ARCH[self.route]]
+
+    def both(self):
+        """两套链在同一个提交上批（逐个，或两个关口都批整个模型）；返回被批的提交。"""
+        ev = self.put(self.text, "model")
+        self.approve("GateRequirements", self.reqs("0", "1"), ev)
+        self.approve("GateArchitecture", self.arch("0", "1"), ev)
+        return ev
+
+    def staged(self):
+        """乙那一套先批（逐个或整模型），那时还没有 r0 和它的第一条线；之后才加上 r0 和线，逐个批甲那一套。"""
+        full = self.text
+        e1 = self.put("".join(line for line in full.splitlines(True) if line != self.first0 and not line.startswith(":r0 ")), "只有乙")
+        assert ":r0 a" not in self.text and "arch:source :r0 " not in self.text
+        self.approve("GateRequirements", self.reqs("1"), e1)
+        self.approve("GateArchitecture", self.arch("1"), e1)
+        e2 = self.put(full, "加 r0")
+        self.approve("GateRequirements", ["req0", "ac0"], e2)
+        self.approve("GateArchitecture", [n + "0" for n in ARCH[self.route]], e2)
+
+    def new(self, t=None, r="r2"):
+        """加一个新版本 r 和它到 t（缺省 x0）的第一条线；返回 (提交, 这条线被报出来时的文案)。"""
+        t = t or self.x0
+        return (self.put(self.text + version_line(r, self.purl) + rel_line(f"rel-{r}-{t}", r, t), "新版本"),
+                link_gaps((f"rel-{r}-{t}", r, t)))
+
+    def touch(self, r="r2", t=None):
+        """原处改 r 到 t（缺省 x0）的第一条线：加一个标签。"""
+        old = f"arch:source :{r} ; arch:target :{t or self.x0} ."
+        return self.swap(old, old[:-1] + '; skos:prefLabel "批后改过"@zh .', "原处改第一条线")
+
+    def retarget(self, r="r2"):
+        """原处把 r 的第一条线从 x0 改指 x1；返回这条线被报出来时的文案。"""
+        self.swap(f"arch:source :{r} ; arch:target :{self.x0} .", f"arch:source :{r} ; arch:target :{self.x1} .")
+        return link_gaps((f"rel-{r}-{self.x0}", r, self.x1))
+
+    def aside(self, text):
+        """另一条分支（从还没有模型的那次提交拉出）上放 text 的提交：不是主线的祖先。"""
+        git(self.repo, "checkout", "-q", "-b", "side", self.code)
+        self.m.parent.mkdir(parents=True, exist_ok=True)
+        self.m.write_text(text, encoding="utf-8")
+        s = commit_all(self.repo, "另一条分支")
+        git(self.repo, "checkout", "-q", "main")
+        assert self.m.read_text(encoding="utf-8") == self.text and not mergecheck._is_ancestor(str(self.repo), s, "HEAD")
+        return s
+
+    def head(self):
+        return git(self.repo, "rev-parse", "HEAD")
+
+    def check(self, r="r2"):
+        return lifecycle.release_problems(str(self.repo), BASE + r)
+
+    def stale(self, r="r2"):
+        """探针：给 r 补一条发布批准，被批的提交是还没有模型的那一次（里面没有任何连线），再查。
+        归发布关口的线这下被报出来，归架构关口的不变。"""
+        self.approve("GateRelease", [r], self.code)
+        return self.check(r)
+
+    def sound(self, bad=0):
+        """写进去的记录都在被查的模型里（没有哪条被同名的盖掉），有问题的恰好 bad 条：免得该算数的记录没写成、用例空过。"""
+        ctx = lifecycle.load(str(self.repo))
+        recs = ctx.rows("SELECT DISTINCT ?r WHERE { ?r a/rdfs:subClassOf* aisep:ApprovalRecord }")
+        assert (len(recs), len(ctx.approval_problems())) == (self.n, bad)
+
+
+def quiet_s0(k):
+    """S0 已有版本（应用被批的提交里已有它和它的第一条线），线不动。"""
+    k.both()
+    assert k.check("r0") == [] and k.stale("r0") == []
+
+
+def quiet_s4(k):
+    """S4 已批应用上加新版本，不重批应用，没有发布批准。"""
+    k.both()
+    _, gap = k.new()
+    assert k.check() == [] and k.stale() == gap
+
+
+def quiet_s4o(k):
+    """S4o 加了新版本之后的旧版本。"""
+    k.both()
+    k.new()
+    assert k.check("r0") == [] and k.stale("r0") == []
+
+
+def quiet_s4w(k):
+    """S4w 新版本连到另一个已批应用（连错了，发布前检查查不出）。"""
+    k.both()
+    _, gap = k.new(k.x1)
+    assert k.check() == [] and k.stale() == gap
+
+
+def quiet_s4r(k):
+    """S4r 新版本没有发布批准时，原处把第一条线改连另一个已批应用：同 S4w，等发布批准钉住。"""
+    k.both()
+    k.new()
+    gap = k.retarget()
+    assert k.check() == [] and k.stale() == gap
+
+
+def quiet_r0(k):
+    """R0 发布关口只批了整个模型：按没有发布批准算，之后改线也不报；逐个列出这个版本的才算。"""
+    k.both()
+    c2, gap = k.new()
+    k.approve("GateRelease", ALL, c2)
+    assert k.check() == []
+    k.touch()
+    assert k.check() == []
+    k.approve("GateRelease", ["r2"], c2)
+    assert k.check() == gap
+
+
+def quiet_r1(k):
+    """R1 新版本已发布批准，被批的提交里有这条线；发布批准在管，改了就报。"""
+    k.both()
+    c2, gap = k.new()
+    k.approve("GateRelease", ["r2"], c2)
+    assert k.check() == []
+    k.touch()
+    assert k.check() == gap
+
+
+def quiet_r4(k):
+    """R4 发布批准后改了线，再改回被批的那一份。"""
+    k.both()
+    c2, gap = k.new()
+    was = k.text
+    k.approve("GateRelease", ["r2"], c2)
+    k.touch()
+    assert k.check() == gap
+    k.put(was, "改回来")
+    assert k.check() == []
+
+
+def quiet_r5(k):
+    """R5 最新一条发布记录是驳回：按没有发布批准算（驳回之前那条批准还在管的时候是报的）。"""
+    k.both()
+    c2, gap = k.new()
+    k.approve("GateRelease", ["r2"], c2)
+    k.touch()
+    assert k.check() == gap
+    k.approve("GateRelease", ["r2"], c2, decision="Rejected")
+    assert k.check() == []
+
+
+def quiet_r6(k):
+    """R6 驳回之后再改线；驳回之后又有一条更新的批准，才报。"""
+    k.both()
+    c2, gap = k.new()
+    k.approve("GateRelease", ["r2"], c2)
+    k.approve("GateRelease", ["r2"], c2, decision="Rejected")
+    k.touch()
+    assert k.check() == []
+    k.approve("GateRelease", ["r2"], c2)
+    assert k.check() == gap
+
+
+def quiet_r7(k):
+    """R7 发布记录的被批提交不是祖先（在另一条分支上，内容相同）：按没有发布批准算，之后改线不报；被批的提交是祖先才算。"""
+    k.both()
+    c2, gap = k.new()
+    k.approve("GateRelease", ["r2"], k.aside(k.text))
+    k.touch()
+    assert k.check() == []
+    k.approve("GateRelease", ["r2"], c2)
+    assert k.check() == gap
+
+
+def quiet_r8(k):
+    """R8 发布批准后改了线（报），发布关口按改后的提交再批一次这个版本：最新的发布批准里已有现在这份内容，不报；再改又报。"""
+    k.both()
+    c2, gap = k.new()
+    k.approve("GateRelease", ["r2"], c2)
+    c3 = k.touch()
+    assert k.check() == gap
+    k.approve("GateRelease", ["r2"], c3)
+    assert k.check() == []
+    k.swap('"批后改过"@zh', '"又改过"@zh', "再改")
+    assert k.check() == gap
+
+
+def quiet_e0(k):
+    """E0 已有版本已发布批准，线不动。"""
+    k.approve("GateRelease", ["r0"], k.both())
+    assert k.check("r0") == [] and k.stale("r0") == []
+
+
+def quiet_v0(k):
+    """V0 版本晚于乙应用的批准才出现，线连甲应用（甲应用在版本出现后批的），不动。"""
+    k.staged()
+    assert k.check("r0") == [] and k.stale("r0") == []
+
+
+def quiet_x1(k):
+    """X1 新版本所在的提交上，架构关口另批了别的元素（没批目标应用）。"""
+    k.both()
+    c2, gap = k.new()
+    k.approve("GateArchitecture", ["cap1"], c2)
+    assert k.check() == [] and k.stale() == gap
+
+
+def quiet_x1r(k):
+    """X1r 接 X1：没有发布批准时原处把第一条线改连另一个已批应用，仍归发布关口。"""
+    k.both()
+    c2, _ = k.new()
+    k.approve("GateArchitecture", ["cap1"], c2)
+    gap = k.retarget()
+    assert k.check() == [] and k.stale() == gap
+
+
+def quiet_x1q(k):
+    """X1q 新版本所在的提交上需求关口重批（整个模型；逐个列时连目标应用也列上）：需求关口的记录不算架构关口批过。"""
+    k.both()
+    c2, gap = k.new()
+    k.approve("GateRequirements", ALL if k.whole else ["req0", "ac0", k.x0], c2)
+    assert k.check() == [] and k.stale() == gap
+
+
+def quiet_x1v(k):
+    """X1v 新版本所在的提交上，架构关口的一条记录列了这个版本自己（没列目标应用）：不算批过它连出去的线，也不顶发布批准，
+    之后改线不报。"""
+    k.both()
+    c2, gap = k.new()
+    k.approve("GateArchitecture", ["r2"], c2)
+    k.touch()
+    assert k.check() == [] and k.stale() == gap
+
+
+def quiet_x2(k):
+    """X2 新版本已发布批准、线没动，之后架构关口另批了别的元素；发布批准照旧在管。"""
+    k.both()
+    c2, gap = k.new()
+    k.approve("GateRelease", ["r2"], c2)
+    k.approve("GateArchitecture", ["cap1"], k.head())
+    assert k.check() == []
+    k.touch()
+    assert k.check() == gap
+
+
+def quiet_x3(k, again):
+    """X3 发布批准后改了线（报），之后在架构关口按新提交重批目标应用（again：逐个列，或列整个模型）：归架构关口，不报。"""
+    k.both()
+    c2, gap = k.new()
+    k.approve("GateRelease", ["r2"], c2)
+    c3 = k.touch()
+    assert k.check() == gap
+    k.approve("GateArchitecture", again or [k.x0], c3)
+    assert k.check() == [] and k.stale() == []
+
+
+def quiet_n2d(k):
+    """N2 目标应用最新的架构批准是同一时刻的两条、被批提交不同，两份里都没有这个版本和这条线：归发布关口。"""
+    ea = k.put(k.text, "model")
+    eb = k.put(k.text + ASIDE, "主链以外的改动")
+    k.approve("GateRequirements", k.reqs("0", "1"), ea)
+    k.twice("GateArchitecture", k.arch("0", "1"), ea, eb)
+    _, gap = k.new()
+    assert k.check() == [] and k.stale() == gap
+
+
+def quiet_n2f(k):
+    """N2 发布批准是同一时刻的两条、被批提交不同，两份里都有这条线现在这份内容；发布批准在管，改了就报。"""
+    k.both()
+    c2, gap = k.new()
+    k.twice("GateRelease", ["r2"], c2, k.put(k.text + ASIDE, "主链以外的改动"))
+    assert k.check() == []
+    k.touch()
+    assert k.check() == gap
+
+
+def quiet_n2g(k):
+    """N2 同一时刻的两条发布记录一条批准、一条驳回：不是全部批准，按没有发布批准算，之后改线不报；再有一条更新的批准才报。"""
+    k.both()
+    c2, gap = k.new()
+    k.twice("GateRelease", ["r2"], c2, c2, ("Approved", "Rejected"))
+    k.touch()
+    assert k.check() == []
+    k.approve("GateRelease", ["r2"], c2)
+    assert k.check() == gap
+
+
+def quiet_n3(k):
+    """N3 把已有版本删掉，换一个新的版本编号重建、连到另一个已批应用：和新版本一样归发布关口（写法 k 只管同一个版本编号）。"""
+    k.both()
+    assert k.check("r0") == []
+    kept = "".join(line for line in k.text.splitlines(True) if line != k.first0 and not line.startswith(":r0 "))
+    k.put(kept + version_line("r2", k.purl) + rel_line(f"rel-r2-{k.x1}", "r2", k.x1), "换一个版本编号")
+    assert ":r0 a" not in k.text and k.check() == [] and k.stale() == link_gaps((f"rel-r2-{k.x1}", "r2", k.x1))
+
+
+QUIET = {"S0": quiet_s0, "S4": quiet_s4, "S4o": quiet_s4o, "S4w": quiet_s4w, "S4r": quiet_s4r, "R0": quiet_r0, "R1": quiet_r1,
+         "R4": quiet_r4, "R5": quiet_r5, "R6": quiet_r6, "R7": quiet_r7, "R8": quiet_r8, "E0": quiet_e0, "V0": quiet_v0, "X1": quiet_x1,
+         "X1r": quiet_x1r, "X1q": quiet_x1q, "X1v": quiet_x1v, "X2": quiet_x2, "X3逐个重批": lambda k: quiet_x3(k, None), "X3整模型重批": lambda k: quiet_x3(k, ALL),
+         "N2两份都没有": quiet_n2d, "N2发布两份都有": quiet_n2f, "N2发布一批一驳": quiet_n2g, "N3": quiet_n3}
+
+
+@pytest.mark.parametrize("row", list(QUIET))
+@pytest.mark.parametrize("route", list(ROUTES))
+@pytest.mark.parametrize("whole", [False, True], ids=["逐个批", "整模型批"])
+def test_a4_first_link_not_reported(tmp_path, monkeypatch, whole, route, row):
+    """发布单元出发的第一条线不报的各行，三条路 × 目标应用逐个批或整模型批。每行另记一个对照，证明走到了要证的那一支：
+    归架构关口的，补一条过时的发布批准（stale）结果不变；归发布关口、没有发布批准的，补上就报；发布批准在管的，改线就报。
+    S4 是 #294 要修的：已批应用上加第二个发布单元，不重批应用，没有「连线没批过」的缺口。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    k = Versions(tmp_path / "r", route, whole)
+    QUIET[row](k)
+    k.sound()
+
+
+def loud_s1(k):
+    """S1 已有版本，原处改第一条线。"""
+    k.both()
+    assert k.check("r0") == []
+    k.touch("r0")
+    return "r0", (f"rel-r0-{k.x0}", "r0", k.x0)
+
+
+def loud_s2(k):
+    """S2 已有版本，删旧线换新 IRI，仍连原应用。"""
+    k.both()
+    assert k.check("r0") == []
+    k.swap(k.first0, rel_line("relN-r0", "r0", k.x0))
+    return "r0", ("relN-r0", "r0", k.x0)
+
+
+def loud_s3(k):
+    """S3 已有版本，删旧线换新 IRI，改连另一个已批应用。"""
+    k.both()
+    assert k.check("r0") == []
+    k.swap(k.first0, rel_line("relN-r0", "r0", k.x1))
+    return "r0", ("relN-r0", "r0", k.x1)
+
+
+def loud_s5(k):
+    """S5 已有版本，旧线不动，再加一条连另一个已批应用。"""
+    k.both()
+    assert k.check("r0") == []
+    k.put(k.text + rel_line("relN-r0", "r0", k.x1), "再加一条")
+    return "r0", ("relN-r0", "r0", k.x1)
+
+
+def loud_r2(k):
+    """R2 发布批准后原处改这条线。"""
+    k.both()
+    c2, _ = k.new()
+    k.approve("GateRelease", ["r2"], c2)
+    assert k.check() == []
+    k.touch()
+    return "r2", (f"rel-r2-{k.x0}", "r2", k.x0)
+
+
+def loud_r3(k):
+    """R3 发布批准后删旧线换新 IRI，改连另一个已批应用。"""
+    k.both()
+    c2, _ = k.new()
+    k.approve("GateRelease", ["r2"], c2)
+    assert k.check() == []
+    k.swap(rel_line(f"rel-r2-{k.x0}", "r2", k.x0), rel_line("relN-r2", "r2", k.x1))
+    return "r2", ("relN-r2", "r2", k.x1)
+
+
+def loud_e1(k):
+    """E1 已有版本已发布批准后，删旧线换新 IRI 改连。"""
+    k.approve("GateRelease", ["r0"], k.both())
+    assert k.check("r0") == []
+    k.swap(k.first0, rel_line("relN-r0", "r0", k.x1))
+    return "r0", ("relN-r0", "r0", k.x1)
+
+
+def loud_v(k, how, released):
+    """V1、V2、V3 版本晚于乙应用的批准才出现、线连甲应用（V0），之后把第一条线原处改指（V1）、删旧线换新 IRI 连（V2）、
+    旧线不动再加一条连（V3）更早批的乙应用；released：这个版本已有逐个列出它的发布批准。"""
+    k.staged()
+    if released:
+        k.approve("GateRelease", ["r0"], k.head())
+    assert k.check("r0") == []
+    if how == "V1":
+        k.retarget("r0")
+        return "r0", (f"rel-r0-{k.x0}", "r0", k.x1)
+    k.put(k.text.replace(k.first0, "" if how == "V2" else k.first0) + rel_line("relN-r0", "r0", k.x1), how)
+    return "r0", ("relN-r0", "r0", k.x1)
+
+
+def loud_n1(k):
+    """N1 把旧版本第一条线的源原处改成新版本：线的 IRI 在目标应用被批的提交里已有，新版本不在。"""
+    k.both()
+    k.put(k.text.replace(f"arch:source :r0 ; arch:target :{k.x0} .", f"arch:source :r2 ; arch:target :{k.x0} .") + version_line("r2", k.purl),
+          "线的源改成新版本")
+    assert "arch:source :r0 " not in k.text
+    return "r2", (f"rel-r0-{k.x0}", "r2", k.x0)
+
+
+def loud_n4(k):
+    """N4 版本在目标应用被批的提交里已经有，当时还没连线；批后才加第一条线。"""
+    k.text += version_line("r2", k.purl)
+    k.both()
+    k.put(k.text + rel_line(f"rel-r2-{k.x0}", "r2", k.x0), "批后才连线")
+    return "r2", (f"rel-r2-{k.x0}", "r2", k.x0)
+
+
+def loud_n2a(k):
+    """N2 目标应用最新的架构批准是同一时刻的两条、被批提交不同，只有一份里有这个版本（还没连线）；批后才加第一条线。"""
+    ea = k.put(k.text, "model")
+    eb = k.put(k.text + version_line("r2", k.purl), "加版本，还没连线")
+    k.approve("GateRequirements", k.reqs("0", "1"), ea)
+    k.twice("GateArchitecture", k.arch("0", "1"), ea, eb)
+    k.put(k.text + rel_line(f"rel-r2-{k.x0}", "r2", k.x0), "批后才连线")
+    return "r2", (f"rel-r2-{k.x0}", "r2", k.x0)
+
+
+def loud_n2b(k):
+    """N2 同上，只有一份里有这条线（那时它的源是旧版本）；批后把它的源原处改成新版本。"""
+    full = k.text
+    ea = k.put(full.replace(k.first0, ""), "旧版本还没连线")
+    eb = k.put(full, "旧版本连上")
+    k.approve("GateRequirements", k.reqs("0", "1"), ea)
+    k.twice("GateArchitecture", k.arch("0", "1"), ea, eb)
+    k.put(full.replace(f"arch:source :r0 ; arch:target :{k.x0} .", f"arch:source :r2 ; arch:target :{k.x0} .") + version_line("r2", k.purl),
+          "线的源改成新版本")
+    return "r2", (f"rel-r0-{k.x0}", "r2", k.x0)
+
+
+def loud_n2c(k):
+    """N2 同上，只有一份里有这个版本和这条线：归架构关口，两份里都要有这条线。"""
+    ea = k.put(k.text, "model")
+    eb, _ = k.new()
+    k.approve("GateRequirements", k.reqs("0", "1"), ea)
+    k.twice("GateArchitecture", k.arch("0", "1"), ea, eb)
+    return "r2", (f"rel-r2-{k.x0}", "r2", k.x0)
+
+
+def loud_n2e(k):
+    """N2 发布批准是同一时刻的两条、被批提交不同，只有一份里是这条线现在这份内容。"""
+    k.both()
+    c2, _ = k.new()
+    k.twice("GateRelease", ["r2"], c2, k.touch())
+    return "r2", (f"rel-r2-{k.x0}", "r2", k.x0)
+
+
+LOUD = {"S1": loud_s1, "S2": loud_s2, "S3": loud_s3, "S5": loud_s5, "R2": loud_r2, "R3": loud_r3, "E1": loud_e1,
+        **{f"{how}{'已发布批准' if released else ''}": (lambda k, how=how, released=released: loud_v(k, how, released))
+           for released in (False, True) for how in ("V1", "V2", "V3")},
+        "N1": loud_n1, "N4": loud_n4, "N2一份有版本": loud_n2a, "N2一份有这条线": loud_n2b, "N2一份都有": loud_n2c,
+        "N2发布只一份相同": loud_n2e}
+
+
+@pytest.mark.parametrize("row", list(LOUD))
+@pytest.mark.parametrize("route", list(ROUTES))
+@pytest.mark.parametrize("whole", [False, True], ids=["逐个批", "整模型批"])
+def test_a4_first_link_reported_bad(tmp_path, monkeypatch, whole, route, row):
+    """发布单元出发的第一条线照报的各行，三条路 × 目标应用逐个批或整模型批：恰好报这一条连线，文案不变。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    k = Versions(tmp_path / "r", route, whole)
+    release, link = LOUD[row](k)
+    assert k.check(release) == link_gaps(link)
+    k.sound()
+
+
+@pytest.mark.parametrize("route", list(ROUTES))
+def test_a4_first_link_architecture_rejection_does_not_claim(tmp_path, monkeypatch, route):
+    """（乙）只算结论是批准的记录：新版本连着甲应用的那个提交上，架构关口驳回了甲应用（这条线没被批过）；之后改连乙应用，
+    仍归发布关口，不报。同一个提交上再有一条批准甲应用的记录，就归架构关口，报。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    k = Versions(tmp_path / "r", route)
+    k.both()
+    c2, _ = k.new()
+    k.approve("GateArchitecture", [k.x0], c2, decision="Rejected")
+    assert k.check() == [f"架构关口没批过现在这份内容：lifecycle-fixture:{k.x0}"]
+    gap = k.retarget()
+    assert k.check() == []
+    k.sound()
+    k.approve("GateArchitecture", [k.x0], c2)
+    assert k.check() == gap
+
+
+@pytest.mark.parametrize("route", list(ROUTES))
+def test_a4_first_link_architecture_record_with_problem_does_not_claim(tmp_path, monkeypatch, route):
+    """（乙）不算批准记录核对没过的记录：新版本连着甲应用的那个提交上，有一条架构关口「批准」甲应用的记录，批准人不是人；
+    之后改连乙应用，仍归发布关口，不报。换成一条没问题的记录，就归架构关口，报。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    k = Versions(tmp_path / "r", route)
+    k.both()
+    c2, _ = k.new()
+    k.approve("GateArchitecture", [k.x0], c2, by="r1")
+    gap = k.retarget()
+    assert k.check() == []
+    k.sound(bad=1)
+    k.approve("GateArchitecture", [k.x0], c2)
+    assert k.check() == gap
+
+
+@pytest.mark.parametrize("route", list(ROUTES))
+def test_a4_first_link_architecture_evidence_not_ancestor_does_not_claim(tmp_path, monkeypatch, route):
+    """（乙）只算被批的提交是被查提交的祖先的记录：另一条分支上新版本连的是乙应用，架构关口的一条记录批了那个提交上的乙应用；
+    主线上新版本连甲应用，仍归发布关口，不报。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    k = Versions(tmp_path / "r", route)
+    k.both()
+    side = k.aside(k.text + version_line("r2", k.purl) + rel_line(f"rel-r2-{k.x1}", "r2", k.x1))
+    _, gap = k.new()
+    k.approve("GateArchitecture", [k.x1], side)
+    then = mergecheck._side(str(k.repo), side)
+    assert mergecheck._named(then, BASE + f"rel-r2-{k.x1}", mergecheck.SOURCE) == [BASE + "r2"]
+    assert k.check() == [] and k.stale() == gap
+    k.sound()
+
+
+@pytest.mark.parametrize("gone", [False, True], ids=["旧目标还在", "旧目标删了"])
+@pytest.mark.parametrize("whole", [False, True], ids=["乙逐个批", "乙整模型批"])
+@pytest.mark.parametrize("route", list(ROUTES))
+def test_a4_first_link_model_approval_claims_bad(tmp_path, monkeypatch, route, whole, gone):
+    """（乙）里目标所在的模型列在记录里也算批过，模型按被批的提交里的归属算：版本 r0 和甲应用在一个模型，架构关口按整个模型批
+    （被批的提交里 r0 连着甲应用，查下来没有缺口）；乙应用在另一个模型，批得更早。把第一条线改连乙应用（甲应用留着，或一并删掉），
+    仍归架构关口，报。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    repo, x = tmp_path / "r", ROUTES[route][0][2] + "0"
+    init_repo(repo)
+    (repo / "x").write_text("x")
+    code = commit_all(repo, "code")
+    purl = f"pkg:github/example/repo@{code}#apps/quote"
+    for d in ("fx", "fx2"):
+        (repo / "models" / d).mkdir(parents=True)
+    (repo / "models" / "fx2" / "m.ttl").write_text(fixture_model({"乙": (purl, ROUTES[route])}, base=OTHER, commit=code), encoding="utf-8")
+    c1 = commit_all(repo, "乙应用所在的模型")
+    approve_requirements(repo, c1, [OTHER] if whole else [OTHER + "req0", OTHER + "ac0"])
+    approve_requirements(repo, c1, [OTHER] if whole else [OTHER + n + "0" for n in ARCH[route]], gate="GateArchitecture", hour=11)
+    m = repo / "models" / "fx" / "m.ttl"
+    m.write_text(fixture_model({"甲": (purl, ROUTES[route])}, commit=code), encoding="utf-8")
+    c2 = commit_all(repo, "版本和甲应用所在的模型")
+    approve_requirements(repo, c2, [BASE], hour=12)
+    approve_requirements(repo, c2, [BASE], gate="GateArchitecture", hour=13)
+    check = lambda: lifecycle.release_problems(str(repo), BASE + "r0")
+    assert check() == []
+    edit(m, f"arch:source :r0 ; arch:target :{x} .", f"arch:source :r0 ; arch:target <{OTHER}{x}> .")
+    if gone:
+        text = m.read_text(encoding="utf-8")
+        m.write_text("".join(line for line in text.splitlines(True) if f":{x} " not in line), encoding="utf-8")
+        assert f"<{OTHER}{x}>" in m.read_text(encoding="utf-8") != text
+    commit_all(repo, "改连乙应用")
+    assert check() == [f"连线没批过现在这份内容：lifecycle-fixture:rel-r0-{x}（lifecycle-fixture:r0 → lifecycle-other:{x}）"]
+
+
+@pytest.mark.parametrize("route", list(ROUTES))
+def test_a4_first_link_any_relation_kind_claims_bad(tmp_path, monkeypatch, route):
+    """（乙）里以这个版本为源的关系不限种类：新版本先用一条关联连着甲应用，架构关口在那个提交上批了甲应用；之后再加
+    第一条线（实现）连到更早批的乙应用，归架构关口，报。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    k = Versions(tmp_path / "r", route)
+    k.both()
+    c2 = k.put(k.text + version_line("r2", k.purl) + rel_line("relN-r2", "r2", k.x0, "am4:Association"), "新版本先用关联连着甲应用")
+    k.approve("GateArchitecture", [k.x0], c2)
+    k.put(k.text + rel_line(f"rel-r2-{k.x1}", "r2", k.x1), "再用实现连乙应用")
+    assert k.check() == link_gaps((f"rel-r2-{k.x1}", "r2", k.x1))
+    k.sound()
+
+
+def test_a4_only_first_link_target_end_bad(tmp_path, monkeypatch):
+    """改归发布关口的只有第一条线的目标那一端。发布单元 r0 自己又是流程（多重类型），它出发的线有四条：到数据对象的实现
+    （第一条线）、到业务对象的访问、到需求和到能力的实现；业务对象另带数据对象类型。数据对象、业务对象、能力批得早（那时还没有
+    r0），r0 之后在架构关口单批。第一条线的目标端归发布关口，不报；访问、到能力的实现不是第一条线，照旧两端都查，报。
+    第一条线的源端（r0）照旧按 r0 的架构批准查：批后原处改这条线，也报。
+    这个形态 gate 不放行（一个元素只许一个最具体的类型），release-check 自己不跑 gate；这里守的是实现的边界。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    repo, _ = model_repo(tmp_path / "r", PROCESS)
+    m = repo / "models" / "fx" / "m.ttl"
+    text = m.read_text(encoding="utf-8")
+    full = re.sub(r":proc0 a am4:Process [^\n]*\n", "", text).replace(":proc0 ", ":r0 ")
+    full = full.replace(":r0 a aisep:Deployable ;", ":r0 a aisep:Deployable , am4:Process ;")
+    full = full.replace(":bo0 a am4:BusinessObject ;", ":bo0 a am4:BusinessObject , am4:DataObject ;")
+    mine = [line for line in full.splitlines(True) if line.startswith(":r0 ") or "arch:source :r0 ;" in line]
+    assert len(mine) == 5 and ":proc0 " not in full and full.count(", am4:") == 2
+    m.write_text("".join(line for line in full.splitlines(True) if line not in mine), encoding="utf-8")
+    c1 = commit_all(repo, "还没有 r0")
+    approve_requirements(repo, c1)
+    approve_requirements(repo, c1, [BASE + x for x in ("data0", "bo0", "cap0")], gate="GateArchitecture", hour=11)
+    m.write_text(full, encoding="utf-8")
+    approve_requirements(repo, commit_all(repo, "加 r0"), [BASE + "r0"], gate="GateArchitecture", hour=12)
+    check = lambda: lifecycle.release_problems(str(repo), BASE + "r0")
+    others = [("rel-proc0-bo0", "r0", "bo0"), ("rel-proc0-cap0", "r0", "cap0")]
+    assert check() == link_gaps(*others)
+    edit(m, "arch:source :r0 ; arch:target :data0 .", 'arch:source :r0 ; arch:target :data0 ; skos:prefLabel "批后改过"@zh .')
+    commit_all(repo, "批后改第一条线")
+    assert check() == link_gaps(*others, ("rel-r0-data0", "r0", "data0"))
+
+
+def test_a4_first_link_evidence_parsed_once(tmp_path, monkeypatch):
+    """每个被批的提交只解析一次：发布批准的两个被批提交，一个同时是架构关口记录的被批提交（不再解析第二遍），一个只有它用（补解析一次）。"""
+    monkeypatch.setattr(lifecycle, "run_tests", lambda *a: [])
+    k = Versions(tmp_path / "r", "直连")
+    ev = k.both()
+    c2, _ = k.new()
+    k.approve("GateArchitecture", ["cap1"], c2)
+    c3 = k.put(k.text + ASIDE, "主链以外的改动")
+    k.twice("GateRelease", ["r2"], c2, c3)
+    calls, real = [], mergecheck._side
+    monkeypatch.setattr(mergecheck, "_side", lambda repo, commit, *a, **kw: calls.append(commit) or real(repo, commit, *a, **kw))
+    assert k.check() == []
+    assert sorted(calls) == sorted([k.head(), ev, c2, c3])
+
+
 @pytest.fixture
 def ready(template, tmp_path, monkeypatch):
     """main 上一个版本，需求与架构已批，代码能过测试；origin 是裸仓库，gh 是假的。"""
@@ -780,6 +1442,23 @@ def test_a4_direct_release_step_bad(ready, step, case):
     assert t.git("ls-remote", "origin") == before and t.git("tag", "-l", "release/*") == "" and not log.exists()
     assert t.git("branch", "--list", "approval/*") == branches
     assert step == "publish" or not (t.tmp / "wt").exists()
+
+
+def test_a4_second_release_unit_release_step(ready):
+    """已批应用上加第二个发布单元，不重批应用（#294）：prepare 拉得出发布批准分支；样例人员批的就是这个版本，publish 打标签、推送；
+    批准记录进了模型之后（被批的提交里有这条线），在批准提交上再查也没有缺口。"""
+    t = ready
+    m = "models/fx/m.ttl"
+    purl = t.read(m).split('aisep:packageUrl "', 1)[1].split('"', 1)[0]
+    t.write(m, t.read(m) + version_line("r2", purl) + rel_line("rel-r2-bc0", "r2", "bc0"))
+    t.commit_all("新版本")
+    t.push("main")
+    gh, _ = recording_gh(t)
+    prep = release.prepare(str(t.root), now=datetime.now(timezone.utc), release=BASE + "r2", worktree=str(t.tmp / "wt"))
+    assert approve_release(t, [BASE + "r2"]) == prep["branch"]
+    out = release.publish(str(t.root), prep["branch"], now=datetime.now(timezone.utc), gh=gh)
+    assert out["tagCreated"] and out["tag"] in t.git("ls-remote", "--tags", "origin")
+    assert lifecycle.release_problems(str(t.root), BASE + "r2", prep["branch"]) == []
 
 
 def test_a4_direct_release_checklist_error_bad(ready, monkeypatch):

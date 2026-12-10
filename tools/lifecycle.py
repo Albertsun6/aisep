@@ -148,15 +148,27 @@ def unapproved(repo, commit, ctx, release):
     主链上的连线（docs/queries/release-chain-links.rq）：两端同属一个关口的，两端各自按上面取到的最新批准，被批的提交里都要已有
     这条连线、且就是现在这份内容；两端分属需求、架构两个关口的（如服务到需求的实现），只看架构那一端。端点自己没批过的已报端点，
     不再另报连线；发布单元那一端归发布关口，不在这里查。
+    从 release 出发的第一条线（release-chain-links.rq 的 ?first：到应用或数据对象的实现）的目标那一端，架构关口批过这个版本
+    连出去的线，就一直归架构关口（照上面查）；从没批过的才归发布关口（#294 写法 k）。归发布关口要同时满足：
+    （甲）目标最新架构批准的每一个被批提交里，都既没有这条线，也没有 release；
+    （乙）没有哪条架构关口的批准记录（结论是批准、被批的提交是 commit 的祖先），在它被批的提交里有以 release 为源的关系
+    （不限种类），而关系的目标或目标所在的模型（按被批的提交里的归属）列在这条记录里。
+    归发布关口之后看 release 的发布批准：commit 的模型里发布关口逐个列出 release 的记录（只列整个模型的不算）取最新的、同一时刻的
+    全部，都是批准且被批的提交都是 commit 的祖先才算有。没有的不报，等这一次发布批准连同被批的提交一起钉住；有的，每个被批的
+    提交里都要已有这条线、且就是现在这份内容，否则照报连线。别的连线、这条线的源那一端（release 自己又是主链元素时）照旧。
     合并检查按 ADR-016 G4-4 不拦只改连线的，拦在这里。"""
     reqs = {r[2] for r in query(ctx, "release-to-capability.rq", release)}
     objs = reqs | {ac for (ac,) in ctx.rows(f"""SELECT DISTINCT ?ac WHERE {{ VALUES ?req {{ {" ".join(f"<{r}>" for r in reqs)} }}
         ?g a/rdfs:subClassOf* am4:Aggregation ; arch:source ?req ; arch:target ?ac . ?ac a/rdfs:subClassOf* aisep:AcceptanceCriterion }}""")}
     arch = {el for _, el in query(ctx, "release-architecture.rq", release)}
+    first = {l for (l,) in ctx.rows(f"""SELECT DISTINCT ?l WHERE {{ ?l a/rdfs:subClassOf* am4:Realization ; arch:source <{release}> ; arch:target ?x .
+        {{ ?x a/rdfs:subClassOf* am4:ApplicationComponent }} UNION {{ ?x a/rdfs:subClassOf* am4:DataObject }} }}""")}
     side, classes, bad, out = mc._side(repo, commit), mc._subclasses(mc.RECORD, ctx), ctx.approval_problems(), []
     recs = [mc._record(side, i) for i in side.sig if mc._has_type(side, i, mc.RECORD, classes) and i not in bad]
+    released = [r for r in recs if r["gate"] == mc.GATE_RELEASE and release in r["approves"]]  # 只列整个模型的不算
     recs = [r for r in recs if r["gate"] in (core.AISEP + "GateRequirements", core.AISEP + "GateArchitecture")]
-    seen = {ev: mc._side(repo, ev).sig for ev in {r["evidence"] for r in recs} if mc._is_commit(repo, ev) and mc._is_ancestor(repo, ev, commit)}
+    # 被批的提交 -> 那里的模型；每个提交只解析一次，发布批准的被批提交用到时才补进来
+    seen = {ev: mc._side(repo, ev) for ev in {r["evidence"] for r in recs} if mc._is_commit(repo, ev) and mc._is_ancestor(repo, ev, commit)}
 
     def approved(gate, x):
         """x 在 gate 上最新的记录都是批准、被批的提交都是 commit 的祖先时，那些提交的签名表；否则 None。"""
@@ -164,7 +176,28 @@ def unapproved(repo, commit, ctx, release):
         newest = [r for r in mine if r["time"] == max(m["time"] for m in mine)]
         if not newest or any(r["decision"] != mc.APPROVED or r["evidence"] not in seen for r in newest):
             return None
-        return [seen[r["evidence"]] for r in newest]
+        return [seen[r["evidence"]].sig for r in newest]
+
+    def arch_took():
+        """（乙）不成立：架构关口批过 release 连出去的线。"""
+        for r in recs:
+            if r["gate"] != core.AISEP + "GateArchitecture" or r["decision"] != mc.APPROVED or r["evidence"] not in seen:
+                continue
+            then = seen[r["evidence"]]
+            if any({x, *mc._named(then, x, mc.IN_MODEL)} & set(r["approves"])
+                   for k in then.sig if release in mc._named(then, k, mc.SOURCE) for x in mc._named(then, k, mc.TARGET)):
+                return True
+        return False
+
+    def pinned(rel):
+        """release 没有发布批准，或发布批准的每个被批提交里都已有连线 rel 现在这份内容。"""
+        newest = [r for r in released if r["time"] == max(m["time"] for m in released)]
+        for ev in {r["evidence"] for r in newest} - set(seen):
+            if mc._is_commit(repo, ev) and mc._is_ancestor(repo, ev, commit):
+                seen[ev] = mc._side(repo, ev)
+        if not newest or any(r["decision"] != mc.APPROVED or r["evidence"] not in seen for r in newest):
+            return True
+        return same([seen[r["evidence"]].sig for r in newest], rel)
 
     same = lambda sigs, x: sigs is not None and x in side.sig and all(s.get(x) == side.sig[x] for s in sigs)
     ok = {}  # 自己批过的端点 -> 它最新批准的那些被批提交的签名表
@@ -180,6 +213,9 @@ def unapproved(repo, commit, ctx, release):
         ends = [e for e in (s, t) if e in objs or e in arch]
         if len({e in arch for e in ends}) == 2:  # 一端需求关口、一端架构关口：只看架构端
             ends = [e for e in ends if e in arch]
+        # 第一条线的目标端：架构关口从没批过这个版本连出去的线（甲、乙），这一端改由发布关口管
+        if rel in first and t in ok and all(rel not in sig and release not in sig for sig in ok[t]) and not arch_took() and pinned(rel):
+            ends = [e for e in ends if e != t]
         if not all(same(ok[e], rel) for e in ends if e in ok):
             out.append(f"连线没批过现在这份内容：{core.short(rel)}（{core.short(s)} → {core.short(t)}）")
     return out

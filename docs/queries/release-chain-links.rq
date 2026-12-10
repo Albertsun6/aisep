@@ -5,7 +5,7 @@
 #   流程：发布单元→数据对象、数据对象→业务对象（实现），流程→业务对象（访问），流程→需求、流程→能力（实现）
 # 另加这些需求到验收标准的聚合（同 tools/lifecycle.py 取验收标准的口径）。
 # 验证、测试结果、反馈等批后事实不在这里。
-# 用法：tools/lifecycle.py release-check 查每条连线端点的批准里有没有它现在这份内容（同一关口两端都查，跨需求、架构两个关口只查架构端），或经 MCP 工具 model_query 原样传入。
+# 用法：tools/lifecycle.py release-check 查每条连线端点的批准里有没有它现在这份内容（同一关口两端都查，跨需求、架构两个关口只查架构端；发布单元出发的第一条线 ?first，架构关口从没批过这个版本连出去的线时改查这个版本的发布批准，见 docs/lifecycle.md 第 8 节），或经 MCP 工具 model_query 原样传入。
 PREFIX rdfs:  <http://www.w3.org/2000/01/rdf-schema#>
 PREFIX arch:  <https://meta.linked.archi/core#>
 PREFIX am4:   <https://meta.linked.archi/archimate4/onto#>
