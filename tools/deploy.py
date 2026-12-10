@@ -508,7 +508,7 @@ def approved_side(repo, ctx, r, release):
 def status(a, repo, main):
     infos = approvals(repo, main)
     records, bad = deploy_records(repo, a.env, infos)
-    head = mc._side(repo, gitio.resolve_commit(repo, "HEAD"))
+    on_main = mc._side(repo, main)  # 连线也和主分支比，不看 --repo 那份检出的 HEAD
     with lifecycle.clean_checkout(repo, main) as top:
         ctx = lifecycle.load(top)
     units = [x for (x,) in ctx.rows("SELECT DISTINCT ?x WHERE { ?x a/rdfs:subClassOf* aisep:Deployable ; aisep:packageUrl ?p }")]
@@ -549,7 +549,7 @@ def status(a, repo, main):
             agreed += not why
             print(f"  4 是否与批准一致：{'否：' + '；'.join(why) if why else f'是，现场 http://127.0.0.1:{run['port']} 的提交等于被批的'}")
         if g:
-            then, now = links(mc._side(repo, g["r"]), x), links(head, x)
+            then, now = links(mc._side(repo, g["r"]), x), links(on_main, x)
             show = lambda v: f"{core.short(v[0])} {core.short(v[1])} → {core.short(v[2])}"
             for rel in sorted(then.keys() | now.keys()):
                 if then.get(rel) != now.get(rel):

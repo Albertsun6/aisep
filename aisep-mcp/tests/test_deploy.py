@@ -365,9 +365,52 @@ def test_links_changed_after_approval_bad(shop):
     assert line in text
     shop.t.write("models/fx/m.ttl", text.replace(line, "arch:source :bc0 ; arch:target :ac0 ."))
     shop.t.commit_all("改连线")
+    shop.t.push("main")
     out = shop.ok("status", 0)
     assert re.search(r"连线变了\] \S*rel-bc0-req0：.*req0 ⇒ .*ac0", out), out
     shop.ok("deploy", 0)
+
+
+def repoint(shop):
+    """把 bc0 → req0 的实现连线改指 ac0，提交但不推送；返回新提交。"""
+    text = shop.t.read("models/fx/m.ttl")
+    line = "arch:source :bc0 ; arch:target :req0 ."
+    assert line in text
+    shop.t.write("models/fx/m.ttl", text.replace(line, "arch:source :bc0 ; arch:target :ac0 ."))
+    return shop.t.commit_all("改连线")
+
+
+def test_links_compared_with_main_not_checkout(shop, tmp_path):
+    """检出停在旧提交、主分支已经前进：连线和主分支比。旧检出里还没有的线不列；主分支上真改了的，从旧检出查照样列出。"""
+    changed = lambda out: [x for x in out.splitlines() if "连线变了" in x]
+    old = tmp_path / "old"
+    git(tmp_path, "clone", "-q", "-b", "main", str(shop.t.origin), str(old))  # 停在还没有这个版本的提交
+    shop.release()
+    git(old, "fetch", "-q", "--tags", "origin")
+    at = lambda: [git(old, "rev-parse", r) for r in ("HEAD", "refs/heads/main", "refs/remotes/origin/main")]
+    assert at() == [shop.t.base, shop.t.base, shop.t.rev()], "检出和本地 main 都停在旧提交，只有 origin/main 前进了"
+    out = shop.ok("status", 0, repo=old)
+    assert "1 批了没：是" in out and f"main={shop.t.rev()[:7]}" in out, out
+    assert changed(out) == [], out
+
+    repoint(shop)
+    shop.t.push("main")
+    git(old, "fetch", "-q", "origin")
+    assert at() == [shop.t.base, shop.t.base, shop.t.rev()]
+    f = "lifecycle-fixture:"  # 改指以后 req0 从发布单元走不到了，它出发的那条聚合跟着列成没有
+    assert changed(shop.ok("status", 0, repo=old)) == changed(shop.ok("status", 0)) == [
+        f"  [批准后连线变了] {f}rel-bc0-req0：am4:Realization {f}bc0 → {f}req0 ⇒ am4:Realization {f}bc0 → {f}ac0",
+        f"  [批准后连线变了] {f}rel-req0-ac0：am4:Aggregation {f}req0 → {f}ac0 ⇒ （没有）"]
+
+
+def test_links_unpushed_commit_not_listed(shop):
+    """检出比主分支新：没推送的提交里改的连线不列（推送进主分支以后才列，见 test_links_changed_after_approval_bad）。"""
+    shop.release()
+    ahead = repoint(shop)
+    assert shop.t.rev("refs/remotes/origin/main") == shop.t.rev("HEAD~1") != ahead == shop.t.rev("refs/heads/main")
+    out = shop.ok("status", 0)
+    assert "1 批了没：是" in out and f"main={shop.t.rev('HEAD~1')[:7]}" in out, out
+    assert "连线变了" not in out, out
 
 
 def test_status_new_requirement_later_bad(shop):
